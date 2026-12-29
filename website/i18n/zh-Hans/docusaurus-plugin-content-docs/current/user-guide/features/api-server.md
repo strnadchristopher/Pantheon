@@ -11,7 +11,7 @@ API 服务器将 hermes-agent 作为 OpenAI 兼容的 HTTP 端点暴露出来。
 你的 agent 使用完整工具集（终端、文件操作、网络搜索、记忆、技能）处理请求，并返回最终响应。在流式传输时，工具进度指示器会内联显示，让前端能够展示 agent 正在执行的操作。
 
 :::tip 一个后端同时覆盖模型与工具
-使用 `hermes model` 配置模型，使用 `hermes tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
+使用 `pantheon model` 配置模型，使用 `pantheon tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
 :::
 
 ## 快速开始
@@ -30,7 +30,7 @@ API_SERVER_KEY=change-me-local-dev
 ### 2. 启动 gateway
 
 ```bash
-hermes gateway
+pantheon gateway
 ```
 
 你将看到：
@@ -294,7 +294,7 @@ run 会保持 `stopping` 并继续被跟踪，直到 executor 支持的工作退
 
 ### POST /api/jobs
 
-创建新的计划任务。请求体接受与 `hermes cron` 相同的结构——prompt（提示词）、schedule（计划）、skills（技能）、provider 覆盖、投递目标。
+创建新的计划任务。请求体接受与 `pantheon cron` 相同的结构——prompt（提示词）、schedule（计划）、skills（技能）、provider 覆盖、投递目标。
 
 ### GET /api/jobs/\{job_id\}
 
@@ -421,8 +421,8 @@ API_SERVER_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 
 ```bash
 # 为每个用户创建 profile
-hermes profile create alice
-hermes profile create bob
+pantheon profile create alice
+pantheon profile create bob
 
 # 在不同端口上配置每个 profile 的 API 服务器。API_SERVER_* 是环境变量
 # （不是 config.yaml 键），因此将它们写入每个 profile 的 .env：
@@ -439,8 +439,8 @@ API_SERVER_KEY=bob-secret
 EOF
 
 # 启动每个 profile 的 gateway
-hermes -p alice gateway &
-hermes -p bob gateway &
+pantheon -p alice gateway &
+pantheon -p bob gateway &
 ```
 
 每个智能体的 API 服务器自动将智能体名称作为模型 ID 广播：

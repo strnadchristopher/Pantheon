@@ -140,8 +140,8 @@ chmod 600 ~/.hermes/.env
 The Graph auth smoke-test ships with the official [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) catalog plugin. Install it, then force a token acquisition:
 
 ```bash
-hermes plugins install teams-pipeline --enable
-hermes teams-pipeline token-health --force-refresh
+pantheon plugins install teams-pipeline --enable
+pantheon teams-pipeline token-health --force-refresh
 ```
 
 A successful run prints a JSON health payload with `last_refresh_succeeded: true`, an `access_token_length`, and `expires_in_seconds` near 3600. On failure `last_refresh_succeeded` is `false` and `refresh_error` carries the Azure error code — the most common are:
@@ -159,7 +159,7 @@ Azure client secrets have a hard expiry. Before yours expires:
 
 1. Create a second client secret in step 2 without deleting the first one.
 2. Update `MSGRAPH_CLIENT_SECRET` in `~/.hermes/.env` with the new value.
-3. Restart the gateway so the new secret is picked up: `hermes gateway restart`.
+3. Restart the gateway so the new secret is picked up: `pantheon gateway restart`.
 4. Verify with the smoke test above.
 5. Delete the old secret from the Azure portal.
 

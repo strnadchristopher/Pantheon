@@ -1,4 +1,4 @@
-"""The `hermes upstream` review commands and weekly briefing registration."""
+"""The `pantheon upstream` review commands and weekly briefing registration."""
 
 from __future__ import annotations
 

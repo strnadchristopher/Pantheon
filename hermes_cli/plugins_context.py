@@ -314,7 +314,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         default_platforms: tuple[str, ...] | list[str] = (),
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
-        names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
+        names the platforms the tool's toolset is on for until the user saves a choice in ``pantheon tools``
         (empty: every platform, which keeps the whole toolset on everywhere — a toolset is scoped only when
         every tool in it names platforms, to their union); a tool that only works on one platform should not
         ride along elsewhere.
@@ -530,7 +530,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, name: str, help: str, setup_fn: Callable, handler_fn: Callable | None = None,
         description: str = "",
     ) -> PluginRegistration:
-        """Register a CLI subcommand (``hermes <name> ...``). *setup_fn* receives the argparse
+        """Register a CLI subcommand (``pantheon <name> ...``). *setup_fn* receives the argparse
         subparser; *handler_fn* becomes ``set_defaults(func=...)``."""
         entry = {
             "name": name, "help": help, "description": description, "setup_fn": setup_fn,

@@ -15,7 +15,7 @@ description: "诊断并修复常见的 Hermes cron 问题——任务未触发�
 ### 检查 1：确认任务存在且处于活跃状态
 
 ```bash
-hermes cron list
+pantheon cron list
 ```
 
 找到该任务并确认其状态为 `[active]`（而非 `[paused]` 或 `[completed]`）。若显示 `[completed]`，可能是重复次数已耗尽——编辑该任务以重置。
@@ -38,7 +38,7 @@ hermes cron list
 
 Cron 任务由 gateway 的后台 ticker 线程触发，该线程每 60 秒 tick 一次。普通的 CLI 聊天会话**不会**自动触发 cron 任务。
 
-如果你期望任务自动触发，需要运行一个 gateway（前台运行用 `hermes gateway`，安装为服务用 `hermes gateway start`）。如需单次调试，可手动触发一次 tick：`hermes cron tick`。
+如果你期望任务自动触发，需要运行一个 gateway（前台运行用 `pantheon gateway`，安装为服务用 `pantheon gateway start`）。如需单次调试，可手动触发一次 tick：`pantheon cron tick`。
 
 **桌面应用：** 桌面端的主后端自带 ticker，并且会 tick **本机每个智能体** 的 cron 存储——因此即使某个次要智能体的后端处于休眠状态（桌面端会在约 10 分钟空闲后让智能体后端休眠），该智能体上的任务也会照常触发。你不需要保持某个智能体打开来让它的定时任务运行。
 
@@ -48,7 +48,7 @@ Cron 任务由 gateway 的后台 ticker 线程触发，该线程每 60 秒 tick 
 
 ```bash
 date
-hermes cron list   # 将 next_run 时间与本地时间对比
+pantheon cron list   # 将 next_run 时间与本地时间对比
 ```
 
 ---
@@ -74,7 +74,7 @@ hermes cron list   # 将 next_run 时间与本地时间对比
 
 其他支持的平台包括 `mattermost`、`homeassistant`（插件）、`dingtalk`、`feishu`、`wecom`、`weixin`、`bluebubbles`、`qqbot` 和 `webhook`。你也可以使用 `platform:chat_id` 语法指定特定聊天（例如 `telegram:-1001234567890`）。
 
-若投递失败，任务仍会执行——只是不会发送到任何地方。检查 `hermes cron list` 中的 `last_error` 字段（如有）。
+若投递失败，任务仍会执行——只是不会发送到任何地方。检查 `pantheon cron list` 中的 `last_error` 字段（如有）。
 
 ### 检查 2：检查 `[SILENT]` 的使用
 
@@ -106,14 +106,14 @@ cron:
 ### 检查 1：确认 skill 已安装
 
 ```bash
-hermes skills list
+pantheon skills list
 ```
 
-Skill 必须先安装才能附加到 cron 任务。若 skill 缺失，先用 `hermes skills install <skill-name>` 安装，或在 CLI 中通过 `/skills` 安装。
+Skill 必须先安装才能附加到 cron 任务。若 skill 缺失，先用 `pantheon skills install <skill-name>` 安装，或在 CLI 中通过 `/skills` 安装。
 
 ### 检查 2：检查 skill 名称与 skill 文件夹名称
 
-Skill 名称区分大小写，必须与已安装 skill 的文件夹名称完全匹配。若任务指定的是 `ai-funding-daily-report`，但 skill 文件夹也是 `ai-funding-daily-report`，请从 `hermes skills list` 确认确切名称。
+Skill 名称区分大小写，必须与已安装 skill 的文件夹名称完全匹配。若任务指定的是 `ai-funding-daily-report`，但 skill 文件夹也是 `ai-funding-daily-report`，请从 `pantheon skills list` 确认确切名称。
 
 ### 检查 3：依赖交互式工具的 skill
 
@@ -141,7 +141,7 @@ Cron 任务运行时，`cronjob`、`messaging` 和 `clarify` 工具集均被禁�
 
 1. 任务投递的聊天会话（若投递成功）
 2. `~/.hermes/logs/agent.log`（调度器消息）或 `errors.log`（警告信息）
-3. 通过 `hermes cron list` 查看任务的 `last_run` 元数据
+3. 通过 `pantheon cron list` 查看任务的 `last_run` 元数据
 
 ### 检查 2：常见错误模式
 
@@ -149,11 +149,11 @@ Cron 任务运行时，`cronjob`、`messaging` 和 `clarify` 工具集均被禁�
 `script` 路径必须为绝对路径（或相对于 Hermes 配置目录的路径）。验证：
 ```bash
 ls ~/.hermes/scripts/your-script.py   # 必须存在
-hermes cron edit <job_id> --script ~/.hermes/scripts/your-script.py
+pantheon cron edit <job_id> --script ~/.hermes/scripts/your-script.py
 ```
 
 **任务执行时报 "Skill not found"**
-Skill 必须安装在运行调度器的机器上。若你在不同机器间切换，skill 不会自动同步——请用 `hermes skills install <skill-name>` 重新安装。
+Skill 必须安装在运行调度器的机器上。若你在不同机器间切换，skill 不会自动同步——请用 `pantheon skills install <skill-name>` 重新安装。
 
 **任务运行但没有投递任何内容**
 可能是投递目标问题（见上方"投递失败"部分）或响应被静默抑制（`[SILENT]`）。
@@ -201,11 +201,11 @@ chmod 600 ~/.hermes/cron/jobs.json   # 应由你的用户拥有
 ## 诊断命令
 
 ```bash
-hermes cron list                    # 显示所有任务、状态、next_run 时间
-hermes cron run <job_id>            # 安排在下次 tick 执行（用于测试）
-hermes cron edit <job_id>           # 修复配置问题
-hermes logs                         # 查看近期 Hermes 日志
-hermes skills list                  # 确认已安装的 skill
+pantheon cron list                    # 显示所有任务、状态、next_run 时间
+pantheon cron run <job_id>            # 安排在下次 tick 执行（用于测试）
+pantheon cron edit <job_id>           # 修复配置问题
+pantheon logs                         # 查看近期 Hermes 日志
+pantheon skills list                  # 确认已安装的 skill
 ```
 
 ---
@@ -214,7 +214,7 @@ hermes skills list                  # 确认已安装的 skill
 
 若你已按本指南逐项排查，问题仍未解决：
 
-1. 使用 `hermes cron run <job_id>` 运行任务（在下次 gateway tick 时触发），观察聊天输出中的错误
+1. 使用 `pantheon cron run <job_id>` 运行任务（在下次 gateway tick 时触发），观察聊天输出中的错误
 2. 查看 `~/.hermes/logs/agent.log` 中的调度器消息和 `~/.hermes/logs/errors.log` 中的警告
 3. 在 [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) 提交 issue，并附上：
    - 任务 ID 和调度表达式

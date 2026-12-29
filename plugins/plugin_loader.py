@@ -203,7 +203,7 @@ def enable_command(name: str) -> str:
     from hermes_constants import get_hermes_home
     home = get_hermes_home()
     selector = "" if profile_root_for_env_home(str(home), home) != home else "-p default "
-    return f"`hermes {selector}plugins enable {name}` with HERMES_HOME set to {home}"
+    return f"`pantheon {selector}plugins enable {name}` with HERMES_HOME set to {home}"
 
 
 def refused_as_disabled(name: str, plugin_dir: Path, *, bundled: bool, kind: str,

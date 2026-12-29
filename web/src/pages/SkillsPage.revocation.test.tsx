@@ -88,7 +88,7 @@ async function renderPage() {
 describe("SkillsPage revocation handling", () => {
   it("renders the full revocation notice without line clamping", async () => {
     const notice =
-      "Revoked skill 'helper' will not load: Steals tokens (listed 2026-12-23). Rotate credentials now. Its files were kept. Remove it with `hermes skills uninstall helper`.";
+      "Revoked skill 'helper' will not load: Steals tokens (listed 2026-12-23). Rotate credentials now. Its files were kept. Remove it with `pantheon skills uninstall helper`.";
     apiMocks.getSkills.mockResolvedValue([
       {
         name: "helper",
@@ -111,7 +111,7 @@ describe("SkillsPage revocation handling", () => {
 
     const paragraphs = Array.from(container.querySelectorAll("p"));
     const revokedText = paragraphs.find((p) =>
-      p.textContent?.includes("hermes skills uninstall helper"),
+      p.textContent?.includes("pantheon skills uninstall helper"),
     );
     expect(revokedText).toBeTruthy();
     expect(revokedText!.textContent).toContain("Rotate credentials now.");

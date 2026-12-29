@@ -18,9 +18,9 @@ import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 export type { ConnectionState } from './gateway-connection-state.js'
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 
-/** Standalone `hermes serve` relay could not reach the gateway for this home/profile. */
+/** Standalone `pantheon serve` relay could not reach the gateway for this home/profile. */
 export const WS_CLOSE_GATEWAY_UNAVAILABLE = 4513
-/** Standalone `hermes serve` relay lost its loopback socket to the gateway without a close frame. */
+/** Standalone `pantheon serve` relay lost its loopback socket to the gateway without a close frame. */
 export const WS_CLOSE_GATEWAY_LOST = 4514
 
 export interface SocketCloseInfo {

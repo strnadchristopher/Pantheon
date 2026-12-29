@@ -25,15 +25,15 @@ actual source and destination homes before changing installations.
 From the existing installation, run:
 
 ```bash
-hermes backup
-hermes gateway status
+pantheon backup
+pantheon gateway status
 ```
 
 Keep the backup outside any directory you plan to remove. Backups can contain
 credentials, so protect them accordingly.
 
 Quit the desktop and stop gateways/services that you own before the handoff.
-Desktop quit and `hermes gateway stop` are different operations: quitting the
+Desktop quit and `pantheon gateway stop` are different operations: quitting the
 app does not necessarily stop an independently managed messaging gateway.
 
 The per-agent gateway lock prevents duplicate gateways. Session locks and
@@ -61,14 +61,14 @@ bootstrap itself:
 
 ```bash
 source ./activate
-hermes --version
+pantheon --version
 ```
 
 On native Windows, use PowerShell:
 
 ```powershell
 . .\activate.ps1
-hermes --version
+pantheon --version
 ```
 
 The bootstrap reads tool pins from `pm/lock.json` and delegates installation
@@ -77,8 +77,8 @@ to PM. Current first-party code runs on Python 3.14. The wider
 before PM switches them to 3.14; it is not a runtime support range.
 The source default is the `all` extra, not the desktop bundle's `--all-extras`.
 
-Activation composes the installed tool environment and defines `hermes` as this
-worktree's CLI. The function hides an older `hermes` command or MSIX alias and
+Activation composes the installed tool environment and defines `pantheon` as this
+worktree's CLI. The function hides an older `pantheon` command or MSIX alias and
 refuses outside the worktree.
 `deactivate` restores the shell environment and removes the function when you finish.
 
@@ -97,23 +97,23 @@ POSIX example:
 
 ```bash
 export HERMES_HOME="$HOME/hermes-source-data"
-hermes setup
-hermes
+pantheon setup
+pantheon
 ```
 
 PowerShell example:
 
 ```powershell
 $env:HERMES_HOME = Join-Path $HOME 'hermes-source-data'
-hermes setup
-hermes
+pantheon setup
+pantheon
 ```
 
 If you change the home after preparing PM state, run the bootstrap for that
 home before relying on its selected dependencies. Do not assume that changing
 the environment variable moves data or copies runtime state.
 
-Pantheon's desktop is installed prebuilt (see [Desktop & Webapp](./desktop.md#install)); `hermes desktop`
+Pantheon's desktop is installed prebuilt (see [Desktop & Webapp](./desktop.md#install)); `pantheon desktop`
 launches it against this checkout's backend. Opening an old packaged Electron app still starts its packaged backend.
 
 ## Docker users
@@ -141,13 +141,13 @@ bootstrap is not its supported development or repair route. Use the
 ## Switch back without assuming a downgrade is safe
 
 Stop the source runtime, leave its activation, and open the packaged app.
-Inspect which CLI command resolves before using `hermes` again:
+Inspect which CLI command resolves before using `pantheon` again:
 
 ```bash
-command -v hermes
+command -v pantheon
 ```
 
-On Windows, use `Get-Command hermes -All`. Do not replace an unrelated command
+On Windows, use `Get-Command pantheon -All`. Do not replace an unrelated command
 or execution alias without checking its owner.
 
 A newer source revision can change data formats. Returning to an older package
@@ -160,11 +160,11 @@ diagnostics and garbage collection rather than deleting the shared data root.
 
 ## Troubleshooting
 
-- **Wrong version:** inspect command resolution, then use `hermes --version`
+- **Wrong version:** inspect command resolution, then use `pantheon --version`
   from the activated checkout.
 - **Missing dependencies:** run `python -m pm.cli install` from the intended
   source environment, then restart the affected Hermes process.
-- **Gateway already running:** inspect `hermes gateway status` for the
+- **Gateway already running:** inspect `pantheon gateway status` for the
   selected agent. Stop the identified owner; do not kill unrelated processes.
 - **Different skills after first run:** newer code can sync bundled skills into
   the data home. A source checkout is not a read-only view of that home.

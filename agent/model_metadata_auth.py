@@ -6,7 +6,7 @@ account), else the key the runtime sends there (``model.base_url``'s credential,
 own key of the ``providers:`` entry owning the URL; a ``key_cmd`` token is never minted for a probe,
 and no saved key goes beside a live credential source or an Entra ID main endpoint),
 plus the headers configured for it (``model.default_headers`` on the main endpoint, the owning
-entry's ``extra_headers``). A caller that drops the key (pricing in ``hermes insights``, a restored
+entry's ``extra_headers``). A caller that drops the key (pricing in ``pantheon insights``, a restored
 session) then no longer sends a keyless probe that a gated endpoint answers with 401 (#75479,
 #158099, #148852), and nothing configured for one URL reaches another. SECURITY: values are
 credentials; never log them.

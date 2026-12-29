@@ -14,7 +14,7 @@ AST-aware structural code search and rewrite via ast-grep.
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/software-development/ast-grep` |
+| Source | Optional — install with `pantheon skills install official/software-development/ast-grep` |
 | Path | `optional-skills/software-development/ast-grep` |
 | Version | `1.0.0` |
 | Author | Yeongyu Kim (code-yeongyu), adapted by Hermes Agent |

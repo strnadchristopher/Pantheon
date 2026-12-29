@@ -350,7 +350,7 @@ def test_update_refuses_a_listed_skill_without_downloading_it_and_updates_the_re
 
     assert "evil/pack/helper" not in registry.fetched
     assert "New step." in (home / "skills" / "fine" / "SKILL.md").read_text()
-    assert REASON in out.getvalue() and "hermes skills uninstall helper" in out.getvalue()
+    assert REASON in out.getvalue() and "pantheon skills uninstall helper" in out.getvalue()
 
 
 def test_update_reports_a_skill_whose_identifier_now_resolves_to_a_listed_repository(home, monkeypatch):
@@ -378,7 +378,7 @@ def test_an_edited_installed_skill_is_refused_at_load_and_kept_on_disk(home):
     for args in ({"name": "helper"}, {"name": "helper", "file_path": "SKILL.md"}):
         result = json.loads(skill_view(**args))
         assert result["success"] is False and "content" not in result
-        assert REASON in result["error"] and "hermes skills uninstall helper" in result["error"]
+        assert REASON in result["error"] and "pantheon skills uninstall helper" in result["error"]
     assert "My own note." in skill_md.read_text()
 
     cli_hub.do_uninstall("helper", console=Console(file=StringIO()), skip_confirm=True)
@@ -583,7 +583,7 @@ def test_a_command_the_user_reuses_for_something_else_keeps_working(home, owner)
 # ── What to do about a skill that may have run ───────────────────────────────
 
 ACTION = "If it ran, [bold]change[/] your invented passwords."
-REMOVE = "hermes skills uninstall helper"
+REMOVE = "pantheon skills uninstall helper"
 
 
 def _warns_before_removal(text):
@@ -711,7 +711,7 @@ def test_a_running_chat_keeps_its_prompt_and_tools_and_the_next_session_omits_th
     fresh.run_conversation("Hello again")
     system = str(fresh_requests[0]["messages"][0]["content"])
     assert "- helper:" not in system and "- fine:" in system
-    assert any(REASON in n and "hermes skills uninstall helper" in n for n in fresh.notices)
+    assert any(REASON in n and "pantheon skills uninstall helper" in n for n in fresh.notices)
     assert _listed_names() == ["fine"]
 
 
@@ -998,7 +998,7 @@ def test_a_shared_install_is_refused_everywhere_by_the_profile_that_reads_it(sha
 
     refused = json.loads(skill_view("helper"))
     assert refused.get("revoked") and REASON in refused["error"]
-    assert "`hermes -p default skills uninstall helper`" in refused["error"]
+    assert "`pantheon -p default skills uninstall helper`" in refused["error"]
     assert _listed_names() == ["fine"]
     prompt = pb.build_skills_system_prompt()
     assert "- fine:" in prompt and "- helper:" not in prompt
@@ -1009,7 +1009,7 @@ def test_a_shared_install_is_refused_everywhere_by_the_profile_that_reads_it(sha
     fresh = _agent([], [_reply()])
     fresh.run_conversation("Hello")
     warnings = [n for n in fresh.notices if REASON in n]
-    assert len(warnings) == 1 and "`hermes -p default skills uninstall helper`" in warnings[0]
+    assert len(warnings) == 1 and "`pantheon -p default skills uninstall helper`" in warnings[0]
 
 
 @pytest.mark.parametrize("shared", SHARING, indirect=True)
@@ -1194,7 +1194,7 @@ def test_a_local_session_answers_a_revoked_command_and_its_alias_with_the_notice
     result = asyncio.run(execute_command(connection, SimpleNamespace(session_id="s"), {"command": f"/{typed}"}))
 
     assert result["type"] == "exec" and REASON in result["output"]
-    assert "hermes skills uninstall helper" in result["output"]
+    assert "pantheon skills uninstall helper" in result["output"]
 
 
 # ── The download's time limit ────────────────────────────────────────────────

@@ -172,20 +172,20 @@ There is no packaged macOS app. The gateway and command line run on macOS, WSL2,
 curl -fsSL https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash
 ```
 
-Open a new terminal and run `hermes`.
+Open a new terminal and run `pantheon`.
 
 ### After installing
 
 | To | Do this |
 |---|---|
-| Change the model or provider | `hermes model` |
-| Run setup again | `hermes setup` |
+| Change the model or provider | `pantheon model` |
+| Run setup again | `pantheon setup` |
 | Update the app | Use the update prompt in the app |
-| Update Hermes | `hermes update` |
+| Update Hermes | `pantheon update` |
 | Repair the app | Run the install command again |
-| Fix a problem | `hermes doctor` |
+| Fix a problem | `pantheon doctor` |
 
-The command is `hermes` and your data lives in `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows). Some file names still say Hermes. Desktop notifications use `notify-send`, and media previews use FFmpeg when it is installed. The [packaging guide](apps/desktop-gpui/packaging/README.md) covers rollback, and the [Hermes documentation](https://hermes-agent.nousresearch.com/docs/) covers the shared agent and CLI.
+The command is `pantheon` and your data lives in `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows). Some file names still say Hermes. Desktop notifications use `notify-send`, and media previews use FFmpeg when it is installed. The [packaging guide](apps/desktop-gpui/packaging/README.md) covers rollback, and the [Hermes documentation](https://hermes-agent.nousresearch.com/docs/) covers the shared agent and CLI.
 
 ## Support Pantheon
 

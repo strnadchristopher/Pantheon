@@ -14,7 +14,7 @@ Search/download GIFs from Tenor via curl + jq.
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/media/gif-search` |
+| Source | Optional — install with `pantheon skills install official/media/gif-search` |
 | Path | `optional-skills/media/gif-search` |
 | Version | `1.1.0` |
 | Author | Hermes Agent |

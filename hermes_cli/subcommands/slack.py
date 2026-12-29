@@ -1,4 +1,4 @@
-"""``hermes slack`` subcommand parser."""
+"""``pantheon slack`` subcommand parser."""
 
 from __future__ import annotations
 

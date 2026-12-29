@@ -44,7 +44,7 @@ _PROTECTED = {
     ),
     "install": (
         r"(?:apt|apt-get|dnf|yum|zypper|brew|flatpak|snap)\b.* ?\b(?:install|upgrade|full-upgrade|dist-upgrade|remove|refresh|update)\b",
-        r"(?:pacman|yay|paru) -[A-Za-z]*[SUR]", r"(?:dpkg|rpm) -[A-Za-z]*[iU]", r"hermes update\b",
+        r"(?:pacman|yay|paru) -[A-Za-z]*[SUR]", r"(?:dpkg|rpm) -[A-Za-z]*[iU]", r"pantheon update\b",
         r"adb\b.* install\b", r"(?:xcrun )?devicectl device install\b", r"ideviceinstaller\b", r"make install\b",
         r"(?:\S*/)?install[\w.-]*\.(?:sh|py|ps1)\b", r"(?:docker|podman)[ -]compose\b.* up\b", r"msiexec\b",
     ),

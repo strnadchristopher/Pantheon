@@ -6,7 +6,7 @@ description: "Run the Ink TUI from a git worktree without a full pnpm install pe
 
 # TUI from Worktrees
 
-The Python core runs fine from any [git worktree](../user-guide/git-worktrees.md) — `cd` in and `hermes` just works. The TypeScript TUI does not: `ui-tui/` needs a populated `node_modules`, and a fresh `pnpm install` per worktree is slow and repeats for every branch you have checked out.
+The Python core runs fine from any [git worktree](../user-guide/git-worktrees.md) — `cd` in and `pantheon` just works. The TypeScript TUI does not: `ui-tui/` needs a populated `node_modules`, and a fresh `pnpm install` per worktree is slow and repeats for every branch you have checked out.
 
 `htui` is a shell helper that closes that gap. It launches the TUI **from the current worktree** while borrowing `node_modules` from one canonical checkout — so a throwaway branch costs a symlink, not an install.
 
@@ -37,7 +37,7 @@ Hermes itself does not read it — it's private to the helper. The variables Her
 
 ## `htui` — TUI from the worktree
 
-The Ink TUI has a dev path already: `hermes --tui --dev` runs the TypeScript sources via `tsx` instead of the prebuilt bundle. `htui` is a one-liner over it that also points the run at the current worktree's `ui-tui/`:
+The Ink TUI has a dev path already: `pantheon --tui --dev` runs the TypeScript sources via `tsx` instead of the prebuilt bundle. `htui` is a one-liner over it that also points the run at the current worktree's `ui-tui/`:
 
 ```bash
 htui() {
@@ -51,7 +51,7 @@ htui() {
 `--dev` compiles from source, so it links `ui-tui/node_modules` from `HERMES_MAIN_CHECKOUT` when the root lockfile matches and installs locally otherwise (see [`_hermes_root` / linking helpers](#shared-helpers)).
 
 :::warning `--dev` and `HERMES_TUI_DIR` are mutually exclusive
-`HERMES_TUI_DIR` points Hermes at a *prebuilt* bundle (Nix, system packages), which has no source to hot-reload. If it's set in your shell, `hermes --tui --dev` exits with an error. Run `unset HERMES_TUI_DIR` before `htui`.
+`HERMES_TUI_DIR` points Hermes at a *prebuilt* bundle (Nix, system packages), which has no source to hot-reload. If it's set in your shell, `pantheon --tui --dev` exits with an error. Run `unset HERMES_TUI_DIR` before `htui`.
 :::
 
 ## Shared helpers
@@ -81,5 +81,5 @@ A symlink to a divergent `node_modules` is worse than no install — the worktre
 ## See also
 
 - [Git Worktrees](../user-guide/git-worktrees.md) — the isolation model this helper builds on
-- [TUI](../user-guide/tui.md) — `hermes --tui --dev` and the `HERMES_TUI_DIR` prebuild path
+- [TUI](../user-guide/tui.md) — `pantheon --tui --dev` and the `HERMES_TUI_DIR` prebuild path
 - [Environment Variables](../reference/environment-variables.md) — every `HERMES_*` variable Hermes reads

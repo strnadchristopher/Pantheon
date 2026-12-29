@@ -177,7 +177,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     Canonical sessions still open are in the live feed. A stored query for their exact ID also
     includes them so session links can resolve while a turn is queued or running.
     Old local rows have no policy receipt until explicit resume; listing them must not claim or restore
-    anything. *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the
+    anything. *workspace*: only the folder's rows (``pantheon -c``'s rule). *picker*: each row carries the
     picker fields, from the columns the listing already read (``gateway/session_picker_fields.py``), and
     the listing is the whole chat list: canonical sessions open in some client (this one included) or
     running a turn are listed too, in the same activity order, with ``running`` set. A picker never

@@ -319,7 +319,7 @@ auxiliary:
 Plugins may supply provider/model registration defaults for their own
 tasks. Operator configuration in `auxiliary.<task>` overrides those
 defaults and controls the deployment choice. A registered task is a
-first-class slot on every model-assignment surface: the `hermes model` →
+first-class slot on every model-assignment surface: the `pantheon model` →
 *Configure auxiliary models* picker, the dashboard Models page, and Desktop
 Settings → Models → Auxiliary all list it (after the built-in tasks, under
 the plugin's `display_name`) and can pin, reset, or flag it as a stale
@@ -524,7 +524,7 @@ plugins:
       llm:
         # Allow this plugin to choose a different Hermes provider
         # (must be one Hermes already knows about — same names as
-        # `hermes model` and config.yaml model.provider).
+        # `pantheon model` and config.yaml model.provider).
         allow_provider_override: true
 
         # Optionally restrict which providers. Use ["*"] for any.
@@ -1036,7 +1036,7 @@ session-less job of the plugin on the skill curator's idle schedule; the full ru
 The contract a task's `fn` is written against:
 
 * `fn` runs on its own thread, in the agent that registered it. The host's poll (gateway
-  housekeeping, CLI/TUI startup, the `hermes serve` maintenance tick) starts it and returns at
+  housekeeping, CLI/TUI startup, the `pantheon serve` maintenance tick) starts it and returns at
   once; it never waits for the run and sets no time limit of its own.
 * Keep a run short: give it its own time limit, and work in small batches with a checkpoint in the
   plugin's data so the next run picks up where this one stopped.

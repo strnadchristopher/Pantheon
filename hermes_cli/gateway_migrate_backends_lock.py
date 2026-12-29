@@ -1,4 +1,4 @@
-"""One backend migration at a time per home: the run lock of ``hermes gateway migrate --backends``.
+"""One backend migration at a time per home: the run lock of ``pantheon gateway migrate --backends``.
 
 Every run that may change this home (``--apply``, ``--restore``, the rollback of an interrupted run, and
 the background run a ``--detach`` starts) takes ``backend_migration/run.lock`` in the home BEFORE it reads
@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import IO, Optional
 
 LOCK_NAME = "run.lock"
-STATUS_COMMAND = "hermes gateway migrate --backends --status"
+STATUS_COMMAND = "pantheon gateway migrate --backends --status"
 #: How long a ``--detach`` caller waits for its background run to report whether it got the lock.
 ACK_WAIT_SECONDS = 60.0
 
@@ -87,9 +87,9 @@ def release() -> None:
 
 
 def status_command(home: Path) -> str:
-    """``--status`` for this home's profile (``hermes -p NAME ...``)."""
+    """``--status`` for this home's profile (``pantheon -p NAME ...``)."""
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
-    return STATUS_COMMAND.replace("hermes", hermes_command(home, powershell=os.name == 'nt'), 1)
+    return STATUS_COMMAND.replace("pantheon", hermes_command(home, powershell=os.name == 'nt'), 1)
 
 
 def busy_message(home: Path) -> str:

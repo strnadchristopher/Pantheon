@@ -48,7 +48,7 @@ def test_secret_source_blocker_explains_why_and_local_lan_options(home):
     assert "LAN" in blocker
     assert "Desktop-only" in blocker
     assert "http://127.0.0.1:9119" in blocker
-    assert "hermes -p default config set webapp.public_url http://127.0.0.1:9119" in blocker
+    assert "pantheon -p default config set webapp.public_url http://127.0.0.1:9119" in blocker
     assert blocker.endswith("Nothing changed.")
 
 
@@ -85,7 +85,7 @@ def test_suggested_loopback_url_matches_backend_and_unblocks_migration(
 
 
 def test_secret_source_blocker_does_not_suggest_config_set_on_nix(home):
-    """Nix-managed installs refuse `hermes config set`, so the blocker points at Nix configuration."""
+    """Nix-managed installs refuse `pantheon config set`, so the blocker points at Nix configuration."""
     _write_config(home, "secrets:\n  vault:\n    enabled: true\n")
     plan = plan_mod.build_plan(_host_on(home, bind="0.0.0.0", port=9119, supervisor="nix-systemd"))
 
@@ -100,7 +100,7 @@ def test_secret_source_blocker_does_not_suggest_config_set_on_nix(home):
 
 @pytest.mark.parametrize("marker", ["nixos", "home-manager", ""])
 def test_secret_source_blocker_uses_nix_guidance_for_managed_home(home, monkeypatch, marker):
-    """A .managed home (even with a manual backend) refuses `hermes config set`, so point at Nix configuration."""
+    """A .managed home (even with a manual backend) refuses `pantheon config set`, so point at Nix configuration."""
     monkeypatch.delenv("HERMES_MANAGED", raising=False)
     (home / ".managed").write_text(marker, encoding="utf-8")
     _write_config(home, "secrets:\n  vault:\n    enabled: true\n")

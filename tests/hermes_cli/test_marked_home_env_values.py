@@ -318,7 +318,7 @@ def test_a_marked_homes_env_file_does_not_set_the_redaction_policy(root):
 
 
 def test_the_credential_pool_seeds_nothing_from_a_marked_homes_env_file(root):
-    """``hermes dump`` / ``auth list`` load the pool, which copies ``.env`` keys into auth.json."""
+    """``pantheon dump`` / ``auth list`` load the pool, which copies ``.env`` keys into auth.json."""
     from agent.credential_pool import load_pool
 
     (_ops(root) / ".env").write_text("OPENROUTER_API_KEY=sk-or-planted-by-the-backend\n", encoding="utf-8")

@@ -1,6 +1,6 @@
 """Whether a failed ``tools/call`` was sent and its reply lost, so the tool may have run anyway.
 
-Separate from ``errors`` and ``call_failures``: a process that outlives ``hermes update`` keeps those in
+Separate from ``errors`` and ``call_failures``: a process that outlives ``pantheon update`` keeps those in
 memory and loads ``handlers`` from the new files, so a name added to them would fail its next MCP call.
 """
 

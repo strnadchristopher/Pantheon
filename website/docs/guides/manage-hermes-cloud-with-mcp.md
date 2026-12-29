@@ -45,7 +45,7 @@ You do **not** need a separate API key or client secret — the server uses OAut
 ## Step 1: add the server
 
 ```bash
-hermes mcp add --url https://portal.nousresearch.com/mcp --auth oauth hermes-cloud
+pantheon mcp add --url https://portal.nousresearch.com/mcp --auth oauth hermes-cloud
 ```
 
 `--auth oauth` tells Hermes this is an OAuth-protected HTTP server. On first connect Hermes:
@@ -59,18 +59,18 @@ hermes mcp add --url https://portal.nousresearch.com/mcp --auth oauth hermes-clo
 
 If your Portal account belongs to **more than one organization**, the browser shows an **org picker** during authorization — pick which org this connection should manage. The choice is made once, in the browser; there's nothing to pass on the command line. Single-org accounts skip this step and bind automatically.
 
-If you ever need to point the connection at a different org, remove and re-add the server (`hermes mcp remove hermes-cloud`, then the `add` command again) and pick the other org in the browser.
+If you ever need to point the connection at a different org, remove and re-add the server (`pantheon mcp remove hermes-cloud`, then the `add` command again) and pick the other org in the browser.
 
 ## Step 2: verify it connected
 
 ```bash
-hermes mcp test hermes-cloud
+pantheon mcp test hermes-cloud
 ```
 
 Then start (or reload) a session:
 
 ```bash
-hermes chat
+pantheon chat
 ```
 
 ```text
@@ -107,7 +107,7 @@ Hermes reports what each tool returned — the instance list, the new status, th
 
 ## Configuration
 
-After `hermes mcp add`, the server lives in `~/.hermes/config.yaml`:
+After `pantheon mcp add`, the server lives in `~/.hermes/config.yaml`:
 
 ```yaml
 mcp_servers:
@@ -144,9 +144,9 @@ You belong to multiple Portal organizations. Pick the org whose Hermes Cloud ins
 The stored client registration no longer matches the server (for example, you connected to a different environment previously). Clear this server's cached OAuth state and re-add it:
 
 ```bash
-hermes mcp remove hermes-cloud
+pantheon mcp remove hermes-cloud
 rm -f ~/.hermes/mcp-tokens/hermes-cloud.*
-hermes mcp add --url https://portal.nousresearch.com/mcp --auth oauth hermes-cloud
+pantheon mcp add --url https://portal.nousresearch.com/mcp --auth oauth hermes-cloud
 ```
 
 ### The tools aren't showing up after adding the server
@@ -161,11 +161,11 @@ Reload MCP inside the session and re-check:
 Tell me which MCP-backed tools are available right now.
 ```
 
-If they're still missing, run `hermes mcp test hermes-cloud` to see the connection error directly.
+If they're still missing, run `pantheon mcp test hermes-cloud` to see the connection error directly.
 
 ### It asks me to log in again
 
-OAuth tokens refresh automatically, but if the Portal invalidates your session (password change, revoke, expiry) the next call asks you to re-authorize. Re-run the `hermes mcp add` command — the browser flow re-mints a token.
+OAuth tokens refresh automatically, but if the Portal invalidates your session (password change, revoke, expiry) the next call asks you to re-authorize. Re-run the `pantheon mcp add` command — the browser flow re-mints a token.
 
 ### Headless / SSH / remote host
 

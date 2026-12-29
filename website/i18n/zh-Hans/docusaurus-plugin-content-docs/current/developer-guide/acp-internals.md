@@ -6,7 +6,7 @@ description: "ACP 适配器的工作原理：生命周期、会话、事件桥�
 
 # ACP 内部机制
 
-`hermes acp` 是一个异步 JSON-RPC stdio 服务器，向编辑器展示当前 profile 的 gateway 守护进程中的会话。agent、工具和 MCP 服务器都在守护进程中运行；ACP 进程从不创建 `AIAgent`。
+`pantheon acp` 是一个异步 JSON-RPC stdio 服务器，向编辑器展示当前 profile 的 gateway 守护进程中的会话。agent、工具和 MCP 服务器都在守护进程中运行；ACP 进程从不创建 `AIAgent`。
 
 关键实现文件：
 
@@ -24,7 +24,7 @@ description: "ACP 适配器的工作原理：生命周期、会话、事件桥�
 ## 启动流程
 
 ```text
-hermes acp / hermes-acp / python -m acp_adapter
+pantheon acp / hermes-acp / python -m acp_adapter
   -> acp_adapter.entry.main()
   -> parse --version / --check / --setup before server startup
   -> load ~/.hermes/.env
@@ -131,5 +131,5 @@ gateway 将该 cwd 保存在会话上，使文件和终端工具相对于编辑�
 
 - `tests/acp_adapter/` — ACP 测试套件
 - `tools/toolsets.py` — `hermes-acp` toolset 定义
-- `hermes_cli/main.py` — `hermes acp` CLI 子命令
+- `hermes_cli/main.py` — `pantheon acp` CLI 子命令
 - `pyproject.toml` — `[acp]` 可选依赖 + `hermes-acp` 脚本

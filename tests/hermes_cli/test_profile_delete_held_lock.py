@@ -123,7 +123,7 @@ def test_a_refused_delete_is_shown_as_delete_incomplete_until_retried(profile, m
         with pytest.raises((FileNotFoundError, FileExistsError, SystemExit)) as exc:
             refused()
         text = str(exc.value) if exc.type is not SystemExit else capsys.readouterr().out
-        assert unfinished in text and "hermes profile delete owned-delete" in text
+        assert unfinished in text and "pantheon profile delete owned-delete" in text
         assert "does not exist" not in text and "profile use" not in text
     monkeypatch.setattr(hermes_main.sys, "argv", ["hermes", "-p", "owned-delete", "config", "show"])
     with pytest.raises(SystemExit):
@@ -350,7 +350,7 @@ def test_a_finished_delete_whose_record_cannot_be_rewritten_says_how_to_finish(p
     profiles.delete_profile("owned-delete", yes=True)
     monkeypatch.undo()
     assert not profile.exists() and marker.read_bytes() == TOMBSTONE_INCOMPLETE
-    assert "finish it with `hermes profile delete owned-delete`" in capsys.readouterr().out
+    assert "finish it with `pantheon profile delete owned-delete`" in capsys.readouterr().out
 
 
 def test_import_and_rename_onto_an_unfinished_delete_name_it(profile, tmp_path, capsys):

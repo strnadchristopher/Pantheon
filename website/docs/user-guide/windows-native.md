@@ -23,7 +23,7 @@ Open **PowerShell** (or Windows Terminal) and run:
 iex (irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1)
 ```
 
-No admin rights required. The installer goes to `%LOCALAPPDATA%\hermes\` and adds `hermes` to your **User PATH** — open a new terminal after it finishes.
+No admin rights required. The installer goes to `%LOCALAPPDATA%\hermes\` and adds `pantheon` to your **User PATH** — open a new terminal after it finishes.
 
 **Installer options** use a scriptblock:
 
@@ -33,7 +33,7 @@ No admin rights required. The installer goes to `%LOCALAPPDATA%\hermes\` and add
 
 | Parameter | Purpose |
 |---|---|
-| `-Channel stable\|main` | `stable` (default): the latest published release. `main`: every commit, saved like `hermes update --set-channel main`. `$env:HERMES_INSTALL_CHANNEL` sets it for a plain `irm \| iex`. |
+| `-Channel stable\|main` | `stable` (default): the latest published release. `main`: every commit, saved like `pantheon update --set-channel main`. `$env:HERMES_INSTALL_CHANNEL` sets it for a plain `irm \| iex`. |
 | `-Branch NAME` | Select the source branch; default `main`. Another branch is installed at its tip. |
 | `-Commit SHA` | Select a commit after the branch checkout. |
 | `-HermesHome PATH` | Select the data directory. |
@@ -71,8 +71,8 @@ recorded state; a missing optional tool is fetched on demand only when
 permits it. `install.ps1` has no `-Ensure` mode.
 
 ```powershell
-hermes pm doctor
-hermes pm install
+pantheon pm doctor
+pantheon pm install
 ```
 
 ## What the source installer does
@@ -92,7 +92,7 @@ replacing libraries already loaded by a running process. There is no tiered
 pip fallback to silently reduce the installed feature set.
 
 :::tip Skip provider hunting on Windows
-Configure your model with `hermes model` and choose tool backends with `hermes tools`. Deployments with hosted tool access use `TOOL_GATEWAY_USER_TOKEN`.
+Configure your model with `pantheon model` and choose tool backends with `pantheon tools`. Deployments with hosted tool access use `TOOL_GATEWAY_USER_TOKEN`.
 :::
 
 ## Feature matrix
@@ -102,8 +102,8 @@ natively, but some optional SDKs are excluded from particular targets.
 
 | Feature | Native Windows | WSL2 |
 |---|---|---|
-| CLI (`hermes chat`, `hermes setup`, `hermes gateway`, …) | ✓ | ✓ |
-| Interactive TUI (`hermes --tui`) | ✓ | ✓ |
+| CLI (`pantheon chat`, `pantheon setup`, `pantheon gateway`, …) | ✓ | ✓ |
+| Interactive TUI (`pantheon --tui`) | ✓ | ✓ |
 | Messaging gateway (Telegram, Discord, Slack, WhatsApp, 15+ platforms) | ✓ | ✓ |
 | Cron scheduler | ✓ | ✓ |
 | Browser tool (Chromium via Node) | ✓ | ✓ |
@@ -195,20 +195,20 @@ On legacy `cmd.exe` consoles `Ctrl+Enter` collapses to plain `Enter` — use `Es
 
 ## Running the gateway at Windows login
 
-`hermes gateway install` on Windows uses **Scheduled Tasks** with a Startup-folder fallback — no admin required.
+`pantheon gateway install` on Windows uses **Scheduled Tasks** with a Startup-folder fallback — no admin required.
 
 ### Install
 
 ```powershell
-hermes gateway install
+pantheon gateway install
 ```
 
 What happens under the hood:
 
 1. `schtasks /Create /TN Hermes_Gateway /XML <file>` — registers a logon-triggered task whose XML principal (`InteractiveToken`, `LeastPrivilege`) runs it at your login with standard (non-elevated) permissions. Registering it asks for UAC once.
-   On the built-in Administrator account with Admin Approval Mode on, Task Scheduler still hands the task the full administrator token, and a gateway started by an install or `hermes gateway start` you approved through UAC (or ran from an administrator prompt) inherits it too. A gateway that finds itself elevated while your desktop runs with the normal token restarts itself under the desktop's token, so the Desktop app and every normal window can reach it. With Admin Approval Mode off on that account every window is elevated, so they attach as is. `logs/gateway-exit-diag.log` records each elevated start (`gateway.elevated_start`) and what the gateway did.
+   On the built-in Administrator account with Admin Approval Mode on, Task Scheduler still hands the task the full administrator token, and a gateway started by an install or `pantheon gateway start` you approved through UAC (or ran from an administrator prompt) inherits it too. A gateway that finds itself elevated while your desktop runs with the normal token restarts itself under the desktop's token, so the Desktop app and every normal window can reach it. With Admin Approval Mode off on that account every window is elevated, so they attach as is. `logs/gateway-exit-diag.log` records each elevated start (`gateway.elevated_start`) and what the gateway did.
 2. If schtasks is blocked by group policy, falls back to writing a small `Hermes_Gateway.vbs` launcher (run hidden via `wscript.exe`) into `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`. Same effect, slightly cruder. A VBScript is used rather than a `cmd.exe` shortcut because a console allocated at logon can receive a close event that kills the gateway before it finishes starting.
-   Only one of the two is ever kept: a successful task install removes any Startup-folder entry (including a legacy `Hermes_Gateway.cmd`), the fallback is skipped while a task is still registered, and `hermes update` / `hermes doctor --fix` clean up older installs that have both, since both would launch the gateway at logon.
+   Only one of the two is ever kept: a successful task install removes any Startup-folder entry (including a legacy `Hermes_Gateway.cmd`), the fallback is skipped while a task is still registered, and `pantheon update` / `pantheon doctor --fix` clean up older installs that have both, since both would launch the gateway at logon.
 3. Spawns the gateway **detached via `pythonw.exe`** — not `python.exe`. `pythonw.exe` has no console attached, which immunizes it against `CTRL_C_EVENT` broadcasts from sibling processes (a real issue that used to kill the gateway when you Ctrl+C'd anything in the same process group).
 
 Flags used when spawning: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`.
@@ -216,42 +216,42 @@ Flags used when spawning: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_
 ### Manage
 
 ```powershell
-hermes gateway status      # Merged view: schtasks + Startup folder + running PID
-hermes gateway start       # Starts the gateway in the background (asks about login auto-start only on a TTY when nothing is installed)
-hermes gateway stop        # Writes the planned-stop marker, waits for the gateway to drain (≤ agent.restart_drain_timeout, capped at 30 s), then force-kills only if it is still alive
-hermes gateway restart     # Same drain-first stop, then a fresh start
-hermes gateway uninstall   # Removes schtasks entry, Startup shortcut, pid file
+pantheon gateway status      # Merged view: schtasks + Startup folder + running PID
+pantheon gateway start       # Starts the gateway in the background (asks about login auto-start only on a TTY when nothing is installed)
+pantheon gateway stop        # Writes the planned-stop marker, waits for the gateway to drain (≤ agent.restart_drain_timeout, capped at 30 s), then force-kills only if it is still alive
+pantheon gateway restart     # Same drain-first stop, then a fresh start
+pantheon gateway uninstall   # Removes schtasks entry, Startup shortcut, pid file
 ```
 
-`hermes gateway status` is idempotent — call it a thousand times in a row and it will never accidentally kill the gateway. (Pre-PR #21561 it silently did, via `os.kill(pid, 0)` colliding with `CTRL_C_EVENT` at the C level — see "process management internals" below if you care about the story.)
+`pantheon gateway status` is idempotent — call it a thousand times in a row and it will never accidentally kill the gateway. (Pre-PR #21561 it silently did, via `os.kill(pid, 0)` colliding with `CTRL_C_EVENT` at the C level — see "process management internals" below if you care about the story.)
 
-Login auto-start is only ever installed on an explicit answer: `hermes gateway install`, a `Y` on a real terminal, or `HERMES_GATEWAY_INSTALL_START_ON_LOGIN=1`. A scripted or piped `hermes gateway start` (no TTY, or `HERMES_NONINTERACTIVE=1`) starts the gateway without touching the Scheduled Task or the Startup folder; set `HERMES_GATEWAY_INSTALL_START_ON_LOGIN=0` to skip the question on a terminal too.
+Login auto-start is only ever installed on an explicit answer: `pantheon gateway install`, a `Y` on a real terminal, or `HERMES_GATEWAY_INSTALL_START_ON_LOGIN=1`. A scripted or piped `pantheon gateway start` (no TTY, or `HERMES_NONINTERACTIVE=1`) starts the gateway without touching the Scheduled Task or the Startup folder; set `HERMES_GATEWAY_INSTALL_START_ON_LOGIN=0` to skip the question on a terminal too.
 
 ### Why not a Windows Service?
 
-Services require admin rights to install and tie the gateway's lifecycle to machine boot, not user login. The typical Hermes user wants: log in → gateway available, log out → gateway gone. Scheduled Tasks do exactly that without elevation. If you genuinely want a service, use `nssm` or `sc create` manually — but you probably don't. If you do, name it `Hermes*` or point its binary path inside the Hermes install (`venv\Scripts\hermes.exe`, the checkout, or `gateway-service\`): `hermes update` stops and restarts only services it can positively identify as Hermes-owned through the Service Control Manager, and pauses a Scheduled-Task-launched gateway by PID (Task Scheduler itself is never touched).
+Services require admin rights to install and tie the gateway's lifecycle to machine boot, not user login. The typical Hermes user wants: log in → gateway available, log out → gateway gone. Scheduled Tasks do exactly that without elevation. If you genuinely want a service, use `nssm` or `sc create` manually — but you probably don't. If you do, name it `Hermes*` or point its binary path inside the Hermes install (`venv\Scripts\hermes.exe`, the checkout, or `gateway-service\`): `pantheon update` stops and restarts only services it can positively identify as Hermes-owned through the Service Control Manager, and pauses a Scheduled-Task-launched gateway by PID (Task Scheduler itself is never touched).
 
 ## Moving a dashboard backend to the gateway {#moving-a-dashboard-backend-to-the-gateway}
 
-Hermes never sets up `hermes dashboard` or `hermes serve` to start by itself, so a dashboard that runs at sign-in on Windows is a Task Scheduler task or a Startup-folder entry you made. It is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve its address instead. Automatic migration is not available on Windows: this command exits 6, changes nothing and prints the steps for the backend it found, one command per line, each valid as typed in PowerShell or Command Prompt (with `--detach` too, which starts nothing here). When it exits 3 instead, something blocks the move and it prints no steps: fix what it names and run it again.
+Hermes never sets up `pantheon dashboard` or `pantheon serve` to start by itself, so a dashboard that runs at sign-in on Windows is a Task Scheduler task or a Startup-folder entry you made. It is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve its address instead. Automatic migration is not available on Windows: this command exits 6, changes nothing and prints the steps for the backend it found, one command per line, each valid as typed in PowerShell or Command Prompt (with `--detach` too, which starts nothing here). When it exits 3 instead, something blocks the move and it prints no steps: fix what it names and run it again.
 
 ```powershell
-hermes gateway migrate --backends --apply
+pantheon gateway migrate --backends --apply
 ```
 
-Run them one at a time, in the order printed; lines that start with `#` tell you what to do instead of being run. Every `hermes` command names the agent (`hermes -p default ...` for the default one), so an agent chosen with `hermes profile use` does not redirect it. Under a Hermes root other than the standard one, every `hermes` line also sets it (`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...`) and the steps start with `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt`: those steps are PowerShell only. For a Task Scheduler task named `Hermes Dashboard` that runs `hermes dashboard --no-open --host 0.0.0.0 --port 9119` in the default agent, they are:
+Run them one at a time, in the order printed; lines that start with `#` tell you what to do instead of being run. Every `pantheon` command names the agent (`pantheon -p default ...` for the default one), so an agent chosen with `pantheon profile use` does not redirect it. Under a Hermes root other than the standard one, every `pantheon` line also sets it (`$env:HERMES_HOME='C:\Teams\hermes'; pantheon -p work ...`) and the steps start with `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt`: those steps are PowerShell only. For a Task Scheduler task named `Hermes Dashboard` that runs `pantheon dashboard --no-open --host 0.0.0.0 --port 9119` in the default agent, they are:
 
 ```powershell
-hermes -p default webapp --build-only
-hermes -p default config set webapp.enabled true
-hermes -p default config set webapp.host 0.0.0.0
-hermes -p default config set webapp.port 9119
+pantheon -p default webapp --build-only
+pantheon -p default config set webapp.enabled true
+pantheon -p default config set webapp.host 0.0.0.0
+pantheon -p default config set webapp.port 9119
 schtasks /End /TN "Hermes Dashboard"
 schtasks /Change /TN "Hermes Dashboard" /DISABLE
-hermes -p default gateway status
-# then by what it prints: 'Gateway is not running' (no service installed) -> hermes -p default gateway install; 'No gateway process detected' -> hermes -p default gateway start; 'Gateway process running' or 'Running manually' -> hermes -p default gateway restart
+pantheon -p default gateway status
+# then by what it prints: 'Gateway is not running' (no service installed) -> pantheon -p default gateway install; 'No gateway process detected' -> pantheon -p default gateway start; 'Gateway process running' or 'Running manually' -> pantheon -p default gateway restart
 # the gateway takes a few seconds to serve the address: if the next line prints 'The gateway is not running', wait 5 seconds and run it again
-hermes -p default webapp --status
+pantheon -p default webapp --status
 ```
 
 For a shortcut in the Startup folder, the two `schtasks` lines are replaced by these (Windows tries to open any file left in the Startup folder, even a renamed one, so the shortcut is moved into the Hermes home instead):
@@ -267,12 +267,12 @@ move "<shortcut>.lnk" "<home>\backend_migration\<shortcut>.lnk"
 
 The printed steps hold the real PID, the Hermes home and the full path of the shortcut.
 
-Pick the gateway line by what `hermes gateway status` prints. Whenever it shows a gateway process running ('Gateway process running' or 'Running manually'), run `hermes -p default gateway restart`, whether or not a Scheduled Task or Startup entry is registered: `hermes gateway start` only reports a gateway that already runs, and a running gateway reads `webapp.*` only when it restarts, so it would never take the port the old backend freed. Only with no gateway process: 'Gateway is not running' (no service installed) means `install`, and 'No gateway process detected' (a task or entry, stopped) means `start`. When `hermes webapp --status` shows the gateway serving the address, open the old address in a browser (the public `https://` one when there is one) and sign in.
+Pick the gateway line by what `pantheon gateway status` prints. Whenever it shows a gateway process running ('Gateway process running' or 'Running manually'), run `pantheon -p default gateway restart`, whether or not a Scheduled Task or Startup entry is registered: `pantheon gateway start` only reports a gateway that already runs, and a running gateway reads `webapp.*` only when it restarts, so it would never take the port the old backend freed. Only with no gateway process: 'Gateway is not running' (no service installed) means `install`, and 'No gateway process detected' (a task or entry, stopped) means `start`. When `pantheon webapp --status` shows the gateway serving the address, open the old address in a browser (the public `https://` one when there is one) and sign in.
 
 - The sign-in stays: a username and password in `config.yaml` (`dashboard.basic_auth`) apply to the Webapp too. When the old backend got sign-in settings from its own environment, the steps name the `HERMES_DASHBOARD_*` variables to copy into the Hermes `.env` file (never their values).
-- A public address stays only if you copy it. The Webapp builds its sign-in callback on `webapp.public_url` and never reads `HERMES_DASHBOARD_PUBLIC_URL` or `dashboard.public_url`. The old backend used the first of these that is an `http://` or `https://` URL (a blank or malformed value is skipped): `HERMES_DASHBOARD_PUBLIC_URL` in the Hermes `.env` file (it overrides the environment), then `HERMES_DASHBOARD_PUBLIC_URL` in the environment the task or shortcut gave it, then `dashboard.public_url` (`hermes -p default config get dashboard.public_url`). When it had one and `webapp.public_url` is unset, the steps add a line that says to copy it: open `config.yaml` with `hermes -p default config edit` and set `webapp.public_url` under `webapp:` to that address, before the gateway line. The steps never put the address on a command line, because PowerShell expands `$` inside double quotes.
+- A public address stays only if you copy it. The Webapp builds its sign-in callback on `webapp.public_url` and never reads `HERMES_DASHBOARD_PUBLIC_URL` or `dashboard.public_url`. The old backend used the first of these that is an `http://` or `https://` URL (a blank or malformed value is skipped): `HERMES_DASHBOARD_PUBLIC_URL` in the Hermes `.env` file (it overrides the environment), then `HERMES_DASHBOARD_PUBLIC_URL` in the environment the task or shortcut gave it, then `dashboard.public_url` (`pantheon -p default config get dashboard.public_url`). When it had one and `webapp.public_url` is unset, the steps add a line that says to copy it: open `config.yaml` with `pantheon -p default config edit` and set `webapp.public_url` under `webapp:` to that address, before the gateway line. The steps never put the address on a command line, because PowerShell expands `$` inside double quotes.
 - When a chat turn is running on the old backend, the command says how many: stopping it interrupts them, so let them finish first.
-- Afterwards the task stays disabled (or the shortcut set aside) across restarts. Started by hand later on the same address, the old `hermes dashboard` finds the port taken and its message names the gateway. See [What clients notice after the move](./features/web-dashboard.md#after-the-move).
+- Afterwards the task stays disabled (or the shortcut set aside) across restarts. Started by hand later on the same address, the old `pantheon dashboard` finds the port taken and its message names the gateway. See [What clients notice after the move](./features/web-dashboard.md#after-the-move).
 
 ## Data layout
 
@@ -295,9 +295,9 @@ The browser tool (`browser_exec`) is part of Hermes's Python environment, and
 the self-contained MSIX ships its driver (`browser-harness`) in its payload.
 For local browsing, Hermes launches the pinned Chromium that PM installs on
 first browser use into `%LOCALAPPDATA%\hermes\tools` (gated by
-`security.allow_lazy_installs`, or pre-install with `hermes pm install chromium`);
+`security.allow_lazy_installs`, or pre-install with `pantheon pm install chromium`);
 set `browser.executable_path` to use another Chromium-family binary. Cloud
-browsers are selected in `hermes tools`.
+browsers are selected in `pantheon tools`.
 
 On Windows ARM64, the pinned Chromium is the x64 build and runs under
 Windows' x64 emulation. This differs from the native ARM64 Python runtime.
@@ -312,8 +312,8 @@ The installer adds `%LOCALAPPDATA%\hermes\bin` to your **User PATH** via `[Envir
 Verify:
 
 ```powershell
-Get-Command hermes        # should print C:\Users\<you>\AppData\Local\hermes\bin\hermes.exe
-hermes --version
+Get-Command pantheon        # should print C:\Users\<you>\AppData\Local\hermes\bin\hermes.exe
+pantheon --version
 ```
 
 ### Environment variables
@@ -341,23 +341,23 @@ These only affect native Windows installs:
 From PowerShell:
 
 ```powershell
-hermes uninstall
+pantheon uninstall
 ```
 
 For source installs, the uninstaller removes owned launchers, service entries,
-and application files. Review `hermes uninstall --dry-run` before removal.
+and application files. Review `pantheon uninstall --dry-run` before removal.
 `--full` also removes data; `--data` removes data without removing packaged code.
 For MSIX or Store installations, remove the app through Windows Settings →
 Apps → Installed apps. The CLI refuses to delete package-owned code.
 
 :::caution User-data deletion
 Before deleting data, stop every Hermes process that uses the selected `HERMES_HOME` and make a backup.
-Review `hermes uninstall --dry-run` before choosing a data-removal mode.
+Review `pantheon uninstall --dry-run` before choosing a data-removal mode.
 Do not recursively delete the default data root to repair one application or agent.
 A custom `HERMES_HOME` can be elsewhere, and package removal does not remove that data.
 :::
 
-The `hermes uninstall` CLI subcommand also handles the case where the schtasks entry was registered under a different task name (older installs) — it searches by install path rather than by hardcoded task name.
+The `pantheon uninstall` CLI subcommand also handles the case where the schtasks entry was registered under a different task name (older installs) — it searches by install path rather than by hardcoded task name.
 
 ## Process management internals
 
@@ -381,13 +381,13 @@ You hit a shebang-script invocation that bypassed the `.cmd` shim. Hermes resolv
 Your download of `install.ps1` picked up a UTF-8 BOM. The `irm | iex` form strips BOMs automatically; `[scriptblock]::Create((irm ...))` does not. Re-run with the simple `irm | iex` form, or download the script manually and save it without a BOM via `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`.
 
 **Gateway won't stay running after restart.**
-Check `hermes gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN Hermes_Gateway /V /FO LIST` (`Hermes_Gateway_<profile>` for a named agent) to see the task's failure reason. The Startup-folder fallback engages automatically only when `schtasks` itself fails to register the task; there is no environment variable or flag to force it.
+Check `pantheon gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN Hermes_Gateway /V /FO LIST` (`Hermes_Gateway_<profile>` for a named agent) to see the task's failure reason. The Startup-folder fallback engages automatically only when `schtasks` itself fails to register the task; there is no environment variable or flag to force it.
 
 **`/edit` still does nothing after setting `$env:EDITOR`.**
 You set it in the current process only; close and reopen the shell, or set it at User scope in System Properties → Environment Variables. Verify with `echo $env:EDITOR` in a new PowerShell window.
 
 **Browser tool launches but tools time out.**
-Run `hermes doctor` and `hermes pm doctor`. Use `hermes tools` to inspect the
+Run `pantheon doctor` and `pantheon pm doctor`. Use `pantheon tools` to inspect the
 selected browser provider. A slow first Chromium start can be given more time
 with `browser.command_timeout` (the launch timeout floor, in seconds). Do not
 install an unrelated Playwright revision into a signed app payload.
@@ -405,6 +405,6 @@ If you edited Hermes config or a skill on Windows using a non-UTF-8 editor (Note
 
 - **[Installation](../getting-started/installation.md)** — the full install page, including Linux/macOS/WSL2.
 - **[Windows (WSL2) Guide](./windows-wsl-quickstart.md)** — if you want POSIX semantics or the dashboard terminal pane.
-- **[CLI Reference](../reference/cli-commands.md)** — every `hermes` subcommand.
+- **[CLI Reference](../reference/cli-commands.md)** — every `pantheon` subcommand.
 - **[FAQ](../reference/faq.md)** — common non-Windows-specific questions.
 - **[Messaging Gateway](./messaging/index.md)** — running Telegram/Discord/Slack on Windows.

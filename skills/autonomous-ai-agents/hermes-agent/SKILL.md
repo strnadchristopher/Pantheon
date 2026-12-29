@@ -37,7 +37,7 @@ This skill is a concise operating guide, not the complete source of truth for ev
 Good verification targets, cheapest first:
 
 - **Every shipped feature, one line each: https://hermes-agent.nousresearch.com/docs/llms.txt.** Start here for any "can Hermes do X?" or "how do I do X?" — it indexes the entire documentation set with a link to the page that answers. It is generated from the docs tree on every build, so it is never behind the product. Fetch it with `web_extract`, or `curl -s https://hermes-agent.nousresearch.com/docs/llms.txt` when web tools are off. The whole documentation set in one file is at `/docs/llms-full.txt`.
-- CLI commands: `hermes --help`, `hermes <command> --help`, and `hermes_cli/main.py`
+- CLI commands: `pantheon --help`, `pantheon <command> --help`, and `hermes_cli/main.py`
 - Source tree: https://github.com/NousResearch/hermes-agent
 
 Never answer "Hermes can't do that" from memory. Hermes ships far more than this skill body describes, and the index exists so a negative answer is always checkable.
@@ -49,21 +49,21 @@ Never answer "Hermes can't do that" from memory. Hermes ships far more than this
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 
 # Interactive chat (default surface; set display.interface: tui to launch the Ink TUI instead)
-hermes
+pantheon
 
 # Single query
-hermes chat -q "What is the capital of France?"
+pantheon chat -q "What is the capital of France?"
 
 # Setup wizard  /  pick model+provider  /  health check
-hermes setup
-hermes model
-hermes doctor
+pantheon setup
+pantheon model
+pantheon doctor
 
 # Other surfaces
-hermes desktop                 # launch the native desktop app (alias: hermes gui)
-hermes webapp                  # serve the Desktop/Webapp workspace in a browser
-hermes dashboard               # web admin panel + embedded chat
-hermes proxy                   # OpenAI-compatible local proxy backed by your OAuth provider
+pantheon desktop                 # launch the native desktop app (alias: pantheon gui)
+pantheon webapp                  # serve the Desktop/Webapp workspace in a browser
+pantheon dashboard               # web admin panel + embedded chat
+pantheon proxy                   # OpenAI-compatible local proxy backed by your OAuth provider
 ```
 
 ## Key Paths
@@ -98,8 +98,8 @@ Profiles use `~/.hermes/profiles/<name>/` with the same layout. When a profile i
 | AGENTS.md / .hermes.md / CLAUDE.md project rules | `references/project-context-files.md` |
 | Secret redaction, PII, approval modes, "reset permissions" | `references/security-privacy.md` |
 | Delegation, cron, curator, kanban | `references/background-systems.md` |
-| `hermes project` workspaces, multi-folder projects, desktop sidebar groups | `references/projects-and-folders.md` |
-| MCP servers (add, catalog, `hermes mcp`) | `references/native-mcp.md` |
+| `pantheon project` workspaces, multi-folder projects, desktop sidebar groups | `references/projects-and-folders.md` |
+| MCP servers (add, catalog, `pantheon mcp`) | `references/native-mcp.md` |
 | Webhook routes and event-driven runs | `references/webhooks.md` |
 | A custom theme/skin ("synthwave theme", "change the gold ●") | `references/themes.md` + `templates/skin.yaml` |
 | A desktop app UI element (pane, widget, ⌘K command, page) | `references/desktop-plugins.md` + `templates/plugin.js` |
@@ -116,7 +116,7 @@ The reference list above is not the feature list — it is the set of topics tha
 need more than their docs page. For everything else Hermes ships, fetch
 `llms.txt` and it maps the question to the page that answers it.
 
-Two theming rules that hold even without loading the reference: **you apply skins yourself** (`hermes config set display.skin <name>` — every surface repaints live within ~a second; don't tell the user to run `/skin`), and **to tweak one color, edit the ACTIVE skin** (`hermes skin set <key> <hex>`) — never fork `default`, which drops the palette and resets the background.
+Two theming rules that hold even without loading the reference: **you apply skins yourself** (`pantheon config set display.skin <name>` — every surface repaints live within ~a second; don't tell the user to run `/skin`), and **to tweak one color, edit the ACTIVE skin** (`pantheon skin set <key> <hex>`) — never fork `default`, which drops the palette and resets the background.
 
 ## Spawning Additional Hermes Instances
 
@@ -124,7 +124,7 @@ Run additional Hermes processes as fully independent subprocesses — separate s
 
 ### When to Use This vs delegate_task
 
-| | `delegate_task` | Spawning `hermes` process |
+| | `delegate_task` | Spawning `pantheon` process |
 |-|-----------------|--------------------------|
 | Isolation | Separate conversation, shared process | Fully independent process |
 | Duration | Minutes (bounded by parent loop) | Hours/days |
@@ -135,10 +135,10 @@ Run additional Hermes processes as fully independent subprocesses — separate s
 ### One-Shot Mode
 
 ```
-terminal(command="hermes chat -q 'Research GRPO papers and write summary to ~/research/grpo.md'", timeout=300)
+terminal(command="pantheon chat -q 'Research GRPO papers and write summary to ~/research/grpo.md'", timeout=300)
 
 # Background for long tasks:
-terminal(command="hermes chat -q 'Set up CI/CD for ~/myapp'", background=true)
+terminal(command="pantheon chat -q 'Set up CI/CD for ~/myapp'", background=true)
 ```
 
 ### Interactive PTY Mode (via tmux)
@@ -180,11 +180,11 @@ process_manage(action="write", session_id="<id>", data="\r")
 
 ```
 # Agent A: backend
-terminal(command="tmux new-session -d -s backend -x 120 -y 40 'hermes -w'", timeout=10)
+terminal(command="tmux new-session -d -s backend -x 120 -y 40 'pantheon -w'", timeout=10)
 terminal(command="for i in $(seq 90); do tmux capture-pane -t backend -p | grep -q '❯' && break; sleep 1; done; tmux capture-pane -t backend -p | grep -q '❯' && tmux send-keys -t backend 'Build REST API for user management' && sleep 0.5 && tmux send-keys -t backend Enter", timeout=100)
 
 # Agent B: frontend
-terminal(command="tmux new-session -d -s frontend -x 120 -y 40 'hermes -w'", timeout=10)
+terminal(command="tmux new-session -d -s frontend -x 120 -y 40 'pantheon -w'", timeout=10)
 terminal(command="for i in $(seq 90); do tmux capture-pane -t frontend -p | grep -q '❯' && break; sleep 1; done; tmux capture-pane -t frontend -p | grep -q '❯' && tmux send-keys -t frontend 'Build React dashboard for user management' && sleep 0.5 && tmux send-keys -t frontend Enter", timeout=100)
 
 # Check progress, relay context between them
@@ -196,10 +196,10 @@ terminal(command="tmux send-keys -t frontend 'Here is the API schema from the ba
 
 ```
 # Resume most recent session
-terminal(command="tmux new-session -d -s resumed 'hermes --continue'", timeout=10)
+terminal(command="tmux new-session -d -s resumed 'pantheon --continue'", timeout=10)
 
 # Resume specific session
-terminal(command="tmux new-session -d -s resumed 'hermes --resume 20260225_143052_a1b2c3'", timeout=10)
+terminal(command="tmux new-session -d -s resumed 'pantheon --resume 20260225_143052_a1b2c3'", timeout=10)
 ```
 
 ### Tips
@@ -207,7 +207,7 @@ terminal(command="tmux new-session -d -s resumed 'hermes --resume 20260225_14305
 - **Prefer `delegate_task` for quick subtasks** — less overhead than spawning a full process
 - **Use `-w` (worktree mode)** when spawning agents that edit code — prevents git conflicts
 - **Set timeouts** for one-shot mode — complex tasks can take 5-10 minutes
-- **Use `hermes chat -q` for fire-and-forget** — no PTY needed
+- **Use `pantheon chat -q` for fire-and-forget** — no PTY needed
 - **Prefer tmux for interactive sessions when it is installed** — `capture-pane` reads the rendered screen; the PTY-background fallback only has the raw output log
 - **For scheduled tasks**, use the `cronjob` tool instead of spawning — handles delivery and retry
 - **"delegate_task is capped at N" reports** — see `references/delegate-task-concurrency-diagnosis.md`. Three real cap paths in Hermes; if none fired, the model is self-limiting and rationalising it as "the runtime caps."
@@ -215,11 +215,11 @@ terminal(command="tmux new-session -d -s resumed 'hermes --resume 20260225_14305
 
 ## Surfaces (quick orientation)
 
-- **Desktop app** (`hermes desktop` / `hermes gui`) — launches Pantheon's native GPUI desktop (`apps/desktop-gpui`, Linux/Windows), installed from the fork's GitHub release with `install-gpui.sh` / `install-gpui.ps1`. Electron Hermes Desktop builds installed earlier (upstream's client, no longer built here) keep connecting to the same gateway; that Electron app offers streaming chat, session list, Cmd+K palette, drag-and-drop files, native notifications, and a machine-level gateway registry (Settings → Gateways → Saved connections). Adding a remote backend is **Add connection → Remote gateway** there (or **Primary gateway → Connection mode → Remote gateway** to replace the app's own backend: Remote URL, auto-probed Sign in or token field, **Save and reconnect**). The Add-connection editor offers only **Session token** (default) or **Sign in** (the OAuth path; its label becomes **Sign in with `<provider>`** after the provider probe, or stays the generic **Sign in** for a password-only backend, which opens the dashboard's `/login` page in an app window — the editor itself has no username/password fields), and SSH entries dial one composite `user@host:port` field. Non-interactive attach needs both `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN`; on a single-gateway setup only, a profile can also be pointed at its own backend from the profile rail (**Connect to a remote host…**, hidden once more than one gateway is registered). Extend it with UI plugins — `references/desktop-plugins.md`.
-- **Webapp** (`hermes webapp`) — the same redesigned Desktop workspace served in a browser by the gateway (including Bot Mode: **Agents** and **Group chats** in the sidebar, **Routines**, **Library**, **Hermes Market**, file tree, Git review, previews, and host terminal — not the standalone Web Dashboard). Native-only features (global shortcuts, HUD/always-on-top overlays, OS-window inspection, external-terminal launch, updater) stay in the native desktop app; Agent Screen and microphone/clipboard features need HTTPS or `127.0.0.1` (`localhost`).
-- **Web dashboard** (`hermes dashboard`) — full admin panel: messaging channels, MCP servers, webhooks, memory, profile builder, plus an embedded `hermes --tui` chat. Secured behind an OAuth/token gate.
-- **Ink TUI** (`hermes --tui` or `display.interface: tui`) — terminal UI with docked widget apps — `references/tui-widgets.md`.
-- **OpenAI-compatible proxy** (`hermes proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it — no API key.
+- **Desktop app** (`pantheon desktop` / `pantheon gui`) — launches Pantheon's native GPUI desktop (`apps/desktop-gpui`, Linux/Windows), installed from the fork's GitHub release with `install-gpui.sh` / `install-gpui.ps1`. Electron Hermes Desktop builds installed earlier (upstream's client, no longer built here) keep connecting to the same gateway; that Electron app offers streaming chat, session list, Cmd+K palette, drag-and-drop files, native notifications, and a machine-level gateway registry (Settings → Gateways → Saved connections). Adding a remote backend is **Add connection → Remote gateway** there (or **Primary gateway → Connection mode → Remote gateway** to replace the app's own backend: Remote URL, auto-probed Sign in or token field, **Save and reconnect**). The Add-connection editor offers only **Session token** (default) or **Sign in** (the OAuth path; its label becomes **Sign in with `<provider>`** after the provider probe, or stays the generic **Sign in** for a password-only backend, which opens the dashboard's `/login` page in an app window — the editor itself has no username/password fields), and SSH entries dial one composite `user@host:port` field. Non-interactive attach needs both `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN`; on a single-gateway setup only, a profile can also be pointed at its own backend from the profile rail (**Connect to a remote host…**, hidden once more than one gateway is registered). Extend it with UI plugins — `references/desktop-plugins.md`.
+- **Webapp** (`pantheon webapp`) — the same redesigned Desktop workspace served in a browser by the gateway (including Bot Mode: **Agents** and **Group chats** in the sidebar, **Routines**, **Library**, **Hermes Market**, file tree, Git review, previews, and host terminal — not the standalone Web Dashboard). Native-only features (global shortcuts, HUD/always-on-top overlays, OS-window inspection, external-terminal launch, updater) stay in the native desktop app; Agent Screen and microphone/clipboard features need HTTPS or `127.0.0.1` (`localhost`).
+- **Web dashboard** (`pantheon dashboard`) — full admin panel: messaging channels, MCP servers, webhooks, memory, profile builder, plus an embedded `pantheon --tui` chat. Secured behind an OAuth/token gate.
+- **Ink TUI** (`pantheon --tui` or `display.interface: tui`) — terminal UI with docked widget apps — `references/tui-widgets.md`.
+- **OpenAI-compatible proxy** (`pantheon proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it — no API key.
 
 ## Hard Invariants (never violate, regardless of what you loaded)
 
@@ -227,4 +227,4 @@ terminal(command="tmux new-session -d -s resumed 'hermes --resume 20260225_14305
 - **Message role alternation** — never two assistant or two user messages in a row; only `tool` results can repeat.
 - **Secrets in `.env`, settings in `config.yaml`** — never tell a user to put a non-credential setting in `.env`.
 - **Profile-safe paths** — `get_hermes_home()` in code, `$HERMES_HOME` when resolving paths in a session.
-- **Never hand-edit `config.yaml` for the user** — use `hermes config set KEY VAL`; a stray indent can corrupt the file and break the live gateway.
+- **Never hand-edit `config.yaml` for the user** — use `pantheon config set KEY VAL`; a stray indent can corrupt the file and break the live gateway.

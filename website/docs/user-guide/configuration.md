@@ -13,7 +13,7 @@ After a dependency change, reactivate the checkout and restart Hermes.
 All settings are stored in the `~/.hermes/` directory for easy access.
 
 :::tip Easiest path to a working `config.yaml`
-Run `hermes model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
+Run `pantheon model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
 :::
 
 ## Directory Structure
@@ -34,31 +34,31 @@ Run `hermes model` to configure a model provider. For Nous public inference, sup
 ## Managing Configuration
 
 ```bash
-hermes config              # View current configuration
-hermes config edit         # Open config.yaml in your editor
-hermes config get KEY      # Print a resolved value
-hermes config set KEY VAL  # Set a specific value
-hermes config unset KEY    # Remove a user-set value
-hermes config check        # Check for missing options and stale saved selections
-hermes config migrate      # Interactively add missing options
+pantheon config              # View current configuration
+pantheon config edit         # Open config.yaml in your editor
+pantheon config get KEY      # Print a resolved value
+pantheon config set KEY VAL  # Set a specific value
+pantheon config unset KEY    # Remove a user-set value
+pantheon config check        # Check for missing options and stale saved selections
+pantheon config migrate      # Interactively add missing options
 
 # Examples:
-hermes config get model
-hermes config set model anthropic/claude-opus-4
-hermes config set terminal.backend docker
-hermes config unset terminal.backend
-hermes config set OPENROUTER_API_KEY sk-or-...  # Saves to .env
+pantheon config get model
+pantheon config set model anthropic/claude-opus-4
+pantheon config set terminal.backend docker
+pantheon config unset terminal.backend
+pantheon config set OPENROUTER_API_KEY sk-or-...  # Saves to .env
 ```
 
 :::tip
-The `hermes config set` command automatically routes values to the right file — every `UPPER_SNAKE` name (`OPENROUTER_API_KEY`, `DISCORD_HOME_CHANNEL`, `TELEGRAM_GROUP_ALLOWED_USERS`, `HERMES_TIMEZONE`, …) is an environment variable and is saved to `.env`, never to `config.yaml`; dotted settings go to `config.yaml`. Any other `UPPER_SNAKE` name is saved to `.env` as-is (it is exported to the process environment for plugins and skills); names on the env writer's denylist (`HERMES_YOLO_MODE`, `PATH`, …) are refused. A known key written under the wrong prefix (`gateway.discord.foo`, where `discord.foo` is itself a known key) is refused with a did-you-mean before anything is written; pass `--force` to write it anyway. Any other unknown path under a known section (a typo such as `agent.max_turnz`, or a runtime-read key with no seeded default) is written together with a did-you-mean notice, since the schema alone cannot tell the two apart. `hermes config get` on such a path prints the value from your file together with a stderr notice that Hermes may not read it, so a leftover key cannot silently pass for a live setting.
+The `pantheon config set` command automatically routes values to the right file — every `UPPER_SNAKE` name (`OPENROUTER_API_KEY`, `DISCORD_HOME_CHANNEL`, `TELEGRAM_GROUP_ALLOWED_USERS`, `HERMES_TIMEZONE`, …) is an environment variable and is saved to `.env`, never to `config.yaml`; dotted settings go to `config.yaml`. Any other `UPPER_SNAKE` name is saved to `.env` as-is (it is exported to the process environment for plugins and skills); names on the env writer's denylist (`HERMES_YOLO_MODE`, `PATH`, …) are refused. A known key written under the wrong prefix (`gateway.discord.foo`, where `discord.foo` is itself a known key) is refused with a did-you-mean before anything is written; pass `--force` to write it anyway. Any other unknown path under a known section (a typo such as `agent.max_turnz`, or a runtime-read key with no seeded default) is written together with a did-you-mean notice, since the schema alone cannot tell the two apart. `pantheon config get` on such a path prints the value from your file together with a stderr notice that Hermes may not read it, so a leftover key cannot silently pass for a live setting.
 :::
 
 ## Configuration Precedence
 
 Settings are resolved in this order (highest priority first):
 
-1. **CLI arguments** — e.g., `hermes chat --model anthropic/claude-sonnet-4` (per-invocation override)
+1. **CLI arguments** — e.g., `pantheon chat --model anthropic/claude-sonnet-4` (per-invocation override)
 2. **`~/.hermes/config.yaml`** — the primary config file for all non-secret settings
 3. **`~/.hermes/.env`** — fallback for env vars; **required** for secrets (API keys, tokens, passwords)
 4. **Built-in defaults** — hardcoded safe defaults when nothing else is set
@@ -69,23 +69,23 @@ Secrets (API keys, bot tokens, passwords) go in `.env`. Everything else (model, 
 
 ### Credentials written by Hermes
 
-When Hermes itself writes a credential for a config field, the value goes to the agent's `.env` and `config.yaml` gets only a reference to it. This covers `hermes config set` on these fields, the dashboard / desktop model and auxiliary pickers, and the `hermes model` custom-endpoint and auxiliary flows:
+When Hermes itself writes a credential for a config field, the value goes to the agent's `.env` and `config.yaml` gets only a reference to it. This covers `pantheon config set` on these fields, the dashboard / desktop model and auxiliary pickers, and the `pantheon model` custom-endpoint and auxiliary flows:
 
 | Field | Saved in `.env` as | `config.yaml` stores |
 |---|---|---|
-| `model.api_key` (`hermes config set`) | `HERMES_MODEL_API_KEY` | `${HERMES_MODEL_API_KEY}` |
+| `model.api_key` (`pantheon config set`) | `HERMES_MODEL_API_KEY` | `${HERMES_MODEL_API_KEY}` |
 | `model.api_key` for a custom endpoint picked in the dashboard | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `${...}` |
 | `auxiliary.<task>.api_key` | `AUXILIARY_<TASK>_API_KEY` | `${AUXILIARY_<TASK>_API_KEY}` |
 | `delegation.api_key` | `HERMES_DELEGATION_API_KEY` | `${HERMES_DELEGATION_API_KEY}` |
 | a new `custom_providers` entry | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `key_env: <that name>` |
-| `custom_providers.<N>.api_key` (`hermes config set`) | the entry's `HERMES_CUSTOM_..._API_KEY` (an entry without a `base_url` uses its name: `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY`) | `${...}` |
-| `providers.<name>.api_key` (`hermes config set`), a dashboard Custom Endpoints entry | `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY` | `${...}` |
+| `custom_providers.<N>.api_key` (`pantheon config set`) | the entry's `HERMES_CUSTOM_..._API_KEY` (an entry without a `base_url` uses its name: `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY`) | `${...}` |
+| `providers.<name>.api_key` (`pantheon config set`), a dashboard Custom Endpoints entry | `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY` | `${...}` |
 
-The path segment is only added when it is something other than `/v1`. A plugin task key that is not all lowercase (`My_Task`) also gets `_<HASH>`, so it never shares a variable with `my_task`. `<HASH>` is 8 hex characters derived from the exact endpoint URL (or provider name), so endpoints whose names look alike, such as `my-host.com` and `my.host.com`, never share a variable. Hermes refuses to overwrite a variable that another endpoint in `config.yaml` already reads with a different key. A value you type as a reference (`hermes config set model.api_key '${MY_KEY}'`) is stored as you typed it. These variables are always stripped from terminal and subprocess environments, even when `env_passthrough` lists them or `inherit_credentials` is on. With a remote config backend, which does not share `.env` between hosts, values are stored as given.
+The path segment is only added when it is something other than `/v1`. A plugin task key that is not all lowercase (`My_Task`) also gets `_<HASH>`, so it never shares a variable with `my_task`. `<HASH>` is 8 hex characters derived from the exact endpoint URL (or provider name), so endpoints whose names look alike, such as `my-host.com` and `my.host.com`, never share a variable. Hermes refuses to overwrite a variable that another endpoint in `config.yaml` already reads with a different key. A value you type as a reference (`pantheon config set model.api_key '${MY_KEY}'`) is stored as you typed it. These variables are always stripped from terminal and subprocess environments, even when `env_passthrough` lists them or `inherit_credentials` is on. With a remote config backend, which does not share `.env` between hosts, values are stored as given.
 
 A running gateway re-reads `.env` at the start of every turn, so its next message uses a newly saved key without a restart. A process that read `.env` only at startup and is not driven by gateway turns picks the key up after `/reload` or a restart; until then, an auxiliary task whose key was just saved sends the unexpanded `${VAR}` text as the key.
 
-Inline credentials already in `config.yaml` still work and are not migrated, but they are discouraged. Move one by hand with `hermes config set <field> <value>`, which rewrites it as a reference.
+Inline credentials already in `config.yaml` still work and are not migrated, but they are discouraged. Move one by hand with `pantheon config set <field> <value>`, which rewrites it as a reference.
 
 :::tip Org deployments
 An administrator can pin specific config and secret values that a standard user
@@ -103,7 +103,7 @@ transcription or path-based handling.
 ## Runtime Limits
 
 Long-running Hermes server surfaces (including the gateway and
-`hermes serve --isolated`) apply the configured `RLIMIT_NOFILE` soft limit
+`pantheon serve --isolated`) apply the configured `RLIMIT_NOFILE` soft limit
 during startup when the operating system supports it:
 
 ```yaml
@@ -118,7 +118,7 @@ sandboxes
 where the limit cannot be changed, startup continues without changing the
 limit.
 
-On Linux with glibc, the gateway, `hermes serve` and `hermes dashboard` also cap the number of
+On Linux with glibc, the gateway, `pantheon serve` and `pantheon dashboard` also cap the number of
 malloc arenas the process may create:
 
 ```yaml
@@ -154,7 +154,7 @@ database:
   # configured delete did not apply (or that the WAL database sits on a
   # cross-VM or network mount). To convert an existing database, stop
   # every process using it and run
-  # `hermes sessions set-journal-mode delete` (see Sessions).
+  # `pantheon sessions set-journal-mode delete` (see Sessions).
   journal_mode: wal
 
   # Durability level for every state.db connection: OFF, NORMAL, FULL,
@@ -175,10 +175,10 @@ example a database an operator had manually converted to `delete` — and
 names `database.journal_mode` as the setting that makes the choice stick.
 The reverse never happens automatically: a database that is already in WAL
 mode is not live-downgraded when you set `journal_mode: delete` (a downgrade
-under open connections can corrupt it). `hermes doctor` warns
+under open connections can corrupt it). `pantheon doctor` warns
 `<db> is in WAL mode despite database.journal_mode=delete` until you stop
 every Hermes process for the agent and run
-`hermes sessions set-journal-mode delete` (it refuses while anything still
+`pantheon sessions set-journal-mode delete` (it refuses while anything still
 holds the file and verifies the converted header). Under that warning it names the
 processes currently holding the database (`<db> is held by PID <n> (<command>)`)
 so you know what to stop; when the holder scan is partial or unavailable it says
@@ -202,7 +202,7 @@ Multiple references in a single value work: `url: "${HOST}:${PORT}"`. If a refer
 
 Under a [multiplexed multi-agent gateway](./multi-profile-gateways.md), references in an agent's `config.yaml` resolve against **that agent's** `.env` (its secret scope), not the shared process environment — a `${MATRIX_ACCESS_TOKEN}` in agent B stays unresolved (kept verbatim, warning logged) unless B defines the variable itself. This holds wherever B's config is loaded inside the multiplexer: routed gateway turns, B's adapter startup, and B's cron jobs. Single-agent runs are unchanged. See [What is isolated per agent](./multi-profile-gateways.md#what-is-isolated-per-profile) for the full list.
 
-A local `hermes chat` / TUI session served by the gateway resolves these references, `provider_routing` and `prefill_messages_file` when the gateway creates the session, from its agent's current `config.yaml` and `.env`. Edits to them apply to the next new session without a gateway restart, and open sessions keep their creation-time values. A gateway restart doesn't re-read them either: a session restored after a restart keeps the routing and prefill path stored with it, and reads the prefill file's contents again, from that stored path, the first time it needs them. On the agent the gateway was launched with, a variable you remove from `.env` still resolves to the value loaded at gateway start, because a miss falls back to the process environment; restart the gateway to drop it.
+A local `pantheon chat` / TUI session served by the gateway resolves these references, `provider_routing` and `prefill_messages_file` when the gateway creates the session, from its agent's current `config.yaml` and `.env`. Edits to them apply to the next new session without a gateway restart, and open sessions keep their creation-time values. A gateway restart doesn't re-read them either: a session restored after a restart keeps the routing and prefill path stored with it, and reads the prefill file's contents again, from that stored path, the first time it needs them. On the agent the gateway was launched with, a variable you remove from `.env` still resolves to the value loaded at gateway start, because a miss falls back to the process environment; restart the gateway to drop it.
 
 Cursor-style SecretRef syntax is also accepted: `${env:VAR_NAME}` resolves exactly like `${VAR_NAME}` (the `env:` prefix is stripped), so MCP or provider snippets copied from Cursor / Claude configs work unchanged in both `config.yaml` and the `mcp_servers` block. Other SecretRef sources (`${file:...}`, `${vault:...}`, `${bitwarden:...}`) are **not** resolved inline — external secret backends inject their values into the environment at startup via the `secrets:` block, so reference them as `${env:NAME}` instead; unknown prefixes warn once and stay verbatim.
 
@@ -226,9 +226,9 @@ the compare endpoint for the exact count and changelog. They never run
 `git fetch` — in a partial (`--filter=blob:none`) clone they also never
 download missing objects from the promisor remote (Git 2.44 or newer) — and
 every install asks at most **once per 24 hours** (a failed check
-retries after an hour). Applying an update (`hermes update`, or the desktop's
+retries after an hour). Applying an update (`pantheon update`, or the desktop's
 Update button) always fetches fresh and invalidates the cached answer. Explicit
-checks — `hermes update --check`, the desktop's "Check for Updates…" menu item,
+checks — `pantheon update --check`, the desktop's "Check for Updates…" menu item,
 Settings → About → "Check now" — bypass the cache.
 
 ### SSH authentication
@@ -249,7 +249,7 @@ custom identity or transport commands can be retained there. Include
 `-o BatchMode=yes` in such an override if it must remain non-interactive;
 an override that permits prompting can still interrupt a background check.
 
-`hermes update` settings live under `updates` in `config.yaml`:
+`pantheon update` settings live under `updates` in `config.yaml`:
 
 ```yaml
 updates:
@@ -261,7 +261,7 @@ updates:
 
 `pre_update_backup` is the single pre-update safety knob: `quick` (default) snapshots critical state files (pairing data, cron jobs, config, auth; files over 1 GiB are skipped) into `state-snapshots/`; `full` additionally zips all of `HERMES_HOME` into `backups/` and can add minutes on large homes; `off` disables both. Legacy booleans are honored (`true` → `full`, `false` → `off`).
 
-Point-in-time copies of `config.yaml` itself (taken before `hermes setup` rewrites it, before `hermes migrate` edits it, every time the file parses successfully, and when it fails to parse) go to `backups/config/config.yaml.<reason>.<timestamp>`. Identical repeats are skipped and only the newest five per reason are kept, so they never pile up beside `config.yaml`. If `config.yaml` is broken, Hermes serves the newest `good` copy instead of built-in defaults and warns on every start until the YAML is fixed; the broken file is never modified.
+Point-in-time copies of `config.yaml` itself (taken before `pantheon setup` rewrites it, before `pantheon migrate` edits it, every time the file parses successfully, and when it fails to parse) go to `backups/config/config.yaml.<reason>.<timestamp>`. Identical repeats are skipped and only the newest five per reason are kept, so they never pile up beside `config.yaml`. If `config.yaml` is broken, Hermes serves the newest `good` copy instead of built-in defaults and warns on every start until the YAML is fixed; the broken file is never modified.
 
 For git installs, Hermes auto-stashes dirty tracked files, plus any untracked file at a path the update adds, before checking out the update branch or pulling. Untracked files the update never writes stay in place. Interactive terminal updates ask whether to keep the changes before stashing anything; answering no deletes them instead of leaving a stash entry behind. Non-interactive updates (desktop/chat app, gateway, or `--yes`) use `updates.non_interactive_local_changes`: `stash` restores local source edits after a successful pull, while `discard` drops the update-created stash after a successful pull. Use `discard` only on managed installs where local source edits are never meant to persist.
 
@@ -327,7 +327,7 @@ removes it (`sudo rm -rf '<path>'`, or a `docker run … rm -rf` alternative whe
 installed) and then skipped, not re-scanned every hour, until it is gone, its top directory
 changes, or the directories that refused access become accessible to you (for example after
 `sudo chown -R`); it is also re-checked once a week regardless. Hermes never runs that command
-itself. `hermes doctor`
+itself. `pantheon doctor`
 reports the directory, its size and any such skipped entries, and
 warns about directories over 1 GB elsewhere under `cache/` that no pruner covers.
 
@@ -380,14 +380,14 @@ first. This is a lower share, not a limit: a command still uses every idle core.
 - Other programs you run at normal priority also go ahead of agent commands while the
   machine is saturated.
 - A command cannot raise its own priority again. A `terminal` command that runs a Hermes
-  server itself (`hermes gateway`, `update`, `serve`, `dashboard`, `proxy`, a profile alias
+  server itself (`pantheon gateway`, `update`, `serve`, `dashboard`, `proxy`, a profile alias
   such as `worker dashboard`, or `python -m gateway.run`) therefore starts at normal
   priority.
 - A gateway installed as a systemd or launchd service is started by the service manager, not
   by the command, so it does not inherit the lower priority.
 - Without a service, a gateway started or restarted from inside a cron script, an
   `execute_code` cell or a shell script (`bash start.sh`) keeps the lower priority until it is
-  next started another way. Install the service (`hermes gateway install`), or restart the
+  next started another way. Install the service (`pantheon gateway install`), or restart the
   gateway from your own shell.
 - Containers and remote backends are not affected, and neither is Windows.
 
@@ -481,7 +481,7 @@ real_home = Path(os.environ.get("HERMES_REAL_HOME", os.environ["HOME"]))
 ```
 
 :::warning
-The agent has the same filesystem access as your user account. Use `hermes tools` to disable tools you don't want, or switch to Docker for sandboxing.
+The agent has the same filesystem access as your user account. Use `pantheon tools` to disable tools you don't want, or switch to Docker for sandboxing.
 :::
 
 ### Docker Backend
@@ -492,9 +492,9 @@ Runs commands inside a Docker container with security hardening (all capabilitie
 
 Earlier builds gave each Desktop folder its own sandbox even with mounting off. Those directories (`*_ws_*` under `TERMINAL_SANDBOX_DIR/docker`, default `sandboxes/docker` in the agent's Hermes home) are kept but no longer used by the terminal or the file panel: copy anything you still need into the agent sandbox's `workspace` or `home`.
 
-In a named agent, its gateway chats, Desktop sessions, cron jobs and Kanban workers all use the agent's one sandbox (`profile_<name>-*` under `TERMINAL_SANDBOX_DIR/docker`). Earlier builds kept a gateway launched as that agent (`hermes -p <name> gateway`) and its cron and Kanban work in a separate `default` sandbox under the agent's home. That directory is kept but no longer used: copy anything you still need from it the same way.
+In a named agent, its gateway chats, Desktop sessions, cron jobs and Kanban workers all use the agent's one sandbox (`profile_<name>-*` under `TERMINAL_SANDBOX_DIR/docker`). Earlier builds kept a gateway launched as that agent (`pantheon -p <name> gateway`) and its cron and Kanban work in a separate `default` sandbox under the agent's home. That directory is kept but no longer used: copy anything you still need from it the same way.
 
-Terminal, file, and `execute_code` calls use `docker exec` in the selected container. Installed packages, files in `/workspace`, and **background processes** carry over between calls and Hermes processes using that container. Closing a TUI session, running `/quit`, or starting a new `hermes` invocation does not itself remove it; the next process can reuse it through its labels. See **Container lifecycle** below for the exact teardown rules.
+Terminal, file, and `execute_code` calls use `docker exec` in the selected container. Installed packages, files in `/workspace`, and **background processes** carry over between calls and Hermes processes using that container. Closing a TUI session, running `/quit`, or starting a new `pantheon` invocation does not itself remove it; the next process can reuse it through its labels. See **Container lifecycle** below for the exact teardown rules.
 
 **Per-session isolation mode (`container_persistent: false`).** Setting `container_persistent: false` on the Docker backend switches to one container **per session**: every chat (desktop app session, gateway conversation, TUI session) gets its own fresh sandbox, created on its first terminal/file call and removed when the session closes or goes idle past `lifetime_seconds`. Nothing carries over between sessions — no filesystem state, no mounts, no background processes. With `docker_mount_cwd_to_workspace: true`, only the workspace **attached to that session** is mounted at `/workspace`; a fresh session with no attached directory gets an empty workspace instead of inheriting the previous session's mount. `delegate_task` subagents still share their parent session's container. Use this mode when the sandbox is a security boundary between conversations; keep the default `true` when you want the long-lived shared container described above.
 
@@ -712,13 +712,13 @@ python -c "import pm; pm.sync_venv(['vercel'], explicit=True)"
 For one-off local development, Hermes also accepts short-lived Vercel OIDC tokens:
 
 ```bash
-VERCEL_OIDC_TOKEN="$(vc project token <project-name>)" hermes chat
+VERCEL_OIDC_TOKEN="$(vc project token <project-name>)" pantheon chat
 ```
 
 From a linked Vercel project directory, you can omit the project name:
 
 ```bash
-VERCEL_OIDC_TOKEN="$(vc project token)" hermes chat
+VERCEL_OIDC_TOKEN="$(vc project token)" pantheon chat
 ```
 
 OIDC tokens are short-lived and should not be used as the documented deployment path.
@@ -733,10 +733,10 @@ OIDC tokens are short-lived and should not be used as the documented deployment 
 
 ### Singularity/Apptainer Backend
 
-Runs commands in a [Singularity/Apptainer](https://apptainer.org) container. Designed for HPC clusters and shared machines where Docker isn't available. It is the official [`singularity` plugin](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity) (formerly built into core; `hermes update` installs it for agents that already use it):
+Runs commands in a [Singularity/Apptainer](https://apptainer.org) container. Designed for HPC clusters and shared machines where Docker isn't available. It is the official [`singularity` plugin](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity) (formerly built into core; `pantheon update` installs it for agents that already use it):
 
 ```bash
-hermes plugins install singularity
+pantheon plugins install singularity
 ```
 
 ```yaml
@@ -761,8 +761,8 @@ terminal:
 Runs commands in a [Sprite](https://fly.io/sprites), a stateful cloud sandbox on Fly.io with checkpoint and restore. It is the [`sprites` plugin](https://github.com/NousResearch/hermes-plugin-sprites); install it, then select it:
 
 ```bash
-hermes plugins install NousResearch/hermes-plugin-sprites --enable
-hermes config set terminal.backend sprites
+pantheon plugins install NousResearch/hermes-plugin-sprites --enable
+pantheon config set terminal.backend sprites
 ```
 
 The install asks before it adds the plugin's Python dependency (`sprites-py`); restart Hermes afterwards.
@@ -779,19 +779,19 @@ terminal:
 
 **Sharing:** Gateway and WebUI sessions each get their own Sprite, `delegate_task` subagents share their parent's, and flows without a session (CLI, cron) share the agent's default Sprite.
 
-**Optional settings** live under `plugins.entries.sprites.settings` (also editable in the Plugins hub): `name_prefix` (replace `hermes-` in every Sprite name), `scope` (`session` or `instance`, one Sprite per agent), and `image`, `max_cpus`, `max_ram_gb`, `max_disk_gb` for newly created Sprites. An invalid value stops the backend from starting, and `hermes doctor` names it. See the [plugin README](https://github.com/NousResearch/hermes-plugin-sprites#settings).
+**Optional settings** live under `plugins.entries.sprites.settings` (also editable in the Plugins hub): `name_prefix` (replace `hermes-` in every Sprite name), `scope` (`session` or `instance`, one Sprite per agent), and `image`, `max_cpus`, `max_ram_gb`, `max_disk_gb` for newly created Sprites. An invalid value stops the backend from starting, and `pantheon doctor` names it. See the [plugin README](https://github.com/NousResearch/hermes-plugin-sprites#settings).
 
 ### Common Terminal Backend Issues
 
 If terminal commands fail immediately or the terminal tool is reported as disabled:
 
 - **Local** — No special requirements. The safest default when getting started.
-- **Docker** — Run `docker version` to verify Docker is working. If it fails, fix Docker or `hermes config set terminal.backend local`.
+- **Docker** — Run `docker version` to verify Docker is working. If it fails, fix Docker or `pantheon config set terminal.backend local`.
 - **SSH** — Both `TERMINAL_SSH_HOST` and `TERMINAL_SSH_USER` must be set. Hermes logs a clear error if either is missing.
-- **Modal** — Direct Modal needs `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`, or `~/.modal.toml` for a single-agent Hermes; a routed agent on a multiplexed gateway needs both tokens in its own `.env` (or secret source). Managed Modal uses the Nous tool gateway instead. Run `hermes doctor` to check.
+- **Modal** — Direct Modal needs `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`, or `~/.modal.toml` for a single-agent Hermes; a routed agent on a multiplexed gateway needs both tokens in its own `.env` (or secret source). Managed Modal uses the Nous tool gateway instead. Run `pantheon doctor` to check.
 - **Daytona** — Needs `DAYTONA_API_KEY`. The Daytona SDK handles server URL configuration.
-- **Singularity** — Needs the `singularity` plugin (`hermes plugins install singularity`) and `apptainer` or `singularity` in `$PATH`. Common on HPC clusters.
-- **Sprites** — Needs the `sprites` plugin and `SPRITES_TOKEN`. `hermes doctor` shows the token, SDK and naming checks.
+- **Singularity** — Needs the `singularity` plugin (`pantheon plugins install singularity`) and `apptainer` or `singularity` in `$PATH`. Common on HPC clusters.
+- **Sprites** — Needs the `sprites` plugin and `SPRITES_TOKEN`. `pantheon doctor` shows the token, SDK and naming checks.
 
 When in doubt, set `terminal.backend` back to `local` and verify that commands run there first.
 
@@ -852,7 +852,7 @@ terminal:
     - "NPM_TOKEN"
 ```
 
-Hermes resolves each listed variable from your current shell first, then falls back to `~/.hermes/.env` if it was saved with `hermes config set`.
+Hermes resolves each listed variable from your current shell first, then falls back to `~/.hermes/.env` if it was saved with `pantheon config set`.
 
 :::warning
 Anything listed in `docker_forward_env` becomes visible to commands run inside the container. Only forward credentials you are comfortable exposing to the terminal session.
@@ -935,7 +935,7 @@ The working directory always carries over because the file tools resolve relativ
 The SSH backend reads `terminal.persistent_shell`; the local backend has its own switch. Both default to on. To make each command start from the login environment:
 
 ```bash
-hermes config set terminal.persistent_shell false   # SSH
+pantheon config set terminal.persistent_shell false   # SSH
 export TERMINAL_LOCAL_PERSISTENT=false              # local
 ```
 
@@ -963,14 +963,14 @@ skills:
 
 **How skill settings work:**
 
-- `hermes config migrate` scans all enabled skills, finds unconfigured settings, and offers to prompt you
-- `hermes config show` displays all skill settings under "Skill Settings" with the skill they belong to
+- `pantheon config migrate` scans all enabled skills, finds unconfigured settings, and offers to prompt you
+- `pantheon config show` displays all skill settings under "Skill Settings" with the skill they belong to
 - When a skill loads, its resolved config values are injected into the skill context automatically
 
 **Setting values manually:**
 
 ```bash
-hermes config set skills.config.myplugin.path ~/myplugin-data
+pantheon config set skills.config.myplugin.path ~/myplugin-data
 ```
 
 For details on declaring config settings in your own skills, see [Creating Skills — Config Settings](../developer-guide/creating-skills.md#config-settings-configyaml).
@@ -1133,16 +1133,16 @@ agent:
 ```
 
 This applies **after** per-platform tool config (`platform_toolsets` written by
-`hermes tools`), so a toolset listed here is always removed — even if a
+`pantheon tools`), so a toolset listed here is always removed — even if a
 platform's saved config still lists it. Use this when you want a single
 switch for "turn X off everywhere" rather than editing 15+ platform rows in
-the `hermes tools` UI.
+the `pantheon tools` UI.
 
 Removal is per tool, so a listed toolset also takes its tools out of any
 enabled toolset that shares them: `search` (just `web_search`) strips
-`web_search` from an enabled `web`. `hermes tools list` and `hermes doctor`
+`web_search` from an enabled `web`. `pantheon tools list` and `pantheon doctor`
 flag an enabled toolset that loses tools this way, and enabling a toolset in
-`hermes tools` (checklist, `hermes tools enable`, Desktop or dashboard) clears
+`pantheon tools` (checklist, `pantheon tools enable`, Desktop or dashboard) clears
 every entry here that the enabled toolsets fully cover.
 
 Leaving the list empty, or omitting the key, is a no-op.
@@ -1152,7 +1152,7 @@ Leaving the list empty, or omitting the key, is a no-op.
 Enable isolated git worktrees for running multiple agents in parallel on the same repo:
 
 ```yaml
-worktree: true    # Always create a worktree (same as hermes -w)
+worktree: true    # Always create a worktree (same as pantheon -w)
 # worktree: false # Default — only when -w flag is passed
 ```
 
@@ -1367,8 +1367,8 @@ secondary agent's value is ignored.
 
 ## Gateway Restart Drain
 
-When the gateway stops or restarts (SIGTERM, `hermes update`, `hermes gateway stop`, or the final
-phase of `hermes gateway restart` / `/restart`), `agent.restart_drain_timeout` is how many seconds
+When the gateway stops or restarts (SIGTERM, `pantheon update`, `pantheon gateway stop`, or the final
+phase of `pantheon gateway restart` / `/restart`), `agent.restart_drain_timeout` is how many seconds
 it lets in-flight chat turns keep running before it interrupts them:
 
 ```yaml
@@ -1397,7 +1397,7 @@ overrides the config value.
 The generated systemd unit sizes `TimeoutStopSec` from this value: the larger of
 `restart_drain_timeout` and `cron_drain_timeout` + 10 s, plus 30 s of headroom, and at least 60 s
 (`gateway/restart.py`, `resolve_systemd_timeout_stop_sec`). If you raise `restart_drain_timeout`,
-re-run `hermes gateway install` so the unit picks up the new budget. Otherwise systemd SIGKILLs the
+re-run `pantheon gateway install` so the unit picks up the new budget. Otherwise systemd SIGKILLs the
 gateway in the middle of its drain. launchd caps its stop timeout at 60 s, so on macOS the drain
 is limited to what fits inside that.
 :::
@@ -1429,7 +1429,7 @@ When a platform adapter fails to connect (network outage, revoked bot token, bro
 Two mechanisms make permanent failures visible:
 
 - **Terminal classification.** Failures whose exception *type* proves they can never self-heal — rejected/revoked tokens (`telegram_auth_error`, `discord_auth_error`, `email_auth_error`), missing privileged intents (`discord_intents_required`), a Photon sidecar whose dependencies cannot install (`SIDECAR_DEPS_MISSING`) or whose node binary is missing (`SIDECAR_NODE_MISSING`) — are marked fatal instead of entering the retry queue. Classification is strictly type-based; ambiguous errors always keep retrying.
-- **Needs-attention escalation.** A platform continuously in the retry queue past `agent.reconnect_attention_after` (default `7200` seconds = 2 hours, `0` disables) gets `needs_attention: true` and a `retrying_since` timestamp in gateway runtime status (`hermes status`), plus a WARNING log. Retries continue unchanged — this is a signal, not a circuit breaker. The flag clears on successful reconnect.
+- **Needs-attention escalation.** A platform continuously in the retry queue past `agent.reconnect_attention_after` (default `7200` seconds = 2 hours, `0` disables) gets `needs_attention: true` and a `retrying_since` timestamp in gateway runtime status (`pantheon status`), plus a WARNING log. Retries continue unchanged — this is a signal, not a circuit breaker. The flag clears on successful reconnect.
 
 ```yaml
 agent:
@@ -1476,7 +1476,7 @@ context:
   engine: "lcm"          # must match the plugin's name
 ```
 
-Plugin engines are **never auto-activated** — you must explicitly set `context.engine` to the plugin name. Available engines can be browsed and selected via `hermes plugins` → Provider Plugins → Context Engine.
+Plugin engines are **never auto-activated** — you must explicitly set `context.engine` to the plugin name. Available engines can be browsed and selected via `pantheon plugins` → Provider Plugins → Context Engine.
 
 See [Memory Providers](./features/memory-providers.md) for the analogous single-select system for memory plugins.
 
@@ -1511,7 +1511,7 @@ A rate limit that names its reset (`Retry-After` or a `retry_after` body field) 
 
 `agent.auto_recovery_cycles` is the safety net *after* both the retries and the fallback chain are spent. When the failure is a transient outage (HTTP 5xx, an `overloaded`/529 response, a connect or read timeout) and no answer text has reached you yet, Hermes does not end the turn with "API failed after N retries" — it waits and tries again, up to this many cycles (default `5`), with a jittered 15/30/60/60/60 s schedule. A provider `Retry-After` header wins over the schedule (honoured up to 120 s). Every surface shows the same line while it waits — `⏳ Provider temporarily unavailable — retrying automatically in 30s (cycle 2/5); press Esc to stop` on the CLI/TUI/Desktop, a status bubble on messaging platforms (`send /stop to cancel`), a `hermes.status` SSE event on the API server, and a log line for cron jobs. Pressing Esc (or `/stop`) cancels the wait immediately. Fallback still comes first: with a fallback chain configured, exhaustion moves to the next provider as before, and the ladder only engages once the chain has nothing left. Authentication, billing, request-format, entitlement, content-policy and account-policy errors never enter the ladder. Set `0` to disable it.
 
-`agent.offline_wait_minutes` (default `360`) handles a different failure: this machine cannot reach the provider at all (Wi-Fi or network card down, DNS gone, a proxy that stopped listening). Retrying or cycling the ladder cannot help there, so once the retries and the fallback chain are spent and the failure is a connection error with no HTTP response, Hermes checks the first hop of the request (the `HTTPS_PROXY`/`HTTP_PROXY` proxy when one applies, else the provider host from `base_url`) with one TCP connect (name lookup included, at most 2 s; non-TCP routes such as `http+unix://` are never probed). If that fails too, the turn waits instead of ending: it shows `🌐 Waiting for network — can't reach <host>:<port>. The turn continues by itself when it's back (up to 360 min); press Esc to stop` once, re-checks after about 5 s, 10 s, then every 15 s (each ±20%, so turns parked by the same outage do not check in lockstep; turns in one process checking the same host and port can share a check), and when the host answers again it prints `🌐 Network back after Ns — continuing.` and resends the same request. To spread simultaneous retries, Hermes assigns half-second slots with jitter in a repeating 10 s window. It skips a delay that would use up the remaining wait. The last check runs when the limit is reached: if the host answers then, the request still resumes. The wait spends no retries, no recovery cycles and none of the chat's provider-outage budget, and it covers every route that runs a turn: chats, subagents, `/goal` and `/loop` continuations, background-delegation completions, cron jobs and `hermes chat -q`. Esc (or `/stop`) ends it immediately, even mid-check. Provider-side errors (5xx, 429, 4xx) never enter it, but a provider port that refuses connections looks the same as no network from here, so a stopped local model server (e.g. `http://localhost:11434`) also waits until it is back. The wait counts as activity, so gateway and cron inactivity limits do not cut it short: `offline_wait_minutes` bounds it unless you stop the turn. After the limit, the normal recovery ladder takes over. Set `0` to restore the old fail-after-retries behaviour.
+`agent.offline_wait_minutes` (default `360`) handles a different failure: this machine cannot reach the provider at all (Wi-Fi or network card down, DNS gone, a proxy that stopped listening). Retrying or cycling the ladder cannot help there, so once the retries and the fallback chain are spent and the failure is a connection error with no HTTP response, Hermes checks the first hop of the request (the `HTTPS_PROXY`/`HTTP_PROXY` proxy when one applies, else the provider host from `base_url`) with one TCP connect (name lookup included, at most 2 s; non-TCP routes such as `http+unix://` are never probed). If that fails too, the turn waits instead of ending: it shows `🌐 Waiting for network — can't reach <host>:<port>. The turn continues by itself when it's back (up to 360 min); press Esc to stop` once, re-checks after about 5 s, 10 s, then every 15 s (each ±20%, so turns parked by the same outage do not check in lockstep; turns in one process checking the same host and port can share a check), and when the host answers again it prints `🌐 Network back after Ns — continuing.` and resends the same request. To spread simultaneous retries, Hermes assigns half-second slots with jitter in a repeating 10 s window. It skips a delay that would use up the remaining wait. The last check runs when the limit is reached: if the host answers then, the request still resumes. The wait spends no retries, no recovery cycles and none of the chat's provider-outage budget, and it covers every route that runs a turn: chats, subagents, `/goal` and `/loop` continuations, background-delegation completions, cron jobs and `pantheon chat -q`. Esc (or `/stop`) ends it immediately, even mid-check. Provider-side errors (5xx, 429, 4xx) never enter it, but a provider port that refuses connections looks the same as no network from here, so a stopped local model server (e.g. `http://localhost:11434`) also waits until it is back. The wait counts as activity, so gateway and cron inactivity limits do not cut it short: `offline_wait_minutes` bounds it unless you stop the turn. After the limit, the normal recovery ladder takes over. Set `0` to restore the old fail-after-retries behaviour.
 
 ## Wall-Clock Run Budget
 
@@ -1525,7 +1525,7 @@ agent:
 Or per-invocation via the CLI:
 
 ```bash
-hermes chat --run-budget 850 -q "..."
+pantheon chat --run-budget 850 -q "..."
 ```
 
 When a budget is set, two things happen:
@@ -1650,7 +1650,7 @@ Options: `fill_first` (default), `round_robin`, `least_used`, `random`. See [Cre
 
 Hermes turns on cross-session prompt caching automatically when the active provider supports it — no user config needed.
 
-For Claude on **native Anthropic**, **OpenRouter**, and **Nous Portal**, Hermes attaches `cache_control` breakpoints with the 1-hour TTL (`ttl: "1h"`) on the system prompt and skill blocks. The first send within a fresh hour pays full input rates; subsequent sends across any session within the same hour pull from the cache at the discounted cached-read rate. This means the system prompt, loaded skill content, and the early portion of any long-context include get reused across `hermes` sessions and across forked subagents for the first hour.
+For Claude on **native Anthropic**, **OpenRouter**, and **Nous Portal**, Hermes attaches `cache_control` breakpoints with the 1-hour TTL (`ttl: "1h"`) on the system prompt and skill blocks. The first send within a fresh hour pays full input rates; subsequent sends across any session within the same hour pull from the cache at the discounted cached-read rate. This means the system prompt, loaded skill content, and the early portion of any long-context include get reused across `pantheon` sessions and across forked subagents for the first hour.
 
 The Qwen Cloud (Alibaba DashScope) upstream caps cache TTL at 5 minutes, so Hermes uses the 5-minute breakpoint TTL there instead. Other Claude-via-third-party paths (AWS Bedrock, Azure Foundry) fall back to the provider's own caching defaults. xAI Grok uses a separate session-pinned conversation-id mechanism — see [xAI prompt caching](../integrations/providers.md#xai-grok--responses-api--prompt-caching).
 
@@ -1666,7 +1666,7 @@ prompt_caching:
 
 `cache_ttl` selects the breakpoint TTL Hermes attaches for Claude via the native Anthropic API, OpenRouter, and Nous Portal. The two Anthropic tiers (`"5m"`, `"1h"`) are sent as-is; an off value (`"off"`, `false`, `none`) disables prompt caching; any other value falls back to `"5m"`. Providers with their own caps (e.g. Qwen Cloud, which maxes at 5 minutes) still clamp to what the upstream allows.
 
-The 1h tier writes at 2x the base input price (5m writes at 1.25x) and only pays off when your turns are more than five minutes apart — otherwise every tool result is written at the dearer rate for retention nobody uses. `"auto"` picks the tier per session from who paces it. A session a person types into (CLI, TUI, Desktop, Telegram/Discord/Slack and the other messaging platforms) starts on `5m`, and its idle keep-alives (below) run on the 5-minute cache too, so a pause they cover (about 17 minutes with 3 keep-alives) keeps the cheap tier. The chat moves to `1h` the first time its 5-minute cache expires, on the first message you send after that (also after the chat was compacted at the cache edge: the compacted prompt is written fresh either way). It then stays on `1h` for the rest of the session (also after a compaction or a gateway reloading the chat; `/new` starts on `5m` again). The tier never changes while the 5-minute cache is still warm, because a request asking for a different tier re-writes the whole prompt, and a chat that never pauses never pays the 1-hour premium. `/context` adds `Tier: 5m until the 5-minute cache first expires, then 1h.` Machine-paced sessions stay on `5m` (subagents, cron, `hermes -q` one-shots, webhooks, Kanban workers, the API server, the skill curator, tool-invoked and batch runs). `"auto"` is the default; set `"5m"` or `"1h"` to pin one tier for every session. The v54 config migration removes `cache_ttl: "5m"` only when it is still the line the old config template wrote (with its `# use "1h" for long sessions with pauses between turns` comment), so that config follows `"auto"`; any other `"5m"` is kept as your pin, and the migration prints a notice saying so (a config without `_config_version` is not migrated). Under `"auto"`, side agents (`/background`, `/btw`) and background reviews routed to a different model stay on `5m`. On an install where interactive sessions are parked and resumed through the day, `auto` cut the interactive cache-write bill by roughly 40% while leaving fan-out subagent spend untouched. Delegated subagents are always clamped to `5m`, whatever the setting.
+The 1h tier writes at 2x the base input price (5m writes at 1.25x) and only pays off when your turns are more than five minutes apart — otherwise every tool result is written at the dearer rate for retention nobody uses. `"auto"` picks the tier per session from who paces it. A session a person types into (CLI, TUI, Desktop, Telegram/Discord/Slack and the other messaging platforms) starts on `5m`, and its idle keep-alives (below) run on the 5-minute cache too, so a pause they cover (about 17 minutes with 3 keep-alives) keeps the cheap tier. The chat moves to `1h` the first time its 5-minute cache expires, on the first message you send after that (also after the chat was compacted at the cache edge: the compacted prompt is written fresh either way). It then stays on `1h` for the rest of the session (also after a compaction or a gateway reloading the chat; `/new` starts on `5m` again). The tier never changes while the 5-minute cache is still warm, because a request asking for a different tier re-writes the whole prompt, and a chat that never pauses never pays the 1-hour premium. `/context` adds `Tier: 5m until the 5-minute cache first expires, then 1h.` Machine-paced sessions stay on `5m` (subagents, cron, `pantheon -q` one-shots, webhooks, Kanban workers, the API server, the skill curator, tool-invoked and batch runs). `"auto"` is the default; set `"5m"` or `"1h"` to pin one tier for every session. The v54 config migration removes `cache_ttl: "5m"` only when it is still the line the old config template wrote (with its `# use "1h" for long sessions with pauses between turns` comment), so that config follows `"auto"`; any other `"5m"` is kept as your pin, and the migration prints a notice saying so (a config without `_config_version` is not migrated). Under `"auto"`, side agents (`/background`, `/btw`) and background reviews routed to a different model stay on `5m`. On an install where interactive sessions are parked and resumed through the day, `auto` cut the interactive cache-write bill by roughly 40% while leaving fan-out subagent spend untouched. Delegated subagents are always clamped to `5m`, whatever the setting.
 
 `prompt_caching.route_ttl_ceilings` caps the tier per provider, so a route that silently keeps less than it is asked for is neither asked for (nor billed for) the dearer tier. A provider's profile can ship a ceiling too; the config entry overrides it. A ceiling clamps what the cache clock believes too: a route capped at `5m` is warmed and expired on the 5-minute schedule even when the request asked for `1h`. Nous Portal ships `1h` (it keeps, and bills, Claude's 1-hour tier). On Nous Portal the model catalog decides which models get cache markers: every model priced with a cache-write rate (`input_cache_write` in `/v1/models`: Claude, Qwen 3.7, Gemini, GPT-6 and others) gets them, at the tier asked for, and a 1-hour write is billed at the catalog's own rate (Claude 2x input, Qwen 1.25x); a model without one caches automatically. A `custom` endpoint pointed at a known provider's host gets that provider's ceiling.
 
@@ -1709,7 +1709,7 @@ Every compaction (automatic, prepared, `/compress`, gateway hygiene and the cach
 
 ## Auxiliary Models
 
-Hermes uses "auxiliary" models for side tasks like image analysis, browser screenshot analysis, session-title generation, and context compression. By default (`auxiliary.*.provider: "auto"`), Hermes routes every auxiliary task to your **main chat model** — the same provider/model you picked in `hermes model`. You don't need to configure anything to get started, but be aware that on expensive reasoning models (Opus, MiniMax M2.7, etc.) auxiliary tasks add meaningful cost. If you want cheap-and-fast side tasks regardless of your main model, set `auxiliary.<task>.provider` and `auxiliary.<task>.model` explicitly (for example, Gemini Flash on OpenRouter for vision). (Web extraction is not an auxiliary task: `web_extract` and browser snapshots truncate long content deterministically and store the full text for `read_file` paging — no LLM involved.)
+Hermes uses "auxiliary" models for side tasks like image analysis, browser screenshot analysis, session-title generation, and context compression. By default (`auxiliary.*.provider: "auto"`), Hermes routes every auxiliary task to your **main chat model** — the same provider/model you picked in `pantheon model`. You don't need to configure anything to get started, but be aware that on expensive reasoning models (Opus, MiniMax M2.7, etc.) auxiliary tasks add meaningful cost. If you want cheap-and-fast side tasks regardless of your main model, set `auxiliary.<task>.provider` and `auxiliary.<task>.model` explicitly (for example, Gemini Flash on OpenRouter for vision). (Web extraction is not an auxiliary task: `web_extract` and browser snapshots truncate long content deterministically and store the full text for `read_file` paging — no LLM involved.)
 
 :::note Why "auto" uses your main model
 Earlier builds split aggregator users (OpenRouter, Nous Portal) onto a cheap provider-side default. That was surprising — users who paid for an aggregator subscription would see a different model handling their auxiliary traffic. `auto` now uses the main model for everyone, and per-task overrides in `config.yaml` still win (see [Full auxiliary config reference](#full-auxiliary-config-reference) below).
@@ -1717,10 +1717,10 @@ Earlier builds split aggregator users (OpenRouter, Nous Portal) onto a cheap pro
 
 ### Configuring auxiliary models interactively
 
-Instead of hand-editing YAML, run `hermes model` and pick **"Configure auxiliary models"** from the menu. You'll get an interactive per-task picker:
+Instead of hand-editing YAML, run `pantheon model` and pick **"Configure auxiliary models"** from the menu. You'll get an interactive per-task picker:
 
 ```
-$ hermes model
+$ pantheon model
 → Configure auxiliary models
 
 [ ] vision               currently: auto / main model
@@ -1743,12 +1743,12 @@ The **Voice chat** entry picks the model that answers spoken voice-mode turns (t
 
 If you do not want Hermes to auto-generate titles after the first exchange, set
 `auxiliary.title_generation.enabled: false`. Manual titles still work through
-`/title` and `hermes sessions rename`.
+`/title` and `pantheon sessions rename`.
 
 To keep the instant derived title (the first line of your opening message) but never
 spend a model call upgrading it, set `auxiliary.title_generation.model_upgrade_enabled: false`.
 No background `auto-title` thread starts and no automatic title-model request is sent; the
-explicit repair command `hermes sessions retitle-skills` still calls the model. `enabled: false`
+explicit repair command `pantheon sessions retitle-skills` still calls the model. `enabled: false`
 still disables both stages.
 
 On a `custom` main provider (llama.cpp, Ollama, vLLM, LM Studio and other self-hosted
@@ -1836,14 +1836,14 @@ Local OpenAI-compatible servers work under their own names too: `provider: ollam
 
 `provider: openai` is a direct-API alias: it routes through the custom endpoint at the block's `base_url`, else `OPENAI_BASE_URL`, else `https://api.openai.com/v1`, authenticated with `api_key`, else `OPENAI_API_KEY` when the endpoint is an OpenAI host or the exact paired `OPENAI_BASE_URL`. Every auxiliary task resolves it the same way — `compression`/`vision`/`title_generation` as well as `background_review`, `curator` and MoA slots — so removing `base_url` while keeping `provider: openai` moves that task to the public OpenAI endpoint. A `providers.openai` entry in your `providers:` dict takes precedence and keeps its own endpoint and key.
 
-When a routed `auxiliary.<task>` block cannot be resolved (unknown provider, missing endpoint or credentials), the task runs on the main model and Hermes says so: `background_review` emits a one-time user-visible warning naming the provider and reason (plus a `WARNING` line in `agent.log` per review), and `hermes doctor` resolves every routed `auxiliary.<task>` block through the same resolver and reports the ones that fail.
+When a routed `auxiliary.<task>` block cannot be resolved (unknown provider, missing endpoint or credentials), the task runs on the main model and Hermes says so: `background_review` emits a one-time user-visible warning naming the provider and reason (plus a `WARNING` line in `agent.log` per review), and `pantheon doctor` resolves every routed `auxiliary.<task>` block through the same resolver and reports the ones that fail.
 
 :::tip MiniMax OAuth
-`minimax-oauth` logs in via browser OAuth (no API key needed). Run `hermes model` and select **MiniMax (OAuth)** to authenticate. Auxiliary tasks use `MiniMax-M2.7-highspeed` automatically. See the [MiniMax OAuth guide](../guides/minimax-oauth.md).
+`minimax-oauth` logs in via browser OAuth (no API key needed). Run `pantheon model` and select **MiniMax (OAuth)** to authenticate. Auxiliary tasks use `MiniMax-M2.7-highspeed` automatically. See the [MiniMax OAuth guide](../guides/minimax-oauth.md).
 :::
 
 :::tip xAI Grok OAuth
-`xai-oauth` logs in via browser OAuth for SuperGrok and X Premium+ subscribers (no API key needed). Run `hermes model` and select **xAI Grok OAuth (SuperGrok / Premium+)** to authenticate. The same OAuth token is reused for every direct-to-xAI surface (chat, auxiliary tasks, TTS, image gen, video gen, transcription). See the [xAI Grok OAuth guide](../guides/xai-grok-oauth.md), and if Hermes is on a remote host see [OAuth over SSH / Remote Hosts](../guides/oauth-over-ssh.md).
+`xai-oauth` logs in via browser OAuth for SuperGrok and X Premium+ subscribers (no API key needed). Run `pantheon model` and select **xAI Grok OAuth (SuperGrok / Premium+)** to authenticate. The same OAuth token is reused for every direct-to-xAI surface (chat, auxiliary tasks, TTS, image gen, video gen, transcription). See the [xAI Grok OAuth guide](../guides/xai-grok-oauth.md), and if Hermes is on a remote host see [OAuth over SSH / Remote Hosts](../guides/oauth-over-ssh.md).
 :::
 
 :::warning `"main"` is for auxiliary tasks only
@@ -1928,7 +1928,7 @@ auxiliary:
     timeout: 30
     # max_concurrency: 2       # Optional: cap simultaneous title-generation calls
 
-  # Kanban triage specifier — `hermes kanban specify <id>` (or the
+  # Kanban triage specifier — `pantheon kanban specify <id>` (or the
   # dashboard's ✨ Specify button on Triage-column cards) uses this
   # slot to expand a one-liner into a concrete spec and promote the
   # task to `todo`. Cheap fast models work well here; spec expansion
@@ -2046,11 +2046,11 @@ These options apply to **auxiliary task configs** (`auxiliary:`, `compression:`)
 |----------|-------------|-------------|
 | `"auto"` | Best available (default). Vision tries OpenRouter → Nous → Codex. | — |
 | `"openrouter"` | Force OpenRouter — routes to any model (Gemini, GPT-4o, Claude, etc.) | `OPENROUTER_API_KEY` |
-| `"nous"` | Force Nous Portal | `hermes auth` |
-| `"codex"` | Force Codex OAuth (ChatGPT account). Set `model` explicitly (e.g. `gpt-6-sol`). | `hermes model` → ChatGPT or Codex Subscription |
-| `"minimax-oauth"` | Force MiniMax OAuth (browser login, no API key). Uses MiniMax-M2.7-highspeed for auxiliary tasks. | `hermes model` → MiniMax (OAuth) |
-| `"xai-oauth"` | Force xAI Grok OAuth (browser login for SuperGrok or X Premium+ subscribers, no API key). Same OAuth token covers chat, TTS, image, video, and transcription. | `hermes model` → xAI Grok OAuth (SuperGrok / Premium+) |
-| `"main"` | Use your active custom/main endpoint. This can come from `OPENAI_BASE_URL` + `OPENAI_API_KEY` or from a custom endpoint saved via `hermes model` / `config.yaml`. Works with OpenAI, local models, or any OpenAI-compatible API. **Auxiliary tasks only — not valid for `model.provider`.** | Custom endpoint credentials + base URL |
+| `"nous"` | Force Nous Portal | `pantheon auth` |
+| `"codex"` | Force Codex OAuth (ChatGPT account). Set `model` explicitly (e.g. `gpt-6-sol`). | `pantheon model` → ChatGPT or Codex Subscription |
+| `"minimax-oauth"` | Force MiniMax OAuth (browser login, no API key). Uses MiniMax-M2.7-highspeed for auxiliary tasks. | `pantheon model` → MiniMax (OAuth) |
+| `"xai-oauth"` | Force xAI Grok OAuth (browser login for SuperGrok or X Premium+ subscribers, no API key). Same OAuth token covers chat, TTS, image, video, and transcription. | `pantheon model` → xAI Grok OAuth (SuperGrok / Premium+) |
+| `"main"` | Use your active custom/main endpoint. This can come from `OPENAI_BASE_URL` + `OPENAI_API_KEY` or from a custom endpoint saved via `pantheon model` / `config.yaml`. Works with OpenAI, local models, or any OpenAI-compatible API. **Auxiliary tasks only — not valid for `model.provider`.** | Custom endpoint credentials + base URL |
 
 Direct API-key providers from the main provider catalog also work here when you want side tasks to bypass your default router. For example, `gmi` is valid once `GMI_API_KEY` is configured, and `fireworks` is valid once `FIREWORKS_API_KEY` is configured:
 
@@ -2111,7 +2111,7 @@ model:
   provider: minimax-oauth
   base_url: https://api.minimax.io/anthropic
 ```
-Run `hermes model` and select **MiniMax (OAuth)** to log in and set this automatically. For the China region, the base URL will be `https://api.minimaxi.com/anthropic`. See the [MiniMax OAuth guide](../guides/minimax-oauth.md) for the full walkthrough.
+Run `pantheon model` and select **MiniMax (OAuth)** to log in and set this automatically. For the China region, the base URL will be `https://api.minimaxi.com/anthropic`. See the [MiniMax OAuth guide](../guides/minimax-oauth.md) for the full walkthrough.
 
 **Using a local/self-hosted model:**
 ```yaml
@@ -2145,7 +2145,7 @@ Auxiliary models can also be configured via environment variables. However, `con
 Compression and fallback model settings are config.yaml-only. (`AUXILIARY_WEB_EXTRACT_*` variables are obsolete — web extraction no longer uses an auxiliary LLM.)
 
 :::tip
-Run `hermes config` to see your current auxiliary model settings. Overrides only show up when they differ from the defaults.
+Run `pantheon config` to see your current auxiliary model settings. Overrides only show up when they differ from the defaults.
 :::
 
 ## Reasoning Effort
@@ -2262,10 +2262,10 @@ agent:
 
 `enabled: false` in the dict form turns thinking off, the same as `reasoning_effort: none`.
 
-The dict form is set by editing `config.yaml` directly: the `/reasoning` menus, `hermes model`, and the dashboard's auxiliary-model pickers only offer the standard ladder (the TUI status and setup wizard still show the custom tier name once it is configured).
+The dict form is set by editing `config.yaml` directly: the `/reasoning` menus, `pantheon model`, and the dashboard's auxiliary-model pickers only offer the standard ladder (the TUI status and setup wizard still show the custom tier name once it is configured).
 
 :::note
-Model ids contain dots (`claude-opus-4.5`, `qwen3.6:27b`), which `hermes config set` treats as nesting separators. Escape them with a backslash to write the literal key — `hermes config set 'agent.reasoning_overrides.ollama-local/qwen3\.6:27b-q4_k_m' low` — or edit the YAML directly. See [Dots inside key names](../reference/cli-commands.md#dots-inside-key-names).
+Model ids contain dots (`claude-opus-4.5`, `qwen3.6:27b`), which `pantheon config set` treats as nesting separators. Escape them with a backslash to write the literal key — `pantheon config set 'agent.reasoning_overrides.ollama-local/qwen3\.6:27b-q4_k_m' low` — or edit the YAML directly. See [Dots inside key names](../reference/cli-commands.md#dots-inside-key-names).
 :::
 
 :::note OpenAI Responses (`openai-api`, `openai-codex`)
@@ -2283,7 +2283,7 @@ A custom `base_url` (`http://localhost:11434/v1`, a vLLM, SGLang or router endpo
 3. Global `agent.reasoning_effort`
 4. Provider default
 
-The override applies automatically everywhere: CLI startup, `hermes -p` one-shots, messaging gateway, Desktop/TUI, ACP sessions, cron jobs, `/model` mid-session switches (including a switch issued before the first message), session resume (`--resume`, `/resume`), `/new`, and fallback model activation.
+The override applies automatically everywhere: CLI startup, `pantheon -p` one-shots, messaging gateway, Desktop/TUI, ACP sessions, cron jobs, `/model` mid-session switches (including a switch issued before the first message), session resume (`--resume`, `/resume`), `/new`, and fallback model activation.
 
 ## Fast Mode
 
@@ -2468,7 +2468,7 @@ Legitimately slow work is not penalized: streaming responses, tool heartbeats (e
 
 ## Disk cleanup
 
-Run `hermes cleanup` to preview each decision without writing to the ledger. Use `hermes cleanup --apply` to apply the policy and `hermes cleanup --status` to see the settings, disk status, and latest applied pass. Use `--apply --purge` to bypass retention while keeping the safety checks. The removal audit (`hermes cleanup --audit`) includes the path, repository, branch, and HEAD for a removed checkout. Add `--json` for machine-readable output. Set `cleanup.enabled` to `false` to disable automatic passes. The critical disk guard and explicit cleanup commands still operate.
+Run `pantheon cleanup` to preview each decision without writing to the ledger. Use `pantheon cleanup --apply` to apply the policy and `pantheon cleanup --status` to see the settings, disk status, and latest applied pass. Use `--apply --purge` to bypass retention while keeping the safety checks. The removal audit (`pantheon cleanup --audit`) includes the path, repository, branch, and HEAD for a removed checkout. Add `--json` for machine-readable output. Set `cleanup.enabled` to `false` to disable automatic passes. The critical disk guard and explicit cleanup commands still operate.
 
 ```yaml
 cleanup:
@@ -2653,7 +2653,7 @@ Example footer when writes are blocked:
   • ~/.hermes/scripts/monitor.py — [write_file] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
 ```
 
-If writes to Hermes state (cron jobs, skills, scripts under `~/.hermes/`) are failing, check whether `HERMES_WRITE_SAFE_ROOT` is set in your environment. For cron changes, use the `cronjob_manage` tool or `hermes cron edit` instead of patching `jobs.json` directly.
+If writes to Hermes state (cron jobs, skills, scripts under `~/.hermes/`) are failing, check whether `HERMES_WRITE_SAFE_ROOT` is set in your environment. For cron changes, use the `cronjob_manage` tool or `pantheon cron edit` instead of patching `jobs.json` directly.
 
 ### UI language for static messages
 
@@ -2661,7 +2661,7 @@ The `display.language` setting translates a small set of static user-facing mess
 
 Bundled values: `en` (default), `zh` (Simplified Chinese), `zh-hant` (Traditional Chinese), `ja` (Japanese), `de` (German), `es` (Spanish), `fr` (French), `tr` (Turkish), `uk` (Ukrainian), `af` (Afrikaans), `ko` (Korean), `it` (Italian), `ga` (Irish), `pt` (Portuguese), `ru` (Russian), `hu` (Hungarian), `ar` (Arabic).
 
-The list is **pluggable**: a [language pack](features/language-packs.md) plugin (`provides_locales`) or a partial `<HERMES_HOME>/locales/<lang>.yaml` overlay adds a language or overrides wording, and `hermes config set display.language <id>` accepts any id a bundled catalog, your overlay, or an installed pack provides. Unknown ids are refused with the list of available languages; at runtime an unresolvable value falls back to English.
+The list is **pluggable**: a [language pack](features/language-packs.md) plugin (`provides_locales`) or a partial `<HERMES_HOME>/locales/<lang>.yaml` overlay adds a language or overrides wording, and `pantheon config set display.language <id>` accepts any id a bundled catalog, your overlay, or an installed pack provides. Unknown ids are refused with the list of available languages; at runtime an unresolvable value falls back to English.
 
 You can also set this per-session with the `HERMES_LANGUAGE` env var, which overrides the config value.
 
@@ -2714,7 +2714,7 @@ Notes:
 - Narrow terminals still drop wide-mode-only fields (`context_detail`, `cache_hit`, `latency`, `tps`, `prompt_elapsed`, `idle_since`) regardless of config (`cache_hit` also shows in the medium ≥52-col tier).
 - `latency`/`tps` stay hidden until API calls have been recorded (e.g. the Codex app-server backend reports no latency).
 - `battery` and `title` visibility here compose with their own toggles (`/statusbar battery`, `/title`) — both must be on for the segment to show.
-- The same key also filters the **Ink TUI** status rule (`hermes tui`), where `cache_hit`, `latency`, and `tps` render as width-budgeted tail segments (◎ / ◷ / ↑) on terminals ≥96/104/110 columns respectively, and `cache_state` from 76 columns. The Desktop status bar shows the same live/cold state as **Cache live** / **Cache cold**, and `/usage` prints it as a `Prompt cache:` line on every surface.
+- The same key also filters the **Ink TUI** status rule (`pantheon tui`), where `cache_hit`, `latency`, and `tps` render as width-budgeted tail segments (◎ / ◷ / ↑) on terminals ≥96/104/110 columns respectively, and `cache_state` from 76 columns. The Desktop status bar shows the same live/cold state as **Cache live** / **Cache cold**, and `/usage` prints it as a `Prompt cache:` line on every surface.
 - Display-only: no effect on prompt caching or request payloads. Changes take effect on the next session start.
 
 ### Runtime-metadata footer (gateway only)
@@ -2766,7 +2766,7 @@ display:
       tool_progress: 'off'    # quiet in shared Slack workspace
 ```
 
-From the CLI, use the canonical path — `hermes config set display.platforms.telegram.streaming false`. The shorthand `hermes config set platforms.telegram.streaming false` is accepted too: because per-platform *display* settings (`streaming`, `show_reasoning`, `tool_progress`, …) are only ever read from `display.platforms`, `config set`/`get`/`unset` redirect that shorthand to the canonical key and print a note. Connection keys under the top-level `platforms.<name>` block (`token`, `enabled`, `reply_to_mode`, `extra`) are not redirected. Writing them under the nested prefix (`hermes config set gateway.platforms.telegram.enabled true`) is redirected to the top-level `platforms.telegram.enabled` with a note: the gateway reads both blocks, but the top-level one wins on shared keys, so a nested write would be silently shadowed by an existing top-level value.
+From the CLI, use the canonical path — `pantheon config set display.platforms.telegram.streaming false`. The shorthand `pantheon config set platforms.telegram.streaming false` is accepted too: because per-platform *display* settings (`streaming`, `show_reasoning`, `tool_progress`, …) are only ever read from `display.platforms`, `config set`/`get`/`unset` redirect that shorthand to the canonical key and print a note. Connection keys under the top-level `platforms.<name>` block (`token`, `enabled`, `reply_to_mode`, `extra`) are not redirected. Writing them under the nested prefix (`pantheon config set gateway.platforms.telegram.enabled true`) is redirected to the top-level `platforms.telegram.enabled` with a note: the gateway reads both blocks, but the top-level one wins on shared keys, so a nested write would be silently shadowed by an existing top-level value.
 
 Platforms without an override fall back to the global `tool_progress` value. Valid platform keys: `telegram`, `discord`, `slack`, `signal`, `whatsapp`, `matrix`, `mattermost`, `email`, `sms`, `feishu`, `wecom`, `weixin`, `bluebubbles`, `qqbot`, plus the name of any plugin platform (e.g. `homeassistant` from the Home Assistant plugin, `dingtalk` from the DingTalk plugin). The legacy `display.tool_progress_overrides` key still loads for backward compatibility but is deprecated and migrated into `display.platforms` on first load.
 
@@ -2889,7 +2889,7 @@ Cloud providers (groq, openai, mistral, xai, elevenlabs, deepinfra, gemini) get 
 
 Recordings over the provider's per-request upload limit (25 MB for OpenAI/Groq/DeepInfra, 500 MB for Mistral and xAI, 70 MB for Gemini (inline audio), about 5 GB for ElevenLabs, plus per-model length limits for OpenAI's `gpt-4o-transcribe` family and `whisper-1`) are re-encoded to compact AAC and, if still too large, split at pauses and transcribed piece by piece. See [Long recordings and upload limits](features/voice-mode.md#long-recordings-and-upload-limits).
 
-An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. Only when no provider has ever been selected does Hermes auto-detect in this order: `local` → `groq` → `openai`.
+An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `pantheon tools` rather than switching providers. Only when no provider has ever been selected does Hermes auto-detect in this order: `local` → `groq` → `openai`.
 
 Groq and OpenAI model overrides are environment-driven:
 
@@ -2996,7 +2996,7 @@ For separate natural mid-turn assistant updates without progressive token editin
 **Fresh final (Telegram):** Telegram's `editMessageText` preserves the original message timestamp, so a long-running streamed reply would keep the first-token timestamp even after completion. Set `fresh_final_after_seconds > 0` to opt in to delivering old previews as brand-new final messages with best-effort preview deletion. The default is `0`, which always finalizes streamed replies in place and avoids the brief duplicate-message/delete sequence on clients that show both operations.
 
 :::note Per-platform streaming defaults
-The master `streaming.enabled` switch is `false` by default — nothing streams until you flip it. Once enabled, streaming is decided **per platform**: Telegram ships with `display.platforms.telegram.streaming: true` (streams) and Discord with `display.platforms.discord.streaming: false` (does not). So after enabling streaming, Telegram streams out of the box and Discord stays on whole-message replies until you change its toggle. You can adjust these per-platform switches from the dashboard's **Channels** toggles or directly in `~/.hermes/config.yaml`; those per-platform toggles are re-read on every message, so they apply without a restart. The `streaming:` block itself (`enabled`, `transport`, `edit_interval`, `buffer_threshold`, `cursor`, `fresh_final_after_seconds`) is captured once when the gateway starts: after changing any of those keys, restart the gateway for the change to take effect. Note that a per-platform switch can only narrow the master switch, never enable streaming on its own. Under `gateway.multiplex_profiles`, each served agent's turns use the `streaming:` block from that agent's own `config.yaml` (`hermes -p <profile> config set streaming.enabled true`), not the host agent's. A served agent with no `streaming:` block of its own gets the default (off): it no longer streams just because the host agent does.
+The master `streaming.enabled` switch is `false` by default — nothing streams until you flip it. Once enabled, streaming is decided **per platform**: Telegram ships with `display.platforms.telegram.streaming: true` (streams) and Discord with `display.platforms.discord.streaming: false` (does not). So after enabling streaming, Telegram streams out of the box and Discord stays on whole-message replies until you change its toggle. You can adjust these per-platform switches from the dashboard's **Channels** toggles or directly in `~/.hermes/config.yaml`; those per-platform toggles are re-read on every message, so they apply without a restart. The `streaming:` block itself (`enabled`, `transport`, `edit_interval`, `buffer_threshold`, `cursor`, `fresh_final_after_seconds`) is captured once when the gateway starts: after changing any of those keys, restart the gateway for the change to take effect. Note that a per-platform switch can only narrow the master switch, never enable streaming on its own. Under `gateway.multiplex_profiles`, each served agent's turns use the `streaming:` block from that agent's own `config.yaml` (`pantheon -p <profile> config set streaming.enabled true`), not the host agent's. A served agent with no `streaming:` block of its own gets the default (off): it no longer streams just because the host agent does.
 :::
 
 ## Group Chat Session Isolation
@@ -3015,7 +3015,7 @@ websocket triggers) cannot starve the messaging gateway that shares this cap.
 
 When the cap is reached, Hermes returns a direct limit message naming which
 surfaces hold the slots. Existing active sessions keep their normal behavior.
-Run `hermes status --full` to see the current slot usage and every holder.
+Run `pantheon status --full` to see the current slot usage and every holder.
 
 This is the only cap on concurrent gateway turns: the gateway runs each turn body
 on its own thread, so with the default (unset) every accepted turn starts
@@ -3030,7 +3030,7 @@ fails open if the registry cannot be read or locked so users are not stranded.
 It is intended for a single host/agent runtime, not a shared `$HERMES_HOME`
 mounted across multiple machines. A lease whose owning process exists but whose
 liveness cannot be proved (for example an unreadable `/proc` entry inside a
-container after `hermes update` restarts the backend) still counts toward the
+container after `pantheon update` restarts the backend) still counts toward the
 cap and still fences its own session id, but it no longer blocks claiming or
 releasing a different session.
 
@@ -3103,7 +3103,7 @@ whatsapp:
   unauthorized_dm_decline_message: "Sorry, this assistant is private."
   ```
 
-  `hermes gateway setup` offers this as "Politely decline unknown senders" when you leave the allowlist empty; it writes `platforms.<platform>.unauthorized_dm_behavior: decline`.
+  `pantheon gateway setup` offers this as "Politely decline unknown senders" when you leave the allowlist empty; it writes `platforms.<platform>.unauthorized_dm_behavior: decline`.
 
 - Email defaults to `ignore` unless `platforms.email.unauthorized_dm_behavior: pair` is set, because inboxes can contain unrelated unread mail.
 - Platform sections override the global default, so you can keep pairing enabled broadly while making one platform quieter.
@@ -3122,7 +3122,7 @@ quick_commands:
     command: df -h /
   update:
     type: exec
-    command: hermes update
+    command: pantheon update
   gpu:
     type: exec
     command: nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader
@@ -3174,7 +3174,7 @@ Environment scrubbing (strips `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, 
 
 ## Web Search Backends
 
-The `web_search` and `web_extract` tools support five backend providers. Configure the backend in `config.yaml` or via `hermes tools`:
+The `web_search` and `web_extract` tools support five backend providers. Configure the backend in `config.yaml` or via `pantheon tools`:
 
 ```yaml
 web:
@@ -3194,7 +3194,7 @@ web:
   # call attempts the chosen backend again (never sticky).
   keyless_rescue: true
 
-  # Pin Exa/Parallel to a tier (set by the hermes tools Free/Paid rows).
+  # Pin Exa/Parallel to a tier (set by the pantheon tools Free/Paid rows).
   # free = always the anonymous endpoint; paid = always the keyed SDK path;
   # unset = auto (key present -> paid, otherwise free).
   provider_tier:
@@ -3211,7 +3211,7 @@ web:
 | **Perplexity** | `PERPLEXITY_API_KEY` | ✔ | ✔ (query-relevant snippets) |
 | **Exa** | `EXA_API_KEY` (optional — keyless free tier) | ✔ | ✔ |
 
-**Backend selection:** The runtime always uses the stored `web.backend` selection (set via `hermes tools`; `nous` routes through the managed Tool Gateway). Only if no web backend has ever been selected is one auto-detected from available API keys: if only `SEARXNG_URL` is set, SearXNG is used; if only `EXA_API_KEY` is set, Exa; if only `TAVILY_API_KEY` is set, Tavily; if only `PERPLEXITY_API_KEY` is set, Perplexity; if only `PARALLEL_API_KEY` is set, Parallel; if only `KEENABLE_API_KEY` is set, Keenable. With **no selection and no credentials at all**, requests rotate round-robin across the keyless free-tier ring (Exa / Parallel / Firecrawl / Keenable) with automatic next-in-line failover on rate limits (and, for search, on vendor refusals) — see the [Web Search guide](./features/web-search.md) for details. Once a selection exists, adding a key to `.env` does not change the route. Selecting Tavily, Firecrawl, or Keenable in `hermes tools` also works without a key.
+**Backend selection:** The runtime always uses the stored `web.backend` selection (set via `pantheon tools`; `nous` routes through the managed Tool Gateway). Only if no web backend has ever been selected is one auto-detected from available API keys: if only `SEARXNG_URL` is set, SearXNG is used; if only `EXA_API_KEY` is set, Exa; if only `TAVILY_API_KEY` is set, Tavily; if only `PERPLEXITY_API_KEY` is set, Perplexity; if only `PARALLEL_API_KEY` is set, Parallel; if only `KEENABLE_API_KEY` is set, Keenable. With **no selection and no credentials at all**, requests rotate round-robin across the keyless free-tier ring (Exa / Parallel / Firecrawl / Keenable) with automatic next-in-line failover on rate limits (and, for search, on vendor refusals) — see the [Web Search guide](./features/web-search.md) for details. Once a selection exists, adding a key to `.env` does not change the route. Selecting Tavily, Firecrawl, or Keenable in `pantheon tools` also works without a key.
 
 **SearXNG** is a free, self-hosted, privacy-respecting metasearch engine that queries 70+ search engines. No API key needed — just set `SEARXNG_URL` to your instance (e.g., `http://localhost:8080`). SearXNG is search-only; `web_extract` requires a separate extract provider (set `web.extract_backend`). See the [Web Search setup guide](./features/web-search.md) for Docker setup instructions.
 
@@ -3238,7 +3238,7 @@ browser:
   user_data_dir: ""              # Persistent profile shared by every session; "" = fresh profile per session
   chromium_args: []              # Extra Chromium command-line flags, e.g. ["--lang=de-DE"]
                                  # (--disable-features entries are merged with Hermes' own into one switch)
-  # Cloud browser selection (written by `hermes tools` → Browser Automation)
+  # Cloud browser selection (written by `pantheon tools` → Browser Automation)
   cloud_provider: local          # local | browserbase | browser-use | firecrawl | nous | <provider plugin>; unset = autodetect from credentials
   auto_local_for_private_urls: true  # With a cloud provider, open LAN/localhost URLs in a local Chromium
                                      # (ignores allow_private_urls; false = refuse them instead)
@@ -3254,13 +3254,13 @@ browser:
 
 **Executable resolution.** Hermes launches the first Chromium it finds:
 `browser.executable_path` → the Chromium installed by Hermes's package manager
-(`hermes pm install chromium`) → `/etc/hermes/chromium-executable-path` (official
+(`pantheon pm install chromium`) → `/etc/hermes/chromium-executable-path` (official
 Docker image) → a system `chromium` / `chromium-browser` on `PATH` (Termux and
 platforms without a packaged build). With none, the browser tool reports a hint
 instead of failing silently.
 
 **Turning browsing off.** There is no browser config switch: disable the `browser`
-toolset with `hermes tools` (or `hermes tools disable browser [--platform NAME]`).
+toolset with `pantheon tools` (or `pantheon tools disable browser [--platform NAME]`).
 
 **Dialog policies:**
 
@@ -3272,13 +3272,13 @@ See the [browser feature page](./features/browser.md#browser_dialog) for the ful
 
 **Removed keys (migrated automatically).** `browser.backend` is gone — `browser_exec` is the
 only browser path. An old `backend: off` (quoted or not) is removed with a one-time notice to
-disable the `browser` toolset instead, shown by `hermes update` or, when Hermes migrated the config as it
+disable the `browser` toolset instead, shown by `pantheon update` or, when Hermes migrated the config as it
 started, as a warning at the start of the first session. Any other value is removed with a note naming it
 and what replaced it (`camofox`: the Camofox plugin, `local`: the packaged Chromium browser_exec launches,
 a cloud name: `browser.cloud_provider`).
 `snapshot_threshold`, `record_sessions`, `allow_unsafe_evaluate` and `restrict_evaluate`
 belonged to the removed built-in browser tools and no longer have an effect. The
-`browser.camofox.*` keys are read by the Camofox plugin (`hermes plugins install camofox`), not by core.
+`browser.camofox.*` keys are read by the Camofox plugin (`pantheon plugins install camofox`), not by core.
 The old `AGENT_BROWSER_*` environment variables are no longer read; on update their values
 are copied from the agent's `.env` into the matching keys when those keys are unset
 (`AGENT_BROWSER_EXECUTABLE_PATH` → `executable_path`, `AGENT_BROWSER_PROFILE` → `user_data_dir`,
@@ -3290,7 +3290,7 @@ notice, shown the same way, naming the path it pinned so you can check your brow
 
 ## Timezone
 
-Override the server-local timezone with an IANA timezone string. Affects cron scheduling and the time injected into the system prompt. It does not change log files: every line in `~/.hermes/logs/` is stamped in the machine's local time, which is what `hermes logs --since` compares against.
+Override the server-local timezone with an IANA timezone string. Affects cron scheduling and the time injected into the system prompt. It does not change log files: every line in `~/.hermes/logs/` is stamped in the machine's local time, which is what `pantheon logs --since` compares against.
 
 ```yaml
 timezone: "America/New_York"   # IANA timezone (default: "" = server-local time)
@@ -3298,7 +3298,7 @@ timezone: "America/New_York"   # IANA timezone (default: "" = server-local time)
 
 Supported values: any IANA timezone identifier (e.g. `America/New_York`, `Europe/London`, `Asia/Kolkata`, `UTC`). Leave empty or omit for server-local time.
 
-`hermes doctor` (and the startup config check) reports a value the runtime cannot load — a typo such as `Asia/Tokio` would otherwise silently put the agent clock and every cron schedule on server-local time. `HERMES_TIMEZONE` overrides this key when set.
+`pantheon doctor` (and the startup config check) reports a value the runtime cannot load — a typo such as `Asia/Tokio` would otherwise silently put the agent clock and every cron schedule on server-local time. `HERMES_TIMEZONE` overrides this key when set.
 
 The agent clock, cron schedules and time-aware tools follow this zone on every OS. Code run through `execute_code` also inherits it as `TZ` on Linux and macOS; on Windows those children keep the OS-configured zone instead (the Windows C runtime only parses POSIX-form `TZ` strings, and an IANA name there produces a wrong UTC offset), so set the Windows zone itself when child scripts must render local time in this zone.
 
@@ -3437,7 +3437,7 @@ Automatic filesystem snapshots before destructive file operations. See the [Chec
 
 ```yaml
 checkpoints:
-  enabled: false                 # Enable automatic checkpoints (also: hermes chat --checkpoints). Default: false (opt-in).
+  enabled: false                 # Enable automatic checkpoints (also: pantheon chat --checkpoints). Default: false (opt-in).
   max_snapshots: 20              # Max checkpoints to keep per directory (default: 20)
 ```
 
@@ -3473,7 +3473,7 @@ delegation:
   worktree_isolation: false                 # Give each child its own git worktree branched from HEAD (local backend + git repos only; inspired by Muse Code). See Subagent Delegation → Worktree Isolation.
   max_spawn_depth: 1                        # Delegation tree depth cap (floor 1, no ceiling). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
   orchestrator_enabled: true                # Global kill switch. When false, every child is a leaf regardless of max_spawn_depth.
-  oneshot_max_children: 2                   # Total subagents a one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited. Interactive and gateway sessions are never capped by this.
+  oneshot_max_children: 2                   # Total subagents a one-shot run (pantheon chat -q / --oneshot) may spawn; 0 = unlimited. Interactive and gateway sessions are never capped by this.
   resumable_ttl_hours: 48                   # A child stopped by a restart, crash or provider failure stays continuable (delegate_task action=continue) this long, and its worktree is kept from the startup sweep.
   max_resumable: 32                         # Per profile, how many such children keep their worktree pinned; the oldest beyond it loses its pin (the record stays).
   auto_resume: false                        # Opt-in: the gateway resumes children stopped by a limit (at its reset) or a restart/crash, at most twice each, silently (no completion while it waits; see delegate_task list), until you stop it, /stop or /new. Spends tokens unattended. Off = you continue them.
@@ -3481,7 +3481,7 @@ delegation:
   gateway_mode: auto                        # Gateway sessions: auto | inline | background. auto = join children inside the turn (one answer) on a messaging chat whose display.interim_assistant_messages is off. See Subagent Delegation → Messaging chats without interim messages.
 ```
 
-**Delegation strategy (`backend`):** `delegation.backend` picks the strategy plugin that decides each subagent's route. `default` follows the keys below (or the parent's route when they are empty). Plugin strategies such as `model_map` (a named model per task) and `profile_routes` (a Hermes agent per task) read their settings from `delegation.backends.<backend name>`. A backend whose plugin is missing or disabled fails closed: `delegate_task` returns a tool error naming it and the fix (`/delegation default`, or `hermes config set delegation.backend default`) instead of running children on another route. A backend route without its own `fallback_providers` uses `delegation.fallback_providers`. See [Subagent Delegation → Delegation strategies](features/delegation.md#delegation-strategies-delegationbackend).
+**Delegation strategy (`backend`):** `delegation.backend` picks the strategy plugin that decides each subagent's route. `default` follows the keys below (or the parent's route when they are empty). Plugin strategies such as `model_map` (a named model per task) and `profile_routes` (a Hermes agent per task) read their settings from `delegation.backends.<backend name>`. A backend whose plugin is missing or disabled fails closed: `delegate_task` returns a tool error naming it and the fix (`/delegation default`, or `pantheon config set delegation.backend default`) instead of running children on another route. A backend route without its own `fallback_providers` uses `delegation.fallback_providers`. See [Subagent Delegation → Delegation strategies](features/delegation.md#delegation-strategies-delegationbackend).
 
 **Subagent provider:model override:** By default, subagents inherit the parent agent's provider and model. Set `delegation.provider` and `delegation.model` to route subagents to a different provider:model pair — e.g., use a cheap/fast model for narrowly-scoped subtasks while your primary agent runs an expensive reasoning model.
 
@@ -3507,7 +3507,7 @@ The delegation provider uses the same credential resolution as CLI/gateway start
 
 **Precedence:** `delegation.base_url` in config → `delegation.provider` in config → parent provider (inherited). `delegation.model` in config → parent model (inherited). Setting just `model` without `provider` changes only the model name while keeping the parent's credentials (useful for switching models within the same provider like OpenRouter).
 
-**One-shot runs:** a finite `hermes chat -q` / `--oneshot` session has no later turn to consume delegated results and no later session to learn for, so it runs a smaller footprint: the skills prompt asks for domain skills only rather than process skills (`skill_manage` stays available, so the run can still author skills), and `oneshot_max_children` caps the total subagents the run may spawn (default `2`, `0` = unlimited). Past the cap `delegate_task` returns a tool error telling the agent to finish inline. Nobody can answer or steer a one-shot either, so it also runs without the `clarify` tool, without the system prompt's mid-turn steering note, and with a `delegate_task` schema that omits the live-control parameters (`action` list/steer/stop, `subagent_id`, `message`): its children are joined inside the call, so there is never a running child to control.
+**One-shot runs:** a finite `pantheon chat -q` / `--oneshot` session has no later turn to consume delegated results and no later session to learn for, so it runs a smaller footprint: the skills prompt asks for domain skills only rather than process skills (`skill_manage` stays available, so the run can still author skills), and `oneshot_max_children` caps the total subagents the run may spawn (default `2`, `0` = unlimited). Past the cap `delegate_task` returns a tool error telling the agent to finish inline. Nobody can answer or steer a one-shot either, so it also runs without the `clarify` tool, without the system prompt's mid-turn steering note, and with a `delegate_task` schema that omits the live-control parameters (`action` list/steer/stop, `subagent_id`, `message`): its children are joined inside the call, so there is never a running child to control.
 
 **Width and depth:** `max_concurrent_children` caps how many subagents run at once (default `10`, floor of 1, no ceiling). Further tasks queue, up to 5 x the cap running plus queued; past that `delegate_task` returns a tool error explaining the limit rather than silently truncating. `max_spawn_depth` controls the delegation tree depth (floor of 1, no ceiling). At the default `1`, delegation is flat: children cannot spawn grandchildren. Raise to `2` so children can spawn leaf grandchildren; `3` for three-level trees. The runtime decides from depth which children may delegate (`delegate_task` has no `role` parameter); `orchestrator_enabled: false` makes every child a leaf regardless. Cost scales multiplicatively — at `max_spawn_depth: 3` with `max_concurrent_children: 3`, the tree can reach 3×3×3 = 27 concurrent leaf agents. See [Subagent Delegation → Depth Limit and Nested Orchestration](features/delegation.md#depth-limit-and-nested-orchestration) for usage patterns.
 
@@ -3578,14 +3578,14 @@ upstream:
   branch: main
 ```
 
-Run `hermes upstream scan` to populate Updates. Register the local Sunday
-briefing with `hermes upstream register-weekly`.
+Run `pantheon upstream scan` to populate Updates. Register the local Sunday
+briefing with `pantheon upstream register-weekly`.
 
 ## Working Directory
 
 | Context | Default |
 |---------|---------|
-| **CLI (`hermes`)** | Current directory where you run the command |
+| **CLI (`pantheon`)** | Current directory where you run the command |
 | **Messaging gateway** | `terminal.cwd` from `~/.hermes/config.yaml`; if unset, home directory `~` |
 | **Docker / Singularity / Modal / SSH** | User's home directory inside the container or remote machine |
 
@@ -3607,7 +3607,7 @@ network:
   force_ipv4: false   # Force IPv4 for outbound connections (default: false)
 ```
 
-`force_ipv4` — on servers with broken or unreachable IPv6, Python resolves AAAA records first and can hang for the full TCP timeout before falling back to IPv4. Hermes already races IPv6 and IPv4 for every outbound connection it makes (Happy Eyeballs, RFC 8305: the IPv4 attempt starts 250 ms after IPv6 and whichever connects first wins), so an advertised-but-blackholed IPv6 route costs about a quarter second per connection instead of the full timeout. This covers the gateway's WebSocket dials (relay connector, platform adapters) as well as HTTP. Set this to `true` only when you want to skip IPv6 entirely and connect over IPv4 directly. `hermes doctor` runs an `IPv6 route` check that detects a dead IPv6 path and points at this setting.
+`force_ipv4` — on servers with broken or unreachable IPv6, Python resolves AAAA records first and can hang for the full TCP timeout before falling back to IPv4. Hermes already races IPv6 and IPv4 for every outbound connection it makes (Happy Eyeballs, RFC 8305: the IPv4 attempt starts 250 ms after IPv6 and whichever connects first wins), so an advertised-but-blackholed IPv6 route costs about a quarter second per connection instead of the full timeout. This covers the gateway's WebSocket dials (relay connector, platform adapters) as well as HTTP. Set this to `true` only when you want to skip IPv6 entirely and connect over IPv4 directly. `pantheon doctor` runs an `IPv6 route` check that detects a dead IPv6 path and points at this setting.
 
 ## Onboarding
 
@@ -3628,32 +3628,32 @@ onboarding:
 
 ## Webapp
 
-The gateway can serve the [Desktop workspace in a browser](./desktop.md#use-the-desktop-workspace-from-a-browser) on its own HTTP/WebSocket listener. Running `hermes webapp` turns it on automatically; if you edit `config.yaml` directly, restart the gateway (`hermes gateway restart`) for changes to apply.
+The gateway can serve the [Desktop workspace in a browser](./desktop.md#use-the-desktop-workspace-from-a-browser) on its own HTTP/WebSocket listener. Running `pantheon webapp` turns it on automatically; if you edit `config.yaml` directly, restart the gateway (`pantheon gateway restart`) for changes to apply.
 
 ```yaml
 webapp:
-  enabled: false     # true: the gateway serves the Webapp (set automatically by `hermes webapp`)
+  enabled: false     # true: the gateway serves the Webapp (set automatically by `pantheon webapp`)
   host: 127.0.0.1    # 127.0.0.1, ::1, localhost, 0.0.0.0, ::, or one IP of this machine (remote binds require sign-in)
   port: 9120         # fixed port so browser URLs stay stable across gateway restarts
   public_url: ""     # external https:// URL served by a reverse proxy or tunnel (always requires sign-in)
 ```
 
-- `enabled` — turns the Webapp listener on or off. `hermes webapp` sets this to `true` automatically; manual edits take effect after `hermes gateway restart`.
+- `enabled` — turns the Webapp listener on or off. `pantheon webapp` sets this to `true` automatically; manual edits take effect after `pantheon gateway restart`.
 - `host` — controls which network interface the gateway binds:
   - **Loopback (`127.0.0.1`, `::1`, or `localhost`):** reachable only from this machine. No sign-in provider is needed unless `public_url` is set.
-  - **All interfaces (`0.0.0.0` or `::`):** reachable from other machines and requires a [Webapp sign-in provider](./features/webapp-auth.md) (`hermes webapp register` or `hermes webapp password`). Without one, the gateway stays up for native clients only and `hermes webapp --status` explains why. Always use `0.0.0.0` inside Docker containers ([Docker → Running the Webapp](./docker.md#running-the-webapp)).
-  - **A single machine IP (LAN or Tailscale, e.g. `192.168.1.20` or `100.101.102.103`, IPv4 or IPv6):** serves the Webapp on that address behind the same sign-in gate, and also opens a companion loopback listener (`127.0.0.1` or `::1`) on the same port so local CLI, TUI, and Desktop clients keep working. If the IP is not assigned to an interface on this machine or the loopback port is taken, the Webapp stays off and `hermes webapp --status` reports why. If Nous sign-in was registered for a different address (`hermes webapp register` or **Web Access → Start**), `hermes webapp` warns that sign-in cannot finish there.
+  - **All interfaces (`0.0.0.0` or `::`):** reachable from other machines and requires a [Webapp sign-in provider](./features/webapp-auth.md) (`pantheon webapp register` or `pantheon webapp password`). Without one, the gateway stays up for native clients only and `pantheon webapp --status` explains why. Always use `0.0.0.0` inside Docker containers ([Docker → Running the Webapp](./docker.md#running-the-webapp)).
+  - **A single machine IP (LAN or Tailscale, e.g. `192.168.1.20` or `100.101.102.103`, IPv4 or IPv6):** serves the Webapp on that address behind the same sign-in gate, and also opens a companion loopback listener (`127.0.0.1` or `::1`) on the same port so local CLI, TUI, and Desktop clients keep working. If the IP is not assigned to an interface on this machine or the loopback port is taken, the Webapp stays off and `pantheon webapp --status` reports why. If Nous sign-in was registered for a different address (`pantheon webapp register` or **Web Access → Start**), `pantheon webapp` warns that sign-in cannot finish there.
   - **Rejected addresses:** hostnames, non-standard loopback (`127.0.0.2`), broadcast/multicast/reserved ranges (`255.255.255.255`, `224.0.0.1`, `240.0.0.1`, `0.0.0.x`), IPv6 link-local (`fe80::1`, `fe80::1%eth0`), and IPv4-mapped IPv6 addresses keep the Webapp off. Only a unicast interface address qualifies (IPv4 link-local `169.254.x.x` is allowed).
-- `port` — default `9120`. A standalone agent with its own gateway needs its own port; **Settings → Web Access → Start** picks the first free port above `9120` when unset and saves it here without overwriting an explicit value. If the port is already in use, the gateway serves native clients only, rotates the browser session credential (so open tabs need `hermes webapp` once the port is free), and reports the conflict in `hermes webapp --status`.
-- `public_url` — the external `http://` or `https://` address a reverse proxy or tunnel serves (forwarding to `host:port`). Setting it engages the Webapp sign-in gate even on a loopback `host`, adds that hostname to the allowed `Host`/`Origin` list, and sets the OAuth callback base URL (`<public_url>/auth/callback`). Credentials, query strings, and fragments are rejected. `dashboard.public_url` applies only to the deprecated `hermes dashboard` and is ignored here, while `dashboard.trusted_proxies` *does* apply so the Webapp trusts `X-Forwarded-*` headers from proxies outside loopback ([Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy)).
+- `port` — default `9120`. A standalone agent with its own gateway needs its own port; **Settings → Web Access → Start** picks the first free port above `9120` when unset and saves it here without overwriting an explicit value. If the port is already in use, the gateway serves native clients only, rotates the browser session credential (so open tabs need `pantheon webapp` once the port is free), and reports the conflict in `pantheon webapp --status`.
+- `public_url` — the external `http://` or `https://` address a reverse proxy or tunnel serves (forwarding to `host:port`). Setting it engages the Webapp sign-in gate even on a loopback `host`, adds that hostname to the allowed `Host`/`Origin` list, and sets the OAuth callback base URL (`<public_url>/auth/callback`). Credentials, query strings, and fragments are rejected. `dashboard.public_url` applies only to the deprecated `pantheon dashboard` and is ignored here, while `dashboard.trusted_proxies` *does* apply so the Webapp trusts `X-Forwarded-*` headers from proxies outside loopback ([Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy)).
 
-Sign-in turns on whenever `host` is non-loopback or `public_url` is set. Behind the gate, `hermes webapp` opens the Webapp's address directly (one-use launch links are only for unauthenticated loopback binds). Local native clients (CLI, TUI, and Desktop app) connect over the gateway's local socket and do not go through browser sign-in.
+Sign-in turns on whenever `host` is non-loopback or `public_url` is set. Behind the gate, `pantheon webapp` opens the Webapp's address directly (one-use launch links are only for unauthenticated loopback binds). Local native clients (CLI, TUI, and Desktop app) connect over the gateway's local socket and do not go through browser sign-in.
 
 These settings are always read from the config of the gateway serving the agent: the default agent's `config.yaml` for multiplexed agents, or a standalone agent's own `config.yaml`.
 
 ## Dashboard
 
-Configuration for the deprecated [web dashboard](./features/web-dashboard.md) and shared authentication provider settings used by the gateway [Webapp](#webapp). For full Webapp sign-in setup (`hermes webapp register`, `hermes webapp password`, OAuth, OIDC, and `dashboard.trusted_proxies`), see [Webapp Authentication](./features/webapp-auth.md); this is the `config.yaml` shape.
+Configuration for the deprecated [web dashboard](./features/web-dashboard.md) and shared authentication provider settings used by the gateway [Webapp](#webapp). For full Webapp sign-in setup (`pantheon webapp register`, `pantheon webapp password`, OAuth, OIDC, and `dashboard.trusted_proxies`), see [Webapp Authentication](./features/webapp-auth.md); this is the `config.yaml` shape.
 
 ```yaml
 dashboard:
@@ -3661,10 +3661,10 @@ dashboard:
   show_token_analytics: false # Re-enable the (local-estimate-only) token/cost analytics surfaces
   public_url: ""              # Legacy dashboard-only public URL (env: HERMES_DASHBOARD_PUBLIC_URL); Webapp uses webapp.public_url
   trusted_proxies: []         # Proxy IPs/CIDRs allowed to supply X-Forwarded-* headers (shared with Webapp)
-  oauth:                      # Portal / self-hosted OIDC gate (or run `hermes webapp register`)
+  oauth:                      # Portal / self-hosted OIDC gate (or run `pantheon webapp register`)
     client_id: ""             # agent:{instance_id} — Portal provisions this
     portal_url: ""            # blank → plugin default (production Portal)
-  basic_auth:                 # Self-hosted username/password gate (set with `hermes webapp password`)
+  basic_auth:                 # Self-hosted username/password gate (set with `pantheon webapp password`)
     username: ""              # blank → plugin no-op
     password_hash: ""         # scrypt$... (preferred — no plaintext at rest)
     password: ""              # plaintext fallback (hashed in-memory at load)
@@ -3684,13 +3684,13 @@ dashboard:
 ```
 
 - `theme` — dashboard visual theme.
-- `sessions` — `gateway` (the default, also when the key is absent or empty) hands each chat a standalone `hermes serve` / `hermes dashboard` receives to the gateway for the same agent, starting that gateway when none runs. That gateway also runs the agent's scheduled jobs and messaging platforms, and keeps running after the dashboard exits when it has such work. `legacy` (or `false` / `off` / `no`) keeps the old behavior, where serve runs the chat in its own process and starts no gateway; any other value also reads as `legacy`. Read once when serve starts. See [Dashboard chats run in the gateway](./features/web-dashboard.md#dashboard-chats-run-in-the-gateway-dashboardsessions).
+- `sessions` — `gateway` (the default, also when the key is absent or empty) hands each chat a standalone `pantheon serve` / `pantheon dashboard` receives to the gateway for the same agent, starting that gateway when none runs. That gateway also runs the agent's scheduled jobs and messaging platforms, and keeps running after the dashboard exits when it has such work. `legacy` (or `false` / `off` / `no`) keeps the old behavior, where serve runs the chat in its own process and starts no gateway; any other value also reads as `legacy`. Read once when serve starts. See [Dashboard chats run in the gateway](./features/web-dashboard.md#dashboard-chats-run-in-the-gateway-dashboardsessions).
 - `show_token_analytics` — off by default. The Analytics page and token/cost figures are a **local lower-bound estimate** (they exclude auxiliary calls, retries, fallbacks, and cache writes), so they can read far below the provider bill. Set `true` only if you understand they're not billing.
-- `public_url` — legacy setting for `hermes dashboard` / `hermes serve` only. The gateway's Webapp reads `webapp.public_url` instead and ignores `dashboard.public_url`.
+- `public_url` — legacy setting for `pantheon dashboard` / `pantheon serve` only. The gateway's Webapp reads `webapp.public_url` instead and ignores `dashboard.public_url`.
 - `trusted_proxies` — IP addresses or bounded CIDR networks allowed to supply `X-Forwarded-Proto` and `X-Forwarded-For`. Loopback remains trusted automatically. Configure this when the TLS reverse proxy connects from another container or host. Prefer the proxy's exact IP; use a small dedicated network only when its address is dynamic. Wildcards and `/0` networks are rejected. The gateway's [Webapp](#webapp) listener reads the same list.
-- `oauth` / `basic_auth` / `drain_auth` — auth provider config read by the bundled sign-in plugins. Use `hermes webapp register` or `hermes webapp password` to configure interactive sign-in; the drain secret itself is provisioned via the `HERMES_DASHBOARD_DRAIN_SECRET` env var. See [Webapp Authentication](./features/webapp-auth.md) for full auth setup.
-- `ws_ping_interval` / `ws_ping_timeout` — WebSocket keepalive for non-loopback binds, used by both the standalone `hermes serve` / `hermes dashboard` listener and the gateway's [Webapp](#webapp) listener (loopback connections never ping). A client whose OS suspends it (a backgrounded desktop app, a sleeping laptop) answers no pongs, and a single missed pong used to drop its socket at `interval + timeout` (40 s at the defaults). A missed pong is now treated as inconclusive: the server fails the connection only after **two consecutive** missed pongs (`interval + 2 × timeout`, 60 s at the defaults), so a client that wakes inside that window keeps its socket. Two strikes apply only while `interval + 2 × timeout` stays at or under 100 s, so half-open detection still beats the ~100 s idle cap of a Cloudflare Tunnel; a slower cadence keeps a single cycle. For genuinely remote clients (Tailscale, distant tunnels) the recommended values are `ws_ping_interval: 60` and `ws_ping_timeout: 40`: one 100 s cycle that still beats the proxy. If you bind to `0.0.0.0` but only local clients connect, set either key to `null` or `0` to turn the server ping off entirely (a dead local client still closes its TCP connection). The two-strike tolerance needs a uvicorn whose default WebSocket transport has its own keepalive; on an older uvicorn the server logs one warning and keeps the single-strike behavior.
-- `ssh_isolated_idle_grace_s` (default `900`) — a Desktop-owned `hermes serve --isolated` backend reached over SSH is detached from the SSH session on purpose, so a laptop that sleeps mid-connection cannot tear it down; each dark-wake reconnect used to leave another backend holding `state.db`. The backend now retires itself once no client WebSocket has been connected for this long and no agent turn is running (a turn keeps it alive; an unreadable turn state keeps it alive too). Set high if you rely on a detached backend finishing long work after the laptop sleeps. Such backends also send a slow WebSocket ping (60 s, 10 min timeout) so a half-open tunnel is noticed. Independently of this grace, a backend retires (between turns) once the Desktop's ownership lock on the remote host names a newer spawn of the same connection, so a reconnect storm cannot stack detached backends; this covers POSIX and native Windows SSH hosts.
+- `oauth` / `basic_auth` / `drain_auth` — auth provider config read by the bundled sign-in plugins. Use `pantheon webapp register` or `pantheon webapp password` to configure interactive sign-in; the drain secret itself is provisioned via the `HERMES_DASHBOARD_DRAIN_SECRET` env var. See [Webapp Authentication](./features/webapp-auth.md) for full auth setup.
+- `ws_ping_interval` / `ws_ping_timeout` — WebSocket keepalive for non-loopback binds, used by both the standalone `pantheon serve` / `pantheon dashboard` listener and the gateway's [Webapp](#webapp) listener (loopback connections never ping). A client whose OS suspends it (a backgrounded desktop app, a sleeping laptop) answers no pongs, and a single missed pong used to drop its socket at `interval + timeout` (40 s at the defaults). A missed pong is now treated as inconclusive: the server fails the connection only after **two consecutive** missed pongs (`interval + 2 × timeout`, 60 s at the defaults), so a client that wakes inside that window keeps its socket. Two strikes apply only while `interval + 2 × timeout` stays at or under 100 s, so half-open detection still beats the ~100 s idle cap of a Cloudflare Tunnel; a slower cadence keeps a single cycle. For genuinely remote clients (Tailscale, distant tunnels) the recommended values are `ws_ping_interval: 60` and `ws_ping_timeout: 40`: one 100 s cycle that still beats the proxy. If you bind to `0.0.0.0` but only local clients connect, set either key to `null` or `0` to turn the server ping off entirely (a dead local client still closes its TCP connection). The two-strike tolerance needs a uvicorn whose default WebSocket transport has its own keepalive; on an older uvicorn the server logs one warning and keeps the single-strike behavior.
+- `ssh_isolated_idle_grace_s` (default `900`) — a Desktop-owned `pantheon serve --isolated` backend reached over SSH is detached from the SSH session on purpose, so a laptop that sleeps mid-connection cannot tear it down; each dark-wake reconnect used to leave another backend holding `state.db`. The backend now retires itself once no client WebSocket has been connected for this long and no agent turn is running (a turn keeps it alive; an unreadable turn state keeps it alive too). Set high if you rely on a detached backend finishing long work after the laptop sleeps. Such backends also send a slow WebSocket ping (60 s, 10 min timeout) so a half-open tunnel is noticed. Independently of this grace, a backend retires (between turns) once the Desktop's ownership lock on the remote host names a newer spawn of the same connection, so a reconnect storm cannot stack detached backends; this covers POSIX and native Windows SSH hosts.
 - `ws_orphan_reap_grace_s` — how long a WS-detached session waits before the orphan reaper collects it. Raise alongside the keepalive values if clients reconnect slowly. Periodic session maintenance also completes cleanup for closed sockets and re-arms a missing orphan timer, so a detached chat cannot keep its ownership lease solely because its initial cleanup or timer was lost. Reconnecting cancels that timer; active delegated work and healthy running turns remain protected by the normal orphan-reaper checks. (`HERMES_TUI_WS_ORPHAN_REAP_GRACE_S` remains as an internal override.)
 - `ws_wire_compression` (default `true`) — a client that sends `X-Hermes-Wire-Compression: deflate-stream` on the WebSocket upgrade (the Pantheon GPUI does) gets binary frames carrying one persistent raw-deflate stream per direction, typically 85–95% fewer bytes for transcripts and streamed events. Clients that do not ask (Desktop, the TUI, browsers) are unaffected. Set `false` to refuse it; the GPUI then stays on plain text frames. The gateway log's `ws accepted` line records the negotiated mode.
 - `ws_orphan_activity_stale_s` (default `600`) — how long a detached **running** turn's activity clock (the same clock the `agent.turn_liveness` watchdog samples: API waits, stream tokens, tool heartbeats) must be idle before the orphan reaper interrupts it. A client-absent turn that is still actively producing keeps running to completion detached — closing the laptop, backgrounding the mobile app, or a desktop update no longer cancels healthy long turns; only a genuinely wedged turn is interrupted. Set `0` to interrupt at the grace window regardless of activity (old behavior).

@@ -1,6 +1,6 @@
 """Fleet-wide config migration (#91277 Phase 2 — #20438/#54926/#79048 class).
 
-`hermes update` migrated only the active profile's config.yaml; sibling
+`pantheon update` migrated only the active profile's config.yaml; sibling
 profiles silently drifted config versions until their gateway hit a config
 the new code couldn't read. `_migrate_sibling_profile_configs()` runs the
 same non-interactive safe migration for every sibling home, scoped via the
@@ -187,6 +187,6 @@ def test_sibling_step_notices_reach_the_update_output(monkeypatch, tmp_path, cap
     profile_line = out.index("Profile 'work': config format updated (v51")
     notice = out.index("removed browser.backend: off")
     assert profile_line < notice
-    assert "`browser` toolset in `hermes tools`" in out[notice:]
+    assert "`browser` toolset in `pantheon tools`" in out[notice:]
     assert "display.new_option" not in out[profile_line:]
     assert "backend" not in (yaml.safe_load((work / "config.yaml").read_text()).get("browser") or {})

@@ -478,7 +478,7 @@ export function submitPrompt(
       })
       .catch(async (e: Error & { code?: number }) => {
         // 4094 is a pre-admission refusal, not an ambiguous write; so is 4000 when the
-        // legacy `hermes serve` contract refuses `submission_id` as an unknown key. Special
+        // legacy `pantheon serve` contract refuses `submission_id` as an unknown key. Special
         // compute modes still support legacy submit; retry only these refusals,
         // keeping the prepared payload, destination and queue mode unchanged.
         const preAdmissionRefusal = e.code === 4094 || (e.code === 4000 && /submission_id/.test(e.message ?? ''))

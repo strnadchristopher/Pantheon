@@ -64,7 +64,7 @@ def validate_mcp_names(action: str, names: list[str]) -> Optional[str]:
     return (
         f"unknown MCP server(s) for {action}: {', '.join(unknown)}. {action} works for servers "
         f"already in mcp_servers: {', '.join(configured) or '(none configured)'}. A new server is "
-        "added by the user with `hermes mcp add`."
+        "added by the user with `pantheon mcp add`."
     )
 
 

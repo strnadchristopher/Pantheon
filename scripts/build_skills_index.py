@@ -2,7 +2,7 @@
 """Build the Hermes Skills Index from the configured publication sources.
 
 The index is served as a static file on the docs site so that
-`hermes skills search/install` can use it without hitting the GitHub API.
+`pantheon skills search/install` can use it without hitting the GitHub API.
 
 Usage:
     # Local (uses gh CLI or GITHUB_TOKEN for auth)

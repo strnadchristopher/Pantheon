@@ -46,7 +46,7 @@ list, such as enabled plugin toolsets, so ACP sessions get those too.
 `agent.disabled_toolsets` removes toolsets from every ACP session. MCP
 servers from `mcp_servers` follow the same rules too. By default ACP gets
 every enabled server. If you list server names in `platform_toolsets.acp`,
-only those servers are included, and `no_mcp` drops them all. `hermes tools`
+only those servers are included, and `no_mcp` drops them all. `pantheon tools`
 has no ACP entry, so edit `config.yaml` directly:
 
 ```yaml
@@ -89,7 +89,7 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['acp'], explici
 
 This installs the `agent-client-protocol` dependency and enables:
 
-- `hermes acp`
+- `pantheon acp`
 - `hermes-acp`
 - `python -m acp_adapter`
 
@@ -98,7 +98,7 @@ This installs the `agent-client-protocol` dependency and enables:
 Any of the following starts Hermes in ACP mode:
 
 ```bash
-hermes acp
+pantheon acp
 ```
 
 ```bash
@@ -114,8 +114,8 @@ Hermes logs to stderr so stdout remains reserved for ACP JSON-RPC traffic.
 For non-interactive checks:
 
 ```bash
-hermes acp --version
-hermes acp --check
+pantheon acp --version
+pantheon acp --check
 ```
 
 ### Browser tools (optional)
@@ -125,11 +125,11 @@ Browser tools (`browser_exec` and the CDP tools `browser_cdp`,
 the Python wheel. Install it with:
 
 ```bash
-hermes acp --setup-browser           # interactive (prompts before ~400 MB download)
-hermes acp --setup-browser --yes     # accept the download non-interactively
+pantheon acp --setup-browser           # interactive (prompts before ~400 MB download)
+pantheon acp --setup-browser --yes     # accept the download non-interactively
 ```
 
-This is the standalone command. The terminal-auth flow (`hermes acp --setup`) also offers the browser bootstrap as a follow-up question after model selection, so most users never need to run `--setup-browser` directly.
+This is the standalone command. The terminal-auth flow (`pantheon acp --setup`) also offers the browser bootstrap as a follow-up question after model selection, so most users never need to run `--setup-browser` directly.
 
 What it does:
 
@@ -160,7 +160,7 @@ spawns Hermes locally as a preset harness. The relay bridge is for joining Buzz
 
 Prerequisites:
 
-- Complete the ACP installation and `hermes acp --check` above.
+- Complete the ACP installation and `pantheon acp --check` above.
 - Build `buzz-acp` and the `buzz` CLI from the
   [Buzz repository](https://github.com/block/buzz)
   (`cargo build --release -p buzz-acp`).
@@ -260,11 +260,11 @@ Configure Hermes as a custom agent server in Zed settings:
 
 Prerequisites:
 
-- Configure Hermes provider credentials first with `hermes model`, or set them in `~/.hermes/.env` / `~/.hermes/config.yaml`.
+- Configure Hermes provider credentials first with `pantheon model`, or set them in `~/.hermes/.env` / `~/.hermes/config.yaml`.
 
 ### JetBrains
 
-Use an ACP-compatible plugin and point it at `hermes acp` or `hermes-acp`.
+Use an ACP-compatible plugin and point it at `pantheon acp` or `hermes-acp`.
 
 ### Buzz Desktop
 
@@ -276,11 +276,11 @@ If discovery fails (older installs), make sure the ACP launcher resolves on a
 login-shell PATH:
 
 ```bash
-command -v hermes-acp || command -v hermes
+command -v hermes-acp || command -v pantheon
 ```
 
 Recent installs write both `hermes` and `hermes-acp` launchers into
-`~/.local/bin`; running `hermes update` adds the `hermes-acp` launcher to
+`~/.local/bin`; running `pantheon update` adds the `hermes-acp` launcher to
 older installs. As a manual fallback, configure Buzz's agent command as
 `hermes` with args `["acp"]`.
 
@@ -289,13 +289,13 @@ older installs. As a manual fallback, configure Buzz's agent command as
 Buzz Desktop (v0.5.1+) renders Hermes' full model menu in the agent's runtime
 settings. The list comes from Hermes itself over ACP: it shows every model
 from providers you have authenticated in Hermes (the same inventory behind
-`hermes model` and the `/model` command), so a model missing from the menu
+`pantheon model` and the `/model` command), so a model missing from the menu
 means its provider has no credentials configured on the Hermes side.
 
 Entry IDs take the form `provider:model` (e.g. `openrouter:z-ai/glm-5.1`), or
 `custom:<name>:<model>` for custom OpenAI-compatible endpoints defined in
 `config.yaml`. Picking a model applies to that agent's session; it does not
-change your Hermes-wide default — use `hermes model` for that.
+change your Hermes-wide default — use `pantheon model` for that.
 
 #### Keep Buzz agents owner-only
 
@@ -354,7 +354,7 @@ spawn. It is not user configuration — do not set it by hand in `.env` or
 
 | Variable | Value | Effect |
 |----------|-------|--------|
-| `HERMES_ACP_SKIP_CONFIGURED_MCP` | `1` | **No effect.** Hermes no longer reads it. `hermes acp` / `hermes-acp` runs as a viewer of the gateway daemon and never starts the `config.yaml` MCP servers itself, so there is no ACP-side startup to skip. |
+| `HERMES_ACP_SKIP_CONFIGURED_MCP` | `1` | **No effect.** Hermes no longer reads it. `pantheon acp` / `hermes-acp` runs as a viewer of the gateway daemon and never starts the `config.yaml` MCP servers itself, so there is no ACP-side startup to skip. |
 
 The ACP process does no MCP discovery. The gateway daemon starts the
 `mcp_servers` from its own agent's `config.yaml` once at gateway boot, and ACP
@@ -388,8 +388,8 @@ still be updated even when its current history is empty.
 
 Existing empty rows from older versions are not automatically deleted. An open ACP
 row does not prove its client has disconnected. After closing the relevant editor
-sessions, inspect unwanted rows with `hermes sessions show <id>` and remove only
-confirmed unwanted sessions with `hermes sessions delete <id>`.
+sessions, inspect unwanted rows with `pantheon sessions show <id>` and remove only
+confirmed unwanted sessions with `pantheon sessions delete <id>`.
 
 ## Working directory behavior
 
@@ -433,7 +433,7 @@ The ACP bridge maps these options onto Hermes' internal approval semantics — `
 
 Check:
 
-- For manual/local development, verify the host command points to `hermes acp`.
+- For manual/local development, verify the host command points to `pantheon acp`.
 - Hermes is installed and on your PATH.
 - The ACP extra is installed (`cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['acp'], explicit=True)"`).
 
@@ -442,10 +442,10 @@ Check:
 Try these checks:
 
 ```bash
-hermes acp --version
-hermes acp --check
-hermes doctor
-hermes status
+pantheon acp --version
+pantheon acp --check
+pantheon doctor
+pantheon status
 ```
 
 ### Missing credentials
@@ -453,10 +453,10 @@ hermes status
 ACP mode uses Hermes' existing provider setup. Configure credentials with:
 
 ```bash
-hermes model
+pantheon model
 ```
 
-or by editing `~/.hermes/.env`. The terminal auth flow (`hermes acp --setup`) can also trigger the interactive provider/model setup.
+or by editing `~/.hermes/.env`. The terminal auth flow (`pantheon acp --setup`) can also trigger the interactive provider/model setup.
 
 ## See also
 

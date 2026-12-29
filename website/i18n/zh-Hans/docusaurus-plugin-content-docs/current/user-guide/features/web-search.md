@@ -15,7 +15,7 @@ Hermes Agent 内置两个可供模型调用的网页工具，由多个提供商�
 - **`web_search`** — 搜索网页并返回排序结果
 - **`web_extract`** — 从一个或多个 URL 获取并提取可读内容
 
-两者均通过单一后端选择进行配置。提供商可通过 `hermes tools` 选择，或直接在 `config.yaml` 中设置。
+两者均通过单一后端选择进行配置。提供商可通过 `pantheon tools` 选择，或直接在 `config.yaml` 中设置。
 
 ## 后端
 
@@ -28,14 +28,14 @@ Hermes Agent 内置两个可供模型调用的网页工具，由多个提供商�
 | **Tavily** | `TAVILY_API_KEY` | ✔ | ✔ | 1 000 次搜索/月 |
 | **Exa** | `EXA_API_KEY` | ✔ | ✔ | 1 000 次搜索/月 |
 | **Parallel** | `PARALLEL_API_KEY` | ✔ | ✔ | 付费 |
-| **xAI (Grok)** | `XAI_API_KEY` 或 `hermes auth login xai-oauth` | ✔ | — | 付费（SuperGrok 或按 token 计费） |
+| **xAI (Grok)** | `XAI_API_KEY` 或 `pantheon auth login xai-oauth` | ✔ | — | 付费（SuperGrok 或按 token 计费） |
 
 Brave Search、DDGS 和 xAI 均为**仅搜索**——如果同时需要 `web_extract`，可将其中任意一个与 Firecrawl/Tavily/Exa/Parallel 配合使用。DDGS 底层使用 [`ddgs` Python 包](https://pypi.org/project/ddgs/)；若尚未安装，请运行 `python -c "import pm; pm.sync_venv(['ddgs'], explicit=True)"`（或让 Hermes 在首次使用时懒加载安装）。xAI 通过 Responses API 运行 Grok 服务端的 `web_search` 工具——结果由 LLM 生成而非基于索引，因此标题、描述和 URL 选择均为模型输出（参见下方[信任模型说明](#xai-grok)）。
 
 **按能力拆分：** 搜索和提取可分别使用不同的提供商——例如搜索使用 SearXNG（免费），提取使用 Firecrawl。详见下方[按能力配置](#per-capability-configuration)。
 
 :::tip Nous 订阅用户
-使用 `hermes model` 配置模型，使用 `hermes tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
+使用 `pantheon model` 配置模型，使用 `pantheon tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
 :::
 
 ---
@@ -60,12 +60,12 @@ Brave Search、DDGS 和 xAI 均为**仅搜索**——如果同时需要 `web_ext
 
 ## 设置
 
-### 通过 `hermes tools` 快速设置
+### 通过 `pantheon tools` 快速设置
 
-运行 `hermes tools`，导航至 **Web Search & Extract**，选择一个提供商。向导会提示输入所需的 URL 或 API 密钥，并写入您的配置。
+运行 `pantheon tools`，导航至 **Web Search & Extract**，选择一个提供商。向导会提示输入所需的 URL 或 API 密钥，并写入您的配置。
 
 ```bash
-hermes tools
+pantheon tools
 ```
 
 ---
@@ -184,7 +184,7 @@ web:
   search_backend: "searxng"
 ```
 
-或通过 `hermes tools` → Web Search & Extract → SearXNG 设置。
+或通过 `pantheon tools` → Web Search & Extract → SearXNG 设置。
 
 ---
 
@@ -271,7 +271,7 @@ XAI_API_KEY=sk-xai-your-key-here
 或对于 SuperGrok 订阅用户：
 
 ```bash
-hermes auth login xai-oauth
+pantheon auth login xai-oauth
 ```
 
 然后选择 xAI 作为搜索后端：
@@ -352,7 +352,7 @@ xAI Web Search **不在**自动检测链中——设置了 `XAI_API_KEY`（或�
 
 ## 验证设置
 
-运行 `hermes setup` 查看检测到的网页后端：
+运行 `pantheon setup` 查看检测到的网页后端：
 
 ```
 ✅ Web Search & Extract (searxng)

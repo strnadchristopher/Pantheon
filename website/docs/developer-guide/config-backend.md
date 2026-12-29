@@ -42,7 +42,7 @@ check never makes such a worker open the agent file. Caches keyed on `config_cac
 when a remote poll installs a new layer, exactly as they do after a local file edit. With the file
 backend, the managed scope (`/etc/hermes`) stays an overlay on top of the user layer. The remote
 backend ignores the managed `config.yaml`: config and locks come only from Remote Config, and
-`hermes doctor` flags the file if it exists. The managed `.env` still applies in both modes.
+`pantheon doctor` flags the file if it exists. The managed `.env` still applies in both modes.
 
 Related keys that must change together (a model switch's `model.*` keys, the TUI `/verbose focus`
 toggle) go through `write_config_keys(path, {key: value, ...})`. A remote backend sends them

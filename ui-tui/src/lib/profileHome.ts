@@ -36,7 +36,7 @@ export function mkdirUnderHome(dir: string, home: string, mode?: number): void {
 
   if (name) {
     throw Object.assign(
-      new Error(`Profile '${name}' was deleted or renamed; create it again with \`hermes profile create ${name}\``),
+      new Error(`Profile '${name}' was deleted or renamed; create it again with \`pantheon profile create ${name}\``),
       { code: 'ENOENT', path: dir }
     )
   }

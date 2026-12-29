@@ -1,7 +1,7 @@
 """Process identity: spawn tags, the machine-wide spawn ledger, the Windows job-object self-attach,
 and the POSIX owner-death supervisor.
 
-Four layers make every long-lived Hermes process positively identifiable, so reapers (``hermes
+Four layers make every long-lived Hermes process positively identifiable, so reapers (``pantheon
 update``, Desktop startup sweeps) never guess lineage from PPID archaeology or cmdline matching,
 and make every long-lived CHILD die with the Hermes process that owns it:
 1. spawn tags (``HERMES_SPAWN`` env stamped by the spawner); 2. a ``(pid, create_time)`` ledger;
@@ -377,7 +377,7 @@ def register_self(purpose: str, *, project_root: Optional[Path] = None, detail: 
     try:
         import sys as _sys
 
-        # 10 tokens: enough for `hermes serve --host X --port N --profile P` while bounding
+        # 10 tokens: enough for `pantheon serve --host X --port N --profile P` while bounding
         # pathological argv. Structured detail is canonical; argv is the human-readable fallback.
         entry.argv = " ".join(_sys.argv[:10])
     except Exception:

@@ -222,7 +222,7 @@ def test_boot_refuses_at_once_when_another_home_has_a_real_owner(tmp_path):
 
 def test_budget_refusal_on_unowned_store_names_repair_not_a_gateway(tmp_path, monkeypatch):
     """When the 3 s browse budget runs out on a store no gateway owns, the 503 names
-    `hermes -p NAME sessions repair` (no time limit), says history is untouched, and never
+    `pantheon -p NAME sessions repair` (no time limit), says history is untouched, and never
     tells a user with no gateway to restart one."""
     import hermes_cli.sqlite_safe_read as ssr
 
@@ -238,7 +238,7 @@ def test_budget_refusal_on_unowned_store_names_repair_not_a_gateway(tmp_path, mo
         _open_session_db_at_path(path, read_only=True)
     assert caught.value.status_code == 503
     detail = caught.value.detail
-    assert "Run `hermes -p scribe sessions repair` to bring it up to date (it has no time limit)" in detail
+    assert "Run `pantheon -p scribe sessions repair` to bring it up to date (it has no time limit)" in detail
     assert "Your history is untouched" in detail
     assert "gateway" not in detail.lower()
     assert _file_state(path) == before
@@ -324,7 +324,7 @@ def test_owned_refusal_names_the_owning_multiplexers_restart(tmp_path):
         host.wait()
     detail = caught.value.detail
     assert caught.value.status_code == 503 and "running gateway owns it" in detail
-    assert "`hermes gateway restart`" in detail
+    assert "`pantheon gateway restart`" in detail
     assert "-p scribe gateway restart" not in detail
 
 

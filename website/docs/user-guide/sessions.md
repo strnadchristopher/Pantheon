@@ -95,9 +95,9 @@ into chat.
 
 :::tip
 Use `/compress` when a session gets long, `/new` for a fresh thread, and
-`hermes sessions prune` only when you want to delete old ended sessions from
+`pantheon sessions prune` only when you want to delete old ended sessions from
 storage. If `state.db` has simply grown large, start with the non-destructive
-option first: `hermes sessions optimize` merges FTS5 index segments and
+option first: `pantheon sessions optimize` merges FTS5 index segments and
 VACUUMs the database without touching any session data. With the gateway running, `prune`
 asks the gateway to delete the sessions it selected. `optimize`, and `prune` with no gateway
 running, refuse while another Hermes process (Desktop, dashboard, cron) holds `state.db`. Stop
@@ -114,8 +114,8 @@ Each session is tagged with its source platform:
 
 | Source | Description |
 |--------|-------------|
-| `cli` | Interactive CLI (`hermes` or `hermes chat`) |
-| `oneshot` | Finite non-interactive runs: `hermes chat --oneshot -q`, `-Q`, `hermes -z`, and `-q` on non-TTY stdio. Hidden from the TUI, Desktop and dashboard session pickers (like `kanban` and `tool`), even when launched from inside a TUI or Desktop session — the run inherits that transport's environment but is not that conversation. Still counts as CLI history: `hermes -c` / `--resume latest` continue the last one-shot, and `hermes sessions list --all` (or `--source oneshot`) shows it. An explicit `--source <tag>` always wins (`hermes chat -q --source tui` is stored as `tui`). |
+| `cli` | Interactive CLI (`pantheon` or `pantheon chat`) |
+| `oneshot` | Finite non-interactive runs: `pantheon chat --oneshot -q`, `-Q`, `pantheon -z`, and `-q` on non-TTY stdio. Hidden from the TUI, Desktop and dashboard session pickers (like `kanban` and `tool`), even when launched from inside a TUI or Desktop session — the run inherits that transport's environment but is not that conversation. Still counts as CLI history: `pantheon -c` / `--resume latest` continue the last one-shot, and `pantheon sessions list --all` (or `--source oneshot`) shows it. An explicit `--source <tag>` always wins (`pantheon chat -q --source tui` is stored as `tui`). |
 | `telegram` | Telegram messenger |
 | `discord` | Discord server/DM |
 | `slack` | Slack workspace |
@@ -150,19 +150,19 @@ Resume previous conversations from the CLI using `--continue` or `--resume`:
 
 ```bash
 # Resume the most recent CLI session
-hermes --continue
-hermes -c
+pantheon --continue
+pantheon -c
 
 # Or with the chat subcommand
-hermes chat --continue
-hermes chat -c
+pantheon chat --continue
+pantheon chat -c
 ```
 
 This looks up the most recent `cli` session from the SQLite database and loads its full conversation history.
 
 #### Per-Terminal Continue
 
-A bare `-c` is terminal-aware: each CLI session drops a small breadcrumb file under `~/.hermes/terminal-sessions/` keyed by the terminal it runs in (tty device, tmux pane, kitty window, wezterm pane, Zellij pane, Windows Terminal session, ...). When you run `hermes -c` again in the *same* terminal, Hermes resumes that terminal's own session — so two panes side by side each continue their own conversation instead of both grabbing the globally most-recent one. If there's no breadcrumb for the terminal (first use, deleted session, or a stale breadcrumb older than 30 days), `-c` falls back to the most-recent-session behavior. `-c "name"` and `--resume` are unaffected. Disable with `session.terminal_continue: false` in `config.yaml`.
+A bare `-c` is terminal-aware: each CLI session drops a small breadcrumb file under `~/.hermes/terminal-sessions/` keyed by the terminal it runs in (tty device, tmux pane, kitty window, wezterm pane, Zellij pane, Windows Terminal session, ...). When you run `pantheon -c` again in the *same* terminal, Hermes resumes that terminal's own session — so two panes side by side each continue their own conversation instead of both grabbing the globally most-recent one. If there's no breadcrumb for the terminal (first use, deleted session, or a stale breadcrumb older than 30 days), `-c` falls back to the most-recent-session behavior. `-c "name"` and `--resume` are unaffected. Disable with `session.terminal_continue: false` in `config.yaml`.
 
 ### Resume by Name
 
@@ -170,31 +170,31 @@ If you've given a session a title (see [Session Naming](#session-naming) below),
 
 ```bash
 # Resume a named session
-hermes -c "my project"
+pantheon -c "my project"
 
 # If there are lineage variants (my project, my project #2, my project #3),
 # this automatically resumes the most recent one
-hermes -c "my project"   # → resumes "my project #3"
+pantheon -c "my project"   # → resumes "my project #3"
 ```
 
 ### Resume Specific Session
 
 ```bash
 # Resume a specific session by ID
-hermes --resume 20250305_091523_a1b2c3d4
-hermes -r 20250305_091523_a1b2c3d4
+pantheon --resume 20250305_091523_a1b2c3d4
+pantheon -r 20250305_091523_a1b2c3d4
 
 # Resume by title
-hermes --resume "refactoring auth"
+pantheon --resume "refactoring auth"
 
 # Resume the most recent session — same lookup as -c
-hermes --resume latest
+pantheon --resume latest
 
 # Or with the chat subcommand
-hermes chat --resume 20250305_091523_a1b2c3d4
+pantheon chat --resume 20250305_091523_a1b2c3d4
 ```
 
-Session IDs are shown when you exit a CLI session, and can be found with `hermes sessions list`.
+Session IDs are shown when you exit a CLI session, and can be found with `pantheon sessions list`.
 
 :::note
 `latest` is a reserved keyword for `--resume`. A session literally titled "latest" is still reachable by its ID or via `-c latest` (title match).
@@ -206,10 +206,10 @@ Pass `--in <dir>` to change into a directory before starting or resuming. Combin
 
 ```bash
 # Resume the latest session that belongs to ./my-project
-hermes --resume latest --in ./my-project
+pantheon --resume latest --in ./my-project
 
 # Works with the TUI too
-hermes --tui --resume latest --in ./my-project
+pantheon --tui --resume latest --in ./my-project
 ```
 
 `--in` also pins the session to that directory: the resumed session's recorded working directory is not restored (as if `--no-restore-cwd` were passed).
@@ -219,7 +219,7 @@ hermes --tui --resume latest --in ./my-project
 Resuming a CLI session also `cd`s back into the session's recorded working directory (its git repo root or project dir), so the conversation picks up in the workspace it belonged to. If you'd rather stay where you are, pass `--no-restore-cwd`:
 
 ```bash
-hermes --resume 20250305_091523_a1b2c3 --no-restore-cwd
+pantheon --resume 20250305_091523_a1b2c3 --no-restore-cwd
 ```
 
 A `↪ restored workspace dir: …` line confirms the switch. Restore failures never break the resume itself.
@@ -228,11 +228,11 @@ Resuming an idle session picks up the agent's current config: toolsets, MCP serv
 
 ### Filtering Sessions by Workspace
 
-`hermes sessions list` accepts `--workspace <needle>` to show only sessions whose workspace key (git repo root, else cwd) matches — by path substring or exact directory basename:
+`pantheon sessions list` accepts `--workspace <needle>` to show only sessions whose workspace key (git repo root, else cwd) matches — by path substring or exact directory basename:
 
 ```bash
-hermes sessions list --workspace my-project
-hermes sessions list --workspace ~/code/hermes-agent
+pantheon sessions list --workspace my-project
+pantheon sessions list --workspace ~/code/hermes-agent
 ```
 
 ### Conversation Recap on Resume
@@ -263,7 +263,7 @@ Session IDs follow the format `YYYYMMDD_HHMMSS_<hex>` — CLI/TUI sessions use a
 
 ## One Session on Several Surfaces
 
-The gateway owns a session, so the same conversation can be open in a classic `hermes` terminal, the TUI and Desktop at once, and a turn sent from any of them joins one history. A classic terminal shows the turns another surface sends while it is open: under a dim `── continued on Desktop ──` line (the surface the sender's app announced; `── continued elsewhere ──` when it named none) it prints that turn's prompt, its tool calls and its reply, whether the terminal sits at its prompt or is waiting for its own message to run after that turn. Turns the gateway runs for an automation (a background-process result, for example) keep their own notice line instead. A turn that was already running when the terminal attached is not shown as it finishes; resuming the session again shows it in the recap.
+The gateway owns a session, so the same conversation can be open in a classic `pantheon` terminal, the TUI and Desktop at once, and a turn sent from any of them joins one history. A classic terminal shows the turns another surface sends while it is open: under a dim `── continued on Desktop ──` line (the surface the sender's app announced; `── continued elsewhere ──` when it named none) it prints that turn's prompt, its tool calls and its reply, whether the terminal sits at its prompt or is waiting for its own message to run after that turn. Turns the gateway runs for an automation (a background-process result, for example) keep their own notice line instead. A turn that was already running when the terminal attached is not shown as it finishes; resuming the session again shows it in the recap.
 
 ## Cross-Platform Handoff
 
@@ -294,7 +294,7 @@ What happens:
 
 6. From that point, the conversation lives on the platform. Reply in the new thread — anyone authorized in that channel shares the same session, and any later real user message in the thread joins seamlessly because thread sessions key without `user_id`.
 
-**Resume back to CLI:** when you want to come back to a desktop, just run `/resume <title>` (or `hermes -r "<title>"` from the shell) and pick up where the platform left off. Handing off again moves the conversation to the new Telegram topic; the earlier topic starts a fresh conversation at its next message.
+**Resume back to CLI:** when you want to come back to a desktop, just run `/resume <title>` (or `pantheon -r "<title>"` from the shell) and pick up where the platform left off. Handing off again moves the conversation to the new Telegram topic; the earlier topic starts a fresh conversation at its next message.
 
 **Failure modes:**
 - No home channel configured → CLI refuses with a `/sethome` hint.
@@ -311,7 +311,7 @@ Give sessions human-readable titles so you can find and resume them easily.
 
 ### Auto-Generated Titles
 
-Hermes automatically generates a short descriptive title (3–7 words) for each session after the first exchange. This runs in a background thread using a fast auxiliary model, so it adds no latency. You'll see auto-generated titles when browsing sessions with `hermes sessions list` or `hermes sessions browse`.
+Hermes automatically generates a short descriptive title (3–7 words) for each session after the first exchange. This runs in a background thread using a fast auxiliary model, so it adds no latency. You'll see auto-generated titles when browsing sessions with `pantheon sessions list` or `pantheon sessions browse`.
 
 Auto-titling only fires once per session and is skipped if you've already set a title manually.
 
@@ -328,7 +328,7 @@ The title is applied immediately. If the session hasn't been created in the data
 You can also rename existing sessions from the command line:
 
 ```bash
-hermes sessions rename 20250305_091523_a1b2c3d4 "refactoring auth module"
+pantheon sessions rename 20250305_091523_a1b2c3d4 "refactoring auth module"
 ```
 
 ### Title Rules
@@ -346,7 +346,7 @@ When a session's context is compressed (manually via `/compress` or automaticall
 "my project" → "my project #2" → "my project #3"
 ```
 
-When you resume by name (`hermes -c "my project"`), it automatically picks the most recent session in the lineage.
+When you resume by name (`pantheon -c "my project"`), it automatically picks the most recent session in the lineage.
 
 ### /title in Messaging Platforms
 
@@ -357,28 +357,28 @@ The `/title` command works in all gateway platforms (Telegram, Discord, Slack, W
 
 ## Session Management Commands
 
-Hermes provides a full set of session management commands via `hermes sessions`:
+Hermes provides a full set of session management commands via `pantheon sessions`:
 
 ### List Sessions
 
 ```bash
 # Pick a recent conversation with the arrow keys and resume it (prints the list when not on a terminal)
-hermes sessions
+pantheon sessions
 
 # List recent sessions (default: last 20)
-hermes sessions list
+pantheon sessions list
 
 # Filter by platform
-hermes sessions list --source telegram
+pantheon sessions list --source telegram
 
 # Show more sessions
-hermes sessions list --limit 50
+pantheon sessions list --limit 50
 
 # Show every source (cron, webhook, push, kanban, tool, one-shot) and sessions with no messages
-hermes sessions list --all
+pantheon sessions list --all
 ```
 
-The list holds the conversations you resume: one row per thread, ranked by its last message. A thread that was compressed shows once, under the id of its live continuation (the one `hermes --resume` continues) and the title of the most recent part of the thread that has one. Subagent runs never appear here. Cron, webhook, push, kanban, tool and one-shot runs and empty sessions stay out unless you pass `--all` (or name a `--source`).
+The list holds the conversations you resume: one row per thread, ranked by its last message. A thread that was compressed shows once, under the id of its live continuation (the one `pantheon --resume` continues) and the title of the most recent part of the thread that has one. Subagent runs never appear here. Cron, webhook, push, kanban, tool and one-shot runs and empty sessions stay out unless you pass `--all` (or name a `--source`).
 
 When more sessions exist than `--limit` allows, the listing ends with a `… more not shown (use --limit N to see more)` footer, so a capped page is never mistaken for the full list.
 
@@ -403,7 +403,7 @@ What's the weather in Las Vegas?                    3d ago        tele   2025030
 
 ### Export Sessions
 
-`hermes sessions export` is one surface for every export format, selected with `--format`:
+`pantheon sessions export` is one surface for every export format, selected with `--format`:
 
 | Format | Output | Use it for |
 |--------|--------|------------|
@@ -420,20 +420,20 @@ All formats share the same selection knobs: `--session-id` for one session, or t
 
 ```bash
 # Export all sessions to a JSONL file
-hermes sessions export backup.jsonl
+pantheon sessions export backup.jsonl
 
 # Export sessions from a specific platform
-hermes sessions export telegram-history.jsonl --source telegram
+pantheon sessions export telegram-history.jsonl --source telegram
 
 # Export a single session
-hermes sessions export session.jsonl --session-id 20250305_091523_a1b2c3d4
+pantheon sessions export session.jsonl --session-id 20250305_091523_a1b2c3d4
 
 # Point at a directory (existing, or ending in /) and the file is named for you:
 # ~/exports/hermes_session_20250305_091523_a1b2c3d4.jsonl
-hermes sessions export ~/exports/ --session-id 20250305_091523_a1b2c3d4
+pantheon sessions export ~/exports/ --session-id 20250305_091523_a1b2c3d4
 
 # Redact API keys/tokens/credentials from the exported content
-hermes sessions export backup.jsonl --redact
+pantheon sessions export backup.jsonl --redact
 ```
 
 Exported files contain one JSON object per line with full session metadata and every stored message, each with its `active`/`compacted` flags. That includes turns archived by in-place compaction and messages removed by rewind or edit. Importing the file (the dashboard's session import) restores those rows as archived history, not as live model context. A `/save json` snapshot (CLI, messaging, TUI, or Desktop) holds the same rows. Treat a backup as holding everything the session ever contained. To share a conversation, export a display format (`--format md` or `html`, which holds only the history the session shows) with `--redact`. Each session's backup is built in memory, so a session with more stored rows than `sessions.max_export_messages` is refused (see [Oversized-Transcript Guards](#oversized-transcript-guards)).
@@ -448,10 +448,10 @@ Each record also carries a `timings` block derived from the message timestamps, 
 
 ```bash
 # One session as a standalone HTML page
-hermes sessions export --format html --session-id 20250305_091523_a1b2c3d4 transcript.html
+pantheon sessions export --format html --session-id 20250305_091523_a1b2c3d4 transcript.html
 
 # All Telegram sessions from the last week in one file, secrets redacted
-hermes sessions export --format html --newer-than 1w --source telegram --redact archive.html
+pantheon sessions export --format html --newer-than 1w --source telegram --redact archive.html
 ```
 
 #### Prompts Only
@@ -460,10 +460,10 @@ hermes sessions export --format html --newer-than 1w --source telegram --redact 
 
 ```bash
 # One JSONL record per prompt (session id, index, timestamp, text)
-hermes sessions export prompts.jsonl --session-id 20250305_091523_a1b2c3d4 --only user-prompts
+pantheon sessions export prompts.jsonl --session-id 20250305_091523_a1b2c3d4 --only user-prompts
 
 # Markdown, straight to stdout
-hermes sessions export - --session-id 20250305_091523_a1b2c3d4 --only user-prompts --format md
+pantheon sessions export - --session-id 20250305_091523_a1b2c3d4 --only user-prompts --format md
 ```
 
 Works with `--format jsonl` (default) or `md`, honors the same filters for bulk export, and combines with `--redact`.
@@ -474,13 +474,13 @@ Works with `--format jsonl` (default) or `md`, honors the same filters for bulk 
 
 ```bash
 # Trace of the most recent session, to stdout
-hermes sessions export --format trace
+pantheon sessions export --format trace
 
 # One session to a local trace file
-hermes sessions export --format trace --session-id 20250305_091523_a1b2c3d4 trace.jsonl
+pantheon sessions export --format trace --session-id 20250305_091523_a1b2c3d4 trace.jsonl
 
 # Upload straight to your private HF traces dataset
-hermes sessions export --format trace --session-id 20250305_091523_a1b2c3d4 --upload
+pantheon sessions export --format trace --session-id 20250305_091523_a1b2c3d4 --upload
 ```
 
 Trace exports are secret-redacted by default (they're meant to leave the machine); `--no-redact` opts out after manual review. `--upload` is private unless `--public`. Bulk trace export with filters writes one `<id>.trace.jsonl` per session.
@@ -491,34 +491,34 @@ Pass `--format md` or `--format qmd` when you want a readable, file-based archiv
 
 ```bash
 # Export one session to Markdown
-hermes sessions export --format md --session-id 20250305_091523_a1b2c3d4
+pantheon sessions export --format md --session-id 20250305_091523_a1b2c3d4
 
 # Export a compression lineage as one logical document
-hermes sessions export --format md --session-id 20250305_091523_a1b2c3d4 --lineage logical
+pantheon sessions export --format md --session-id 20250305_091523_a1b2c3d4 --lineage logical
 
 # Preview ended sessions older than 90 days without writing files
-hermes sessions export --format md --older-than 90 --dry-run
+pantheon sessions export --format md --older-than 90 --dry-run
 
 # Export ended Telegram sessions older than 2 weeks to QMD files
-hermes sessions export --format qmd --older-than 2w --source telegram
+pantheon sessions export --format qmd --older-than 2w --source telegram
 
 # Export long Claude sessions, secrets redacted
-hermes sessions export --format md --model sonnet --min-messages 50 --redact
+pantheon sessions export --format md --model sonnet --min-messages 50 --redact
 
 # Only after verification, export and delete one explicitly named session
-hermes sessions export --format md --session-id 20250305_091523_a1b2c3d4 --delete-after-verified --yes
+pantheon sessions export --format md --session-id 20250305_091523_a1b2c3d4 --delete-after-verified --yes
 ```
 
-Markdown/QMD export writes one `.md` or `.qmd` file per exported session plus a `manifest.jsonl` with the file path, message count, lineage ids, and SHA-256. Bulk export requires at least one filter; a bare bulk export is refused. `--delete-after-verified` is intentionally limited to `--session-id` and requires `--yes`. Because deleting a parent session also removes its delegate/subagent sessions, this mode exports and verifies each delegate in a separate file before deleting anything. Markdown/QMD files hold the full history shown by the session, including turns archived by in-place compaction. Deletion compares that exact display transcript and the delegate set again inside the same database transaction that performs the delete; any intervening append, rewrite, rewind, compaction, or delegate change refuses deletion. The same display-history rule applies to `--format html`, `--only user-prompts` (with either Markdown or JSONL output), and `/save md|html`. Full-session JSON/JSONL exports (`hermes sessions export` without `--only`) and `/save json` (CLI, messaging, TUI, Desktop) are backups of every stored row, archived rows included (see [Export Sessions](#export-sessions)). `--redact` scrubs secrets (API keys, tokens, credentials) from message content and tool output before writing — recommended for any export you plan to share.
+Markdown/QMD export writes one `.md` or `.qmd` file per exported session plus a `manifest.jsonl` with the file path, message count, lineage ids, and SHA-256. Bulk export requires at least one filter; a bare bulk export is refused. `--delete-after-verified` is intentionally limited to `--session-id` and requires `--yes`. Because deleting a parent session also removes its delegate/subagent sessions, this mode exports and verifies each delegate in a separate file before deleting anything. Markdown/QMD files hold the full history shown by the session, including turns archived by in-place compaction. Deletion compares that exact display transcript and the delegate set again inside the same database transaction that performs the delete; any intervening append, rewrite, rewind, compaction, or delegate change refuses deletion. The same display-history rule applies to `--format html`, `--only user-prompts` (with either Markdown or JSONL output), and `/save md|html`. Full-session JSON/JSONL exports (`pantheon sessions export` without `--only`) and `/save json` (CLI, messaging, TUI, Desktop) are backups of every stored row, archived rows included (see [Export Sessions](#export-sessions)). `--redact` scrubs secrets (API keys, tokens, credentials) from message content and tool output before writing — recommended for any export you plan to share.
 
 ### Delete a Session
 
 ```bash
 # Delete a specific session (with confirmation)
-hermes sessions delete 20250305_091523_a1b2c3d4
+pantheon sessions delete 20250305_091523_a1b2c3d4
 
 # Delete without confirmation
-hermes sessions delete 20250305_091523_a1b2c3d4 --yes
+pantheon sessions delete 20250305_091523_a1b2c3d4 --yes
 ```
 
 Deleting a session that is still open in a running chat does not stop that chat: its next save recreates the session under the same id with the full in-memory transcript. Close the chat first if you want the session gone.
@@ -529,10 +529,10 @@ Deleting a session while a turn is actively executing or compressing is refused 
 
 ```bash
 # Set or change a session's title
-hermes sessions rename 20250305_091523_a1b2c3d4 "debugging auth flow"
+pantheon sessions rename 20250305_091523_a1b2c3d4 "debugging auth flow"
 
 # Multi-word titles don't need quotes in the CLI
-hermes sessions rename 20250305_091523_a1b2c3d4 debugging auth flow
+pantheon sessions rename 20250305_091523_a1b2c3d4 debugging auth flow
 ```
 
 If the title is already in use by another session, an error is shown.
@@ -540,17 +540,17 @@ If the title is already in use by another session, an error is shown.
 ### Discard a Turn Lost in a Gateway Crash
 
 If the gateway stops in the middle of a turn, that turn's outcome is unknown and it is never replayed. It blocks
-the session until you acknowledge it. Interactive `hermes chat --resume <id>` lists it and accepts
-`/discard <admission_id>`. A scripted `hermes chat --resume <id> -q` refuses with exit code 3 and submits nothing.
+the session until you acknowledge it. Interactive `pantheon chat --resume <id>` lists it and accepts
+`/discard <admission_id>`. A scripted `pantheon chat --resume <id> -q` refuses with exit code 3 and submits nothing.
 To clear it from a script:
 
 ```bash
 # Acknowledge every unknown (lost) turn on the session, then continue it
-hermes sessions discard 20250305_091523_a1b2c3d4 --yes
-hermes chat --resume 20250305_091523_a1b2c3d4 -q "next question"
+pantheon sessions discard 20250305_091523_a1b2c3d4 --yes
+pantheon chat --resume 20250305_091523_a1b2c3d4 -q "next question"
 
 # Only one specific admission (repeatable); the session may also be named by title
-hermes sessions discard "debugging auth flow" --admission a9b59ad3ee914d75967def2a33435c88 --yes
+pantheon sessions discard "debugging auth flow" --admission a9b59ad3ee914d75967def2a33435c88 --yes
 ```
 
 Without `--yes` the command asks for confirmation, and it refuses (exit code 2) when stdin is not a terminal.
@@ -576,59 +576,59 @@ Exports that predate these flags restore as ordinary, unpinned, visible sessions
 
 ```bash
 # Pin one or more sessions (unique ID prefixes work)
-hermes sessions pin 20250305_091523_a1b2c3d4
-hermes sessions pin 20250305 20250306
+pantheon sessions pin 20250305_091523_a1b2c3d4
+pantheon sessions pin 20250305 20250306
 
 # Remove the pin
-hermes sessions unpin 20250305_091523_a1b2c3d4
+pantheon sessions unpin 20250305_091523_a1b2c3d4
 
 # List pinned sessions
-hermes sessions pinned
+pantheon sessions pinned
 
 # Machine-readable output, e.g. for a nightly backup of your pin set
-hermes sessions pinned --json > pinned-sessions.json
+pantheon sessions pinned --json > pinned-sessions.json
 ```
 
 ### Prune Old Sessions
 
 ```bash
 # Delete ended sessions inactive for 90 days (default)
-hermes sessions prune
+pantheon sessions prune
 
 # Custom age threshold — bare numbers are days
-hermes sessions prune --older-than 30
+pantheon sessions prune --older-than 30
 
 # Durations work too: 5h, 30m, 2d, 1w
-hermes sessions prune --older-than 12h
+pantheon sessions prune --older-than 12h
 
 # Delete only a specific time window (e.g. a batch of test sessions
 # created in the last 5 hours)
-hermes sessions prune --newer-than 5h
+pantheon sessions prune --newer-than 5h
 
 # Explicit window with absolute timestamps
-hermes sessions prune --after "2026-07-05 09:00" --before "2026-07-05 14:30"
+pantheon sessions prune --after "2026-07-05 09:00" --before "2026-07-05 14:30"
 
 # Only prune sessions from a specific platform (all ages — any filter
 # disables the implicit 90-day default)
-hermes sessions prune --source telegram
-hermes sessions prune --source cron --older-than 60   # add a time flag to narrow
+pantheon sessions prune --source telegram
+pantheon sessions prune --source cron --older-than 60   # add a time flag to narrow
 
 # More filters — all AND together
-hermes sessions prune --newer-than 5h --title "smoke test"   # title substring
-hermes sessions prune --older-than 30 --max-messages 3        # tiny sessions
-hermes sessions prune --cwd ~/scratch --end-reason done       # by cwd / end reason
-hermes sessions prune --model gpt-5 --older-than 1w           # by model (substring)
-hermes sessions prune --provider openrouter --older-than 60   # by billing provider
-hermes sessions prune --branch feature/old-experiment         # by git branch
-hermes sessions prune --user 12345678 --chat-type group       # by messaging origin
-hermes sessions prune --max-tokens 500 --older-than 7         # by token usage
-hermes sessions prune --max-cost 0.01 --max-tool-calls 0      # cheap, tool-less runs
+pantheon sessions prune --newer-than 5h --title "smoke test"   # title substring
+pantheon sessions prune --older-than 30 --max-messages 3        # tiny sessions
+pantheon sessions prune --cwd ~/scratch --end-reason done       # by cwd / end reason
+pantheon sessions prune --model gpt-5 --older-than 1w           # by model (substring)
+pantheon sessions prune --provider openrouter --older-than 60   # by billing provider
+pantheon sessions prune --branch feature/old-experiment         # by git branch
+pantheon sessions prune --user 12345678 --chat-type group       # by messaging origin
+pantheon sessions prune --max-tokens 500 --older-than 7         # by token usage
+pantheon sessions prune --max-cost 0.01 --max-tool-calls 0      # cheap, tool-less runs
 
 # Preview what would be deleted, without deleting anything
-hermes sessions prune --newer-than 5h --dry-run
+pantheon sessions prune --newer-than 5h --dry-run
 
 # Skip confirmation
-hermes sessions prune --older-than 30 --yes
+pantheon sessions prune --older-than 30 --yes
 ```
 
 Time values (`--older-than`, `--newer-than`, `--before`, `--after`) accept a
@@ -645,9 +645,9 @@ exact), `--end-reason`, `--user`, `--chat-id`, `--chat-type` (exact),
 `--cwd` (path prefix), plus numeric bounds `--min/--max-messages`,
 `--min/--max-tokens` (input+output), `--min/--max-cost` (USD, actual falling
 back to estimated), and `--min/--max-tool-calls`. Using any filter disables
-the implicit 90-day default, so `hermes sessions prune --source cron` or
+the implicit 90-day default, so `pantheon sessions prune --source cron` or
 `--model gpt-4o` matches all ages — add a time flag to narrow it. Only a
-completely bare `hermes sessions prune` keeps the 90-day cutoff. Every
+completely bare `pantheon sessions prune` keeps the 90-day cutoff. Every
 non-`--yes` run shows the match count plus the oldest and newest matching
 session before asking for confirmation.
 
@@ -662,17 +662,17 @@ A conversation that compression split into several sessions is pruned as a unit:
 ### Bulk-Archive Sessions
 
 If you want sessions out of your listings without deleting anything,
-`hermes sessions archive` takes the same filters as `prune` but soft-hides
+`pantheon sessions archive` takes the same filters as `prune` but soft-hides
 matching sessions instead (sets the same archived flag as archiving a single
 session from the Desktop/Dashboard UI — messages and search stay intact):
 
 ```bash
 # Archive everything from the last 5 hours (e.g. 75 CI smoke-test sessions)
-hermes sessions archive --newer-than 5h
+pantheon sessions archive --newer-than 5h
 
 # Archive by title substring, preview first
-hermes sessions archive --title "dry run" --dry-run
-hermes sessions archive --title "dry run" --yes
+pantheon sessions archive --title "dry run" --dry-run
+pantheon sessions archive --title "dry run" --yes
 ```
 
 Archive matches ended sessions by default. Desktop and other gateway-owned
@@ -681,26 +681,26 @@ sessions it skipped as still open; add `--include-open` to archive them too
 (`prune` never deletes open sessions):
 
 ```bash
-hermes sessions archive --title "Review Hermes" --include-open --yes
+pantheon sessions archive --title "Review Hermes" --include-open --yes
 ```
 
-At least one filter is required — a bare `hermes sessions archive` refuses to
+At least one filter is required — a bare `pantheon sessions archive` refuses to
 archive your entire history. A compacted conversation is archived as a unit
 through its live tip: an old compression segment never matches on its own age,
 so a chat that is still active is never hidden because its history is long.
 Archived sessions are hidden from
-`hermes sessions list` and `/resume` but remain in the database and can be
+`pantheon sessions list` and `/resume` but remain in the database and can be
 unarchived from the Desktop/Dashboard session list.
 
 A chat hidden by the `sessions.auto_archive` idle sweep comes back on its own
 once it is live again — when it is resumed, or when new activity compresses it
 into a fresh continuation. A chat you archived yourself (sidebar, API, or
-`hermes sessions archive`) stays archived until you unarchive it.
+`pantheon sessions archive`) stays archived until you unarchive it.
 
 ### Session Statistics
 
 ```bash
-hermes sessions stats
+pantheon sessions stats
 ```
 
 Output:
@@ -714,7 +714,7 @@ Total messages: 3847
 Database size: 12.4 MB
 ```
 
-For deeper analytics — token usage, cost estimates, tool breakdown, and activity patterns — use [`hermes insights`](../reference/cli-commands.md#hermes-insights).
+For deeper analytics — token usage, cost estimates, tool breakdown, and activity patterns — use [`pantheon insights`](../reference/cli-commands.md#hermes-insights).
 
 ### Refresh Prompts After an Agent Update {#refresh-prompts-after-a-profile-update}
 
@@ -731,10 +731,10 @@ After updating an agent's prompt sources, ask its sessions to adopt them:
 
 ```bash
 # Every session in the active profile (add -p <profile> for another one)
-hermes sessions refresh-prompts
+pantheon sessions refresh-prompts
 
 # One session (id or unique prefix)
-hermes sessions refresh-prompts --session SESSION_ID
+pantheon sessions refresh-prompts --session SESSION_ID
 ```
 
 The command records a refresh request in the agent's `state.db` and prints
@@ -765,20 +765,20 @@ conversation may be stranded in a session row that lost its routing identity
 (the damage class fixed in the v0.21 session-continuity work; current versions
 prevent it by construction and self-heal at runtime).
 
-`hermes sessions repair-routing` finds message-bearing session rows with no
+`pantheon sessions repair-routing` finds message-bearing session rows with no
 routing identity and re-attaches each one to the conversation it continues —
 but only when the evidence is unambiguous:
 
 ```bash
 # Report only — shows each orphan, the proposed adoption, and the evidence
-hermes sessions repair-routing
+pantheon sessions repair-routing
 
 # Perform the adoptions (stop the gateway first — a running gateway holds
 # the old routing in memory and would write it back over the repair)
-hermes sessions repair-routing --apply
+pantheon sessions repair-routing --apply
 
 # Widen/narrow the contiguity window (default 900 seconds)
-hermes sessions repair-routing --max-gap-seconds 300
+pantheon sessions repair-routing --max-gap-seconds 300
 ```
 
 Evidence rules:
@@ -804,7 +804,7 @@ routing is the only thing the repair changes. Back up first
 Older builds affected by #122822 could let gateway hygiene or gateway `/compress`
 persist a detached maintenance agent's reduced-toolset system prompt over the
 live session. After the root fix in PR #122825 is installed, use
-`hermes sessions repair-prompts` to find rows that were already degraded.
+`pantheon sessions repair-prompts` to find rows that were already degraded.
 
 The scan is conservative: it only proposes a repair when the stored prompt is
 missing the `skill_manage` guidance line **and** the persisted `tools[]` pin
@@ -818,20 +818,20 @@ memory-only row also becomes repairable on its own: once the session is resumed,
 
 ```bash
 # Report verified candidates and unverifiable rows; writes nothing
-hermes sessions repair-prompts
+pantheon sessions repair-prompts
 
 # Clear verified degraded prompts after confirmation
-hermes sessions repair-prompts --apply
+pantheon sessions repair-prompts --apply
 
 # Machine-readable report
-hermes sessions repair-prompts --json
+pantheon sessions repair-prompts --json
 
 # Non-interactive automation: apply and report the ids actually cleared
-hermes sessions repair-prompts --apply --json
+pantheon sessions repair-prompts --apply --json
 
 # Explicit destructive override for one session (id or unique prefix).
 # This clears the stored prompt even when it is healthy.
-hermes sessions repair-prompts SESSION_ID --apply
+pantheon sessions repair-prompts SESSION_ID --apply
 ```
 
 Clearing the prompt intentionally stores NULL; the next turn rebuilds and persists healthy bytes,
@@ -844,7 +844,7 @@ Run the repair only after the #122822 root fix is present; otherwise a later
 maintenance compaction can degrade the row again.
 
 A running gateway keeps each cached session's old prompt in memory, so restart
-the gateway after `--apply` (`hermes gateway restart`) for repaired rows to
+the gateway after `--apply` (`pantheon gateway restart`) for repaired rows to
 take effect.
 
 ### Repair State Crossed Between Agents {#repair-state-crossed-between-profiles}
@@ -855,18 +855,18 @@ agent that owns the conversation (`agent:main:…` for the default agent,
 disagreeing — a named agent's rows written into the default store, a child
 session inheriting from another agent's row, a routing row copied into the
 wrong store, a Telegram topic or `/voice` setting saved without the owning
-agent. Current versions put new state in the right place; `hermes sessions
+agent. Current versions put new state in the right place; `pantheon sessions
 repair-profiles` settles what is already crossed.
 
 ```bash
 # Report only — every store is scanned, nothing is written
-hermes sessions repair-profiles
+pantheon sessions repair-profiles
 
 # Perform the repairs (stop the gateway first; a snapshot of every store is taken)
-hermes sessions repair-profiles --apply
+pantheon sessions repair-profiles --apply
 
 # Machine-readable report
-hermes sessions repair-profiles --json
+pantheon sessions repair-profiles --json
 ```
 
 What it finds and does:
@@ -883,7 +883,7 @@ What it finds and does:
 
 Two cases are reported but never repaired without being told what they are:
 rows keyed to an agent that does not exist (create the agent, or
-`hermes profile migrate-identity <old> <new>`), and `agent:main:…` rows inside
+`pantheon profile migrate-identity <old> <new>`), and `agent:main:…` rows inside
 a named agent's store. The latter are either the history of a gateway that
 used to run standalone for that agent (`--legacy-main rekey` gives them the
 agent's namespace) or default-agent chats that leaked in under a scoped
@@ -909,9 +909,9 @@ did not apply. The self-service conversion is:
 
 ```bash
 # stop every process using the profile's store first (gateway, dashboard, CLIs, cron)
-hermes sessions set-journal-mode delete     # WAL -> rollback journal
-hermes sessions set-journal-mode wal        # back to WAL
-hermes sessions set-journal-mode delete --db ~/.hermes/kanban.db   # another Hermes store
+pantheon sessions set-journal-mode delete     # WAL -> rollback journal
+pantheon sessions set-journal-mode wal        # back to WAL
+pantheon sessions set-journal-mode delete --db ~/.hermes/kanban.db   # another Hermes store
 ```
 
 The command refuses — naming each PID and command — while any process still
@@ -939,20 +939,20 @@ config dir is relocated) and Codex CLI's rollouts (`~/.codex/sessions/`, or
 
 ```bash
 # Interactive picker across both tools, newest first
-hermes sessions import
+pantheon sessions import
 
 # Limit to one tool, or point at a specific file
-hermes sessions import --from claude
-hermes sessions import --from codex ~/.codex/sessions/2026/08/15/rollout-....jsonl
+pantheon sessions import --from claude
+pantheon sessions import --from codex ~/.codex/sessions/2026/08/15/rollout-....jsonl
 
 # Import-and-resume in one step
-hermes --resume @claude
-hermes --resume @codex
+pantheon --resume @claude
+pantheon --resume @codex
 ```
 
-`hermes sessions import` creates a new Hermes session titled
+`pantheon sessions import` creates a new Hermes session titled
 `Imported from Claude Code: <first user message>` (or Codex CLI) and prints
-the id plus a ready-to-paste `hermes --resume <id>` command.
+the id plus a ready-to-paste `pantheon --resume <id>` command.
 `--resume @claude` / `--resume @codex` show the same picker and drop you
 straight into the imported conversation.
 
@@ -1047,7 +1047,7 @@ The keyword mode supports standard FTS5 query syntax:
 
 `session_search` reads the whole session store of the agent it runs in: every chat, from every platform and every user in that agent's allowlist. On a shared or family bot, anyone allowed to talk to it can ask the agent to find and read anyone else's conversations with it. Hermes does not separate users inside one agent (see `SECURITY.md` §2.6), and agents on one host are not isolated from each other either: the default agent reads every agent's sessions (below), and an agent with terminal or code-execution tools can read any agent's files. Give each person who needs private history their own instance, under a separate OS user or container (`SECURITY.md` §2.2).
 
-`profile=` (and an `@session:<profile>/<id>` link) reads another agent's store. When one process serves several agents (a multiplexed gateway, a dashboard or `hermes serve` backend on a host with more than one agent), only the **default** agent may do that, except in your own Desktop, TUI, CLI and editor (ACP) sessions; a call from any other agent that names a different agent is refused with an error. A process running a single agent on its own keeps cross-agent reads.
+`profile=` (and an `@session:<profile>/<id>` link) reads another agent's store. When one process serves several agents (a multiplexed gateway, a dashboard or `pantheon serve` backend on a host with more than one agent), only the **default** agent may do that, except in your own Desktop, TUI, CLI and editor (ACP) sessions; a call from any other agent that names a different agent is refused with an error. A process running a single agent on its own keeps cross-agent reads.
 
 ### When It's Used
 
@@ -1104,14 +1104,14 @@ Gateway conversations do not reset after inactivity or at a daily boundary. Use 
 or `/reset` for an explicit new conversation; context compression remains automatic.
 Core ignores legacy `session_reset` settings, reset-policy overrides and reset-timer
 environment variables. If your config still sets `session_reset.mode` to `idle`, `daily`
-or `both`, gateway startup and `hermes doctor` warn about it. To keep time-based resets,
+or `both`, gateway startup and `pantheon doctor` warn about it. To keep time-based resets,
 install the catalog plugin that reads the same block unchanged:
-`hermes plugins install hermes-session-reset-policy`. Cached agents may be released to reclaim resources without
+`pantheon plugins install hermes-session-reset-policy`. Cached agents may be released to reclaim resources without
 replacing the durable conversation. Restart-recovery freshness limits automatic
 continuation, not the history loaded when you send a message.
 
 **`/new` moves only the view that ran it.** One session can be open in several
-places at once — a Desktop window, the TUI, a `hermes chat --resume` terminal, an
+places at once — a Desktop window, the TUI, a `pantheon chat --resume` terminal, an
 ACP editor, a Telegram topic — all attached to the same live conversation on the
 gateway. Running `/new` (or `/reset`) in one of them creates a fresh session and
 rebinds *that* window or chat route to it. The other viewers stay on the original
@@ -1186,12 +1186,12 @@ It only ever contains gateway/messaging entries, so if you run a messaging
 platform you'll see only those (e.g. `agent:main:whatsapp:dm:...`).
 
 This is **expected** and does **not** mean your CLI sessions are missing.
-`hermes sessions list`, `/sessions`, and the dashboard all read `state.db`,
+`pantheon sessions list`, `/sessions`, and the dashboard all read `state.db`,
 which holds **every** session (CLI, TUI, and gateway). The `/save` snapshots
 under `~/.hermes/sessions/saved/*.json` are convenience exports, not the index.
 
-If CLI sessions genuinely don't appear in `hermes sessions list`, the cause is
-`state.db` not receiving them — run `hermes sessions repair` and watch for a
+If CLI sessions genuinely don't appear in `pantheon sessions list`, the cause is
+`state.db` not receiving them — run `pantheon sessions repair` and watch for a
 `⚠ Session store unavailable` warning at CLI startup, which means SQLite
 persistence failed for that run.
 :::
@@ -1223,7 +1223,7 @@ Key tables in `state.db`:
 - Gateway conversations persist across inactivity; use `/new` or `/reset` for an explicit boundary
 - Before reset, the agent saves memories and skills from the expiring session
 - Auto-pruning (**off by default**; opt in): when `sessions.auto_prune` is `true`, ended sessions inactive for `sessions.retention_days` (default 90) are pruned at CLI/gateway/cron startup
-- **Low-disk prompt.** While your `config.yaml` has no `sessions.auto_prune` key, Hermes checks the disk holding `state.db` at session start (two filesystem calls, no measurable cost). When that disk is low (under 2 GB free, or under 10% free with less than 20 GB left) it asks once: the classic CLI asks at startup (the first low-disk launch only measures, in the background, and the question appears from the next launch on, so startup never waits on the database), the TUI and Desktop show a notice, and a gateway posts the question to its home channel. The prompt estimates how much history a prune would delete (weighted by stored bytes, so many small old messages don't overstate it) and says plainly when pruning will *not* fix the disk (no session older than `retention_days`, or the history is a small share of the full disk). Deleted history frees space inside `state.db`; the automatic `VACUUM` below rarely triggers after a single prune, so run `hermes sessions optimize` to give the space back to the disk. Answer with `/autoprune on`, `/autoprune off` (keep everything; never asked again) or `/autoprune later` (reminded in a week); `/autoprune` alone shows the current state
+- **Low-disk prompt.** While your `config.yaml` has no `sessions.auto_prune` key, Hermes checks the disk holding `state.db` at session start (two filesystem calls, no measurable cost). When that disk is low (under 2 GB free, or under 10% free with less than 20 GB left) it asks once: the classic CLI asks at startup (the first low-disk launch only measures, in the background, and the question appears from the next launch on, so startup never waits on the database), the TUI and Desktop show a notice, and a gateway posts the question to its home channel. The prompt estimates how much history a prune would delete (weighted by stored bytes, so many small old messages don't overstate it) and says plainly when pruning will *not* fix the disk (no session older than `retention_days`, or the history is a small share of the full disk). Deleted history frees space inside `state.db`; the automatic `VACUUM` below rarely triggers after a single prune, so run `pantheon sessions optimize` to give the space back to the disk. Answer with `/autoprune on`, `/autoprune off` (keep everything; never asked again) or `/autoprune later` (reminded in a week); `/autoprune` alone shows the current state
 - `sessions.retention_days` must be a whole number of days `>= 0`. A negative value (or a missing one) is rejected: startup maintenance logs a warning naming the allowed range and skips the sweep instead of treating the future cutoff as "everything" — `sessions.auto_prune: false` is the switch that disables pruning
 - After a prune that actually removed rows, `state.db` is `VACUUM`ed to reclaim disk space only when **both** gates pass: at least `sessions.min_vacuum_interval_days` (default 30) have elapsed since the last successful `VACUUM`, **and** more than 25% of the file's pages are reclaimable (`PRAGMA freelist_count / page_count`). A dense database never pays for a full rewrite to reclaim a few MB (SQLite does not shrink the file on plain DELETE)
 - Pruning runs at most once per `sessions.min_interval_hours` (default 24); the last-run timestamp is tracked inside `state.db` itself so it's shared across every Hermes process in the same `HERMES_HOME`
@@ -1256,7 +1256,7 @@ session ended, and pruning only deletes *ended* rows. To keep those from
 accumulating forever, each auto-prune pass also *closes* open sessions from
 those state-owned sources (`cli`, `cron`, `kanban`, `acp`, `api_server`,
 `subagent`, `tool`, plus the `recovered` placeholders that
-`hermes sessions recover` synthesizes for orphaned messages) whose last
+`pantheon sessions recover` synthesizes for orphaned messages) whose last
 activity is older than `retention_days`
 (`end_reason: startup_orphan_reap`). Closing is non-destructive — the
 session stays resumable — and the row is aged from its close, so it is only
@@ -1295,8 +1295,8 @@ sessions:
   max_export_messages: 20000   # one-shot in-memory export of a single session
 ```
 
-`max_export_messages` applies per session to the JSON/JSONL backup (`hermes sessions export`,
-`sessions export` in `hermes console`, and `/save json` in the CLI, messaging, TUI and Desktop). It counts every stored row, archived included, because
+`max_export_messages` applies per session to the JSON/JSONL backup (`pantheon sessions export`,
+`sessions export` in `pantheon console`, and `/save json` in the CLI, messaging, TUI and Desktop). It counts every stored row, archived included, because
 the backup holds all of them. A heavily compacted session with a small live tail can still exceed it.
 The dashboard Sessions page's Export action streams the rows instead and is not capped.
 
@@ -1316,23 +1316,23 @@ history of the conversation:
 When a resume is refused the client receives error code `4130` with the count
 and the scope it was measured against (`across its lineage` or
 `in its tip segment`). A TUI/Desktop `/save` refused by `max_export_messages` returns error code `4131`.
-`hermes sessions export` still works for such sessions; its JSON/JSONL
+`pantheon sessions export` still works for such sessions; its JSON/JSONL
 backup needs each session to stay under `max_export_messages`.
 
 ### Manual Cleanup
 
 ```bash
 # Prune sessions older than 90 days
-hermes sessions prune
+pantheon sessions prune
 
 # Delete a specific session
-hermes sessions delete <session_id>
+pantheon sessions delete <session_id>
 
 # Export before pruning (backup)
-hermes sessions export backup.jsonl
-hermes sessions prune --older-than 30 --yes
+pantheon sessions export backup.jsonl
+pantheon sessions prune --older-than 30 --yes
 ```
 
 :::tip
-Auto-prune is **off by default**, and Hermes asks you once when the disk holding `state.db` runs low (see [Automatic Cleanup](#automatic-cleanup) above). When on, ended sessions inactive for `sessions.retention_days` (default 90) are removed at startup and active sessions are never touched. Session history powers `session_search` recall across past conversations, so the choice is yours: `/autoprune on|off`, or `sessions.auto_prune` in `config.yaml`. With auto-prune off, `hermes sessions prune` remains available for one-off cleanup (observed failure mode without any pruning: a 384 MB `state.db` with ~1000 sessions slowing down FTS5 inserts and `/resume` listing).
+Auto-prune is **off by default**, and Hermes asks you once when the disk holding `state.db` runs low (see [Automatic Cleanup](#automatic-cleanup) above). When on, ended sessions inactive for `sessions.retention_days` (default 90) are removed at startup and active sessions are never touched. Session history powers `session_search` recall across past conversations, so the choice is yours: `/autoprune on|off`, or `sessions.auto_prune` in `config.yaml`. With auto-prune off, `pantheon sessions prune` remains available for one-off cleanup (observed failure mode without any pruning: a 384 MB `state.db` with ~1000 sessions slowing down FTS5 inserts and `/resume` listing).
 :::

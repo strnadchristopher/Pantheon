@@ -95,7 +95,7 @@ monitoring:
 Check the posture any time:
 
 ```bash
-hermes monitoring status
+pantheon monitoring status
 ```
 
 The OpenTelemetry SDK belongs to the `otlp` extra and installs on first use
@@ -106,7 +106,7 @@ off the hot path, while terminal cron events make one bounded fail-open flush
 attempt of up to one second so the final state is less likely to be lost.
 
 Works identically under systemd/launchd/s6 supervision, containers, tmux, or
-a plain `hermes gateway run`: the exporter lives in the gateway process, so
+a plain `pantheon gateway run`: the exporter lives in the gateway process, so
 no sidecar, agent, or collector is required on the host.
 
 ## Collecting into DataDog
@@ -327,7 +327,7 @@ emitter attribute allowlist, and any collector allowlist each drop unlisted
 values with no error:
 
 ```bash
-hermes monitoring status                 # posture
+pantheon monitoring status                 # posture
 python scripts/observability/gateway_health_export_probe.py \
   --endpoint http://127.0.0.1:4318/v1/traces \
   --log ~/.hermes/cache/scratch/cap.jsonl --wait 8          # drive the real exporter
@@ -363,7 +363,7 @@ next beat without waiting out the minute.
 - **Not passed on.** The URL, like `GATEWAY_RELAY_SLEEP_URL`, is removed from
   the environment of the processes the gateway starts for the agent (the
   terminal tool, agent and delivery workers). A gateway it starts or restarts
-  inherits the ones it was launched with, and so does `hermes update`, which
+  inherits the ones it was launched with, and so does `pantheon update`, which
   restarts gateways. An agent's own `GATEWAY_RELAY_SLEEP_URL` still wins for that
   agent's gateway. A gateway started by hand from the terminal tool does not
   inherit either; it still loads a sleep URL set in its agent's `.env`.
@@ -417,7 +417,7 @@ code is `gateway/status_report/`.
 
 ## Boundaries and roadmap
 
-The `hermes monitoring` CLI intentionally exposes `status` only. This first
+The `pantheon monitoring` CLI intentionally exposes `status` only. This first
 release covers only Hermes Agent-owned service-health and operational-diagnostic
 signals, including Hermes Agent-owned Relay transport health. Team Gateway's
 authoritative shared connector/platform state is explicitly out of scope, as

@@ -1,4 +1,4 @@
-"""``hermes dashboard`` / ``hermes serve`` say they are deprecated: one line on a terminal's stderr once the server is
+"""``pantheon dashboard`` / ``pantheon serve`` say they are deprecated: one line on a terminal's stderr once the server is
 ready, and an epilog in ``--help``. Print-only: the first line a program reads (the ready or port-in-use sentinel)
 stays first, piped or on one terminal with stderr; a refusal prints what it always did; a backend an app starts for
 itself (``--isolated``, ``HERMES_DESKTOP``) gets no line."""
@@ -17,7 +17,7 @@ from hermes_cli.subcommands import dashboard as dashboard_cmd
 from hermes_cli.subcommands.dashboard import DASHBOARD_DEPRECATION, SERVE_DEPRECATION, build_serve_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_DRY_RUN = "`hermes gateway migrate --backends --apply --dry-run`"
+_DRY_RUN = "`pantheon gateway migrate --backends --apply --dry-run`"
 
 
 class _Tty(io.StringIO):
@@ -71,7 +71,7 @@ def test_no_docs_copy_of_the_dashboard_wording_promises_a_move():
     copies = ["website/docs/reference/cli-commands.md", "website/docs/user-guide/features/web-dashboard.md"]
     for rel in copies:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "`hermes update` moves" not in text, rel
+        assert "`pantheon update` moves" not in text, rel
         assert _DRY_RUN in text, rel
 
 

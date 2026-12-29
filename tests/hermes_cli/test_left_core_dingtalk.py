@@ -56,7 +56,7 @@ def _dingtalk():
     (_CREDS, "platforms:\n  dingtalk:\n    enabled: false\n", False),
     (_CREDS, "dingtalk:\n  enabled: false\n", False),
     ("", "platform_toolsets:\n  dingtalk: [hermes-dingtalk]\n", False),  # its own row scoped its own sessions
-    # Older ``hermes config set`` builds saved a bare list argument as a string; the runtime still parses it.
+    # Older ``pantheon config set`` builds saved a bare list argument as a string; the runtime still parses it.
     ("", "platform_toolsets:\n  telegram: '[\"hermes-dingtalk\"]'\n", True),
     ("", "toolsets: '[\"hermes-dingtalk\"]'\n", False),  # the runtime never parsed a string top-level list
 ])
@@ -119,7 +119,7 @@ def test_a_bare_dingtalk_in_plugins_disabled_is_kept_with_one_enable_notice(tmp_
 
     assert lcm.migrate_home(home, install=install, say=said.append) == ["dingtalk"]
     assert len(said) == 1 and said[0].count("plugins.disabled lists 'dingtalk'") == 1, said
-    assert "hermes plugins enable dingtalk" in said[0]
+    assert "pantheon plugins enable dingtalk" in said[0]
 
 
 def test_a_saved_home_channel_does_not_stop_the_migration(tmp_path):
@@ -196,7 +196,7 @@ def _migrate_config(home: Path) -> None:
 @pytest.mark.parametrize("env", [_CREDS, "DINGTALK_WEBHOOK_URL=https://oapi.dingtalk.com/robot/send?access_token=f\n"],
                          ids=["stream", "webhook-only"])
 def test_an_upgrade_crossing_v55_still_installs_the_plugin(tmp_path, monkeypatch, env):
-    """`hermes update` migrates config.yaml past v55 before the left-core pass: the v55 step records that the home
+    """`pantheon update` migrates config.yaml past v55 before the left-core pass: the v55 step records that the home
     ran DingTalk in core, so the pass still installs the plugin once."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
     home = _home(tmp_path, env=env, config="_config_version: 54\n")
@@ -213,13 +213,13 @@ def test_an_upgrade_crossing_v55_still_installs_the_plugin(tmp_path, monkeypatch
                          ids=["credentials", "enabled-only"])
 def test_a_home_from_v55_on_that_adds_dingtalk_is_told_the_install_command(tmp_path, env, config):
     """Labs code is installed only when asked: a home that never ran core's DingTalk gets one line naming
-    `hermes plugins install dingtalk`, and nothing is installed or written."""
+    `pantheon plugins install dingtalk`, and nothing is installed or written."""
     home = _home(tmp_path, env=env, config="_config_version: 55\n" + config)
     before = (home / "config.yaml").read_bytes()
     said = []
     assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                             say=said.append) == []
-    assert len(said) == 1 and "hermes plugins install dingtalk" in said[0]
+    assert len(said) == 1 and "pantheon plugins install dingtalk" in said[0]
     assert (home / "config.yaml").read_bytes() == before
 
 
@@ -237,7 +237,7 @@ def test_a_home_that_cannot_prove_it_ran_core_dingtalk_is_told_the_install_comma
         (home / "cache" / "left-core.failed-dingtalk").unlink(missing_ok=True)
         assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                                 say=said.append) == []
-        assert len(said) == 1 and "hermes plugins install dingtalk" in said[0], said
+        assert len(said) == 1 and "pantheon plugins install dingtalk" in said[0], said
         token = set_hermes_home_override(home)
         try:
             save_config({"display": {"compact": True}}, merge_existing=True)  # the home's first stamp
@@ -255,7 +255,7 @@ def test_a_home_stamped_below_v55_that_runs_dingtalk_migrates(tmp_path):
 
 def test_no_channels_install_takes_the_labs_plugin_for_a_set_up_dingtalk_home(monkeypatch):
     """Neither Channels page lists a Labs platform, so the Channels install route refuses one even for a
-    home that has DingTalk set up: the explicit choice there is `hermes plugins install dingtalk`."""
+    home that has DingTalk set up: the explicit choice there is `pantheon plugins install dingtalk`."""
     import hermes_cli.plugins_cmd_install as pci
     from hermes_cli import plugin_catalog
     from hermes_cli.catalog_platform_listing import available_catalog_platforms, install_catalog_platform
@@ -310,17 +310,17 @@ def test_cron_reports_the_dingtalk_target_it_missed_with_the_install_command(mon
     sent = _telegram_sends(monkeypatch)
     error = _deliver_result({"id": "j1", "name": "report", **job}, "hello")
     assert [chat for _, chat in sent] == ["123"]
-    assert error is not None and "dingtalk" in error and "hermes plugins install dingtalk" in error
+    assert error is not None and "dingtalk" in error and "pantheon plugins install dingtalk" in error
 
 
 @pytest.mark.parametrize("plugins, says", [
-    ("", "hermes plugins enable dingtalk"),
-    ("plugins:\n  disabled: [dingtalk]\n", "hermes plugins enable dingtalk"),
-    ("plugins:\n  enabled: [dingtalk]\n", "hermes logs"),
+    ("", "pantheon plugins enable dingtalk"),
+    ("plugins:\n  disabled: [dingtalk]\n", "pantheon plugins enable dingtalk"),
+    ("plugins:\n  enabled: [dingtalk]\n", "pantheon logs"),
 ], ids=["never-enabled", "disabled", "enabled-not-loaded"])
 def test_cron_names_the_enable_command_for_an_installed_dingtalk_that_is_off(monkeypatch, plugins, says):
     """The plugin is in the home but off (its install's enable prompt was declined, or plugins.disabled names
-    it): a missed DingTalk target names `hermes plugins enable dingtalk`, never an install the installer
+    it): a missed DingTalk target names `pantheon plugins enable dingtalk`, never an install the installer
     refuses because the plugin is already there. Enabled but not loaded points at the logs."""
     from cron.scheduler_delivery import _deliver_result
     from hermes_constants import get_hermes_home

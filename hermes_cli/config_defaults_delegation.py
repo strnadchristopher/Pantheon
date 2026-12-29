@@ -54,7 +54,7 @@ DELEGATION_DEFAULTS = {
     # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
     "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
     "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says
-    # Total subagents a finite one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited.
+    # Total subagents a finite one-shot run (pantheon chat -q / --oneshot) may spawn; 0 = unlimited.
     # Each child re-pays a cold system prompt and re-explores the repo, and one-shot spawns are mostly
     # "review my own work" rather than parallel work (agent/oneshot_footprint.py).
     "oneshot_max_children": 2,

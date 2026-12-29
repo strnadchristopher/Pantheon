@@ -143,7 +143,7 @@ def _job_id(home: Path, name: str) -> str | None:
 
 
 def _hermes() -> str:
-    """The hermes command: on PATH, or where the installer puts it (a gateway's PATH can be short)."""
+    """The pantheon command: on PATH, or where the installer puts it (a gateway's PATH can be short)."""
     found = shutil.which("hermes")
     if found:
         return found

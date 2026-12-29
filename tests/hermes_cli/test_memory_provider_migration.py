@@ -48,7 +48,7 @@ def test_missing_provider_installs_its_catalog_plugin_and_keeps_config(home, mon
     assert mig.migrate_home(home, install=fake_install, say=said.append) == "honcho"
     assert calls == ["honcho"]
     # Must not imply config.yaml's memory.<name> keys still apply: the plugin reads its own (#124038).
-    assert "memory.honcho" not in said[0] and "hermes memory status" in said[0]
+    assert "memory.honcho" not in said[0] and "pantheon memory status" in said[0]
     assert "workspace: keep-me" in (home / "config.yaml").read_text()
     # present now → nothing to do, nothing said
     assert mig.migrate_home(home, install=fake_install, say=said.append) is None
@@ -171,7 +171,7 @@ def test_startup_recovery_never_asks_a_dependency_question(tmp_path, monkeypatch
     said: list[str] = []
     mig.recover_at_startup(name, say=said.append)
     assert [kw["assume_deps_consent"] for kw in seen] == ([True] if installs else [])
-    assert installs or f"`hermes plugins install {name}`" in said[-1]
+    assert installs or f"`pantheon plugins install {name}`" in said[-1]
 
 
 def test_update_asks_once_and_names_each_profile(tmp_path, monkeypatch):
@@ -215,8 +215,8 @@ def test_update_asks_once_and_names_each_profile(tmp_path, monkeypatch):
         assert len(prompts) == 1
         if answer == "n":
             assert "[profile 'default']" in said[1] and "dependency install declined" in said[1]
-            assert "hermes -p work-a plugins install twin" in said[2]
-            assert "hermes -p work-b plugins install twin" in said[2]
+            assert "pantheon -p work-a plugins install twin" in said[2]
+            assert "pantheon -p work-b plugins install twin" in said[2]
             assert not any((h / "plugins").exists() for h in homes)
         else:
             assert [line.split("]")[0] for line in said[1:]] == [
@@ -248,7 +248,7 @@ def test_unattended_update_refusal_in_one_profile_does_not_skip_the_others(tmp_p
 
     default, work = _profile_homes(tmp_path, monkeypatch, "work")
     monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [default, work])
-    monkeypatch.setattr("sys.stdin", io.StringIO())  # Desktop / scripted `hermes update`: no terminal
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # Desktop / scripted `pantheon update`: no terminal
     monkeypatch.setattr(pm_install, "lazy_installs_allowed", lambda: get_hermes_home() == work)
 
     def install(*_a, catalog_name, assume_deps_consent, **_kw):
@@ -265,14 +265,14 @@ def test_unattended_update_refusal_in_one_profile_does_not_skip_the_others(tmp_p
 
 
 def test_startup_hint_installs_into_the_profile_that_printed_it(tmp_path, monkeypatch):
-    """A bare `hermes plugins install` from a shell targets the sticky profile, so the hint an agent
-    started for a named profile (Desktop, gateway, `hermes -p`) prints must carry `-p`."""
+    """A bare `pantheon plugins install` from a shell targets the sticky profile, so the hint an agent
+    started for a named profile (Desktop, gateway, `pantheon -p`) prints must carry `-p`."""
     from pm import install as pm_install
 
     default, work = _profile_homes(tmp_path, monkeypatch, "work")
     monkeypatch.setattr(pm_install, "lazy_installs_allowed", lambda: False)
-    for profile_home, command in ((work, "hermes -p work plugins install twin"),
-                                  (default, "hermes plugins install twin")):
+    for profile_home, command in ((work, "pantheon -p work plugins install twin"),
+                                  (default, "pantheon plugins install twin")):
         monkeypatch.setattr(mig, "_attempted", set())
         monkeypatch.setenv("HERMES_HOME", str(profile_home))
         said: list[str] = []
@@ -282,7 +282,7 @@ def test_startup_hint_installs_into_the_profile_that_printed_it(tmp_path, monkey
 
 def test_missing_catalog_provider_recovery_names_the_profile_install_command(tmp_path, monkeypatch, capsys):
     """Offline, lazy installs off, or a failed migration: every surface a user turns to (doctor,
-    ``memory status``, ``memory setup honcho``, ``hermes honcho``) names the one command that installs
+    ``memory status``, ``memory setup honcho``, ``pantheon honcho``) names the one command that installs
     the catalog plugin into THIS profile. Real in-tree catalog, nothing installed."""
     from types import SimpleNamespace
     from hermes_cli import doctor_state, memory_setup
@@ -292,7 +292,7 @@ def test_missing_catalog_provider_recovery_names_the_profile_install_command(tmp
     home.mkdir(parents=True)
     (home / "config.yaml").write_text("memory:\n  provider: honcho\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    want = "hermes -p work plugins install honcho"
+    want = "pantheon -p work plugins install honcho"
 
     doctor_state._memory_provider_generic("honcho")
     memory_setup.cmd_status(SimpleNamespace())
@@ -308,16 +308,16 @@ def test_recovery_copy_without_a_catalog_memory_entry_keeps_the_generic_hint(tmp
     from hermes_cli import doctor_state
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))  # not a profile home: no -p to add
-    assert mig.catalog_install_hint("honcho", category="memory") == "hermes plugins install honcho"
+    assert mig.catalog_install_hint("honcho", category="memory") == "pantheon plugins install honcho"
     assert mig.catalog_install_hint("honcho", category="tools") is None
     assert mig.catalog_install_hint("no-such-provider") is None
     doctor_state._memory_provider_generic("no-such-provider")
-    assert "run: hermes memory setup" in capsys.readouterr().out
+    assert "run: pantheon memory setup" in capsys.readouterr().out
 
 
 def test_startup_recovery_backs_off_after_a_failed_install(tmp_path, monkeypatch):
-    """A failed agent-start install is not retried by every following process start (each `hermes chat`,
-    cron run, Desktop restart): one failure, then a quiet hour; `hermes update` still retries."""
+    """A failed agent-start install is not retried by every following process start (each `pantheon chat`,
+    cron run, Desktop restart): one failure, then a quiet hour; `pantheon update` still retries."""
     from pm import install as pm_install
 
     (tmp_path / "config.yaml").write_text("memory:\n  provider: hindsight\n", encoding="utf-8")
@@ -331,7 +331,7 @@ def test_startup_recovery_backs_off_after_a_failed_install(tmp_path, monkeypatch
         monkeypatch.setattr(mig, "_attempted", set())  # a fresh process each time
         assert mig.recover_at_startup("hindsight", say=said.append) is False
     assert attempts == ["hindsight"]
-    assert "`hermes plugins install hindsight`" in said[-1]  # still told memory is off, and the fix
+    assert "`pantheon plugins install hindsight`" in said[-1]  # still told memory is off, and the fix
     monkeypatch.setattr(mig, "STARTUP_RETRY_SECONDS", 0.0)
     monkeypatch.setattr(mig, "_attempted", set())
     mig.recover_at_startup("hindsight")
@@ -400,8 +400,8 @@ def test_labs_provider_messages_aim_every_command_at_the_affected_profile(tmp_pa
     assert mig.migrate_home(work, install=lambda n: (work / "plugins" / n).mkdir(parents=True) or {"ok": True},
                             say=said.append) == "byterover"
     failed, installed = said
-    assert "`hermes -p work plugins install byterover`" in failed and "not supported" in failed
-    assert "`hermes -p work memory status`" in installed and "not supported" in installed
+    assert "`pantheon -p work plugins install byterover`" in failed and "not supported" in failed
+    assert "`pantheon -p work memory status`" in installed and "not supported" in installed
 
 
 @pytest.mark.parametrize("allow_lazy_installs", [True, False])
@@ -424,7 +424,7 @@ def test_labs_notice_reaches_startup_whether_or_not_lazy_installs_are_allowed(tm
         reset_hermes_home_override(token)
     assert len(said) == 1
     assert "ByteRover is now a Hermes Labs plugin: built by Nous Research, not supported" in said[0]
-    assert "`hermes -p work plugins install byterover`" in said[0]
+    assert "`pantheon -p work plugins install byterover`" in said[0]
 
 
 def test_install_waits_for_another_installer_and_installs_once(tmp_path, monkeypatch):
@@ -468,7 +468,7 @@ def test_install_waits_for_another_installer_and_installs_once(tmp_path, monkeyp
 
 
 def test_a_disabled_labs_provider_is_never_installed_or_enabled(tmp_path, monkeypatch):
-    """`plugins.disabled` naming the provider is the user's own off switch: neither `hermes update` nor
+    """`plugins.disabled` naming the provider is the user's own off switch: neither `pantheon update` nor
     an agent start installs (and so enables) it, and the user is told why external memory is off."""
     from pm import install as pm_install
 
@@ -563,7 +563,7 @@ def test_a_labs_notice_from_a_cron_migration_waits_for_the_next_watched_turn(tmp
 
 def test_an_unusable_installer_lock_is_reported_and_the_update_goes_on(tmp_path, monkeypatch):
     """A lock file that cannot be opened is one profile's reported failure, not an exception that ends
-    `hermes update`'s migration before the other profiles are looked at."""
+    `pantheon update`'s migration before the other profiles are looked at."""
     from contextlib import contextmanager
     from hermes_cli import default_plugins
     from pm import plugins_state
@@ -739,7 +739,7 @@ def test_another_kind_of_plugin_with_the_same_leaf_name_does_not_park_the_provid
 
 
 def test_scanning_a_profile_for_a_missing_provider_writes_nothing_into_it(tmp_path, monkeypatch):
-    """`hermes update` reads every profile's memory selection: the read must not set the profile up
+    """`pantheon update` reads every profile's memory selection: the read must not set the profile up
     (directories, SOUL.md, config backups) or ask its secret sources (a vault, a helper) for anything
     when there is nothing to migrate."""
     from hermes_cli import env_loader
@@ -937,7 +937,7 @@ def test_unattended_update_fetches_no_provider_code_where_lazy_installs_are_off(
     said: list[str] = []
     assert mig.migrate_all_homes(say=said.append) == []
     assert installs == [] and not (work / "plugins").exists()
-    assert any("allow_lazy_installs" in line and "`hermes -p work plugins install byterover`" in line
+    assert any("allow_lazy_installs" in line and "`pantheon -p work plugins install byterover`" in line
                for line in said)
 
 
@@ -949,7 +949,7 @@ def test_update_never_installs_a_provider_that_never_shipped_with_hermes(tmp_pat
     said: list[str] = []
     assert mig.migrate_all_homes(say=said.append) == []
     assert installs == [] and not (work / "plugins").exists()
-    assert any("never shipped with Hermes" in line and "`hermes -p work plugins install someplugin`" in line
+    assert any("never shipped with Hermes" in line and "`pantheon -p work plugins install someplugin`" in line
                for line in said)
 
 
@@ -1012,6 +1012,6 @@ def test_lazy_installs_turned_off_while_waiting_for_the_installer_lock_installs_
         reached.set()
         holder.join(10)
     assert installs == [] and not (work / "plugins").exists()
-    assert any("allow_lazy_installs is off" in line and "`hermes -p work plugins install byterover`" in line
+    assert any("allow_lazy_installs is off" in line and "`pantheon -p work plugins install byterover`" in line
                for line in said), said
     assert not mig._failure_stamp(work, "byterover").exists()

@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 # Never overridden; read_file=inf prevents infinite persist->read->persist loops. skill_view=inf:
 # a skill is the rulebook the model is about to act on, so it loads whole, the same as a skill
-# preloaded with ``hermes -s``; a preview of it reads as "I have the skill" with the rules missing.
+# preloaded with ``pantheon -s``; a preview of it reads as "I have the skill" with the rules missing.
 PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf"), "skill_view": float("inf")}
 
 # Single source of truth for the defaults.

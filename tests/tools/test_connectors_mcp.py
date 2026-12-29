@@ -264,13 +264,13 @@ def test_unknown_target_fields_are_rejected():
 def test_install_from_an_old_schema_is_a_pointed_tool_error(backend):
     """A resumed session's cached schema still lists install; the call must explain, not crash."""
     out = json.loads(manage_connections({"action": "install", "connectors": [_linear()]}, mcp_backend=backend))
-    assert "enable" in out["error"] and "authorize" in out["error"] and "hermes mcp add" in out["error"]
+    assert "enable" in out["error"] and "authorize" in out["error"] and "pantheon mcp add" in out["error"]
     assert backend.calls == []
 
 
 def test_enable_and_authorize_need_a_configured_server():
     out = json.loads(manage_connections({"action": "enable", "connectors": [{"name": "figma", "mcp": True}]}))
-    assert "figma" in out["error"] and "paper" in out["error"] and "hermes mcp add" in out["error"]
+    assert "figma" in out["error"] and "paper" in out["error"] and "pantheon mcp add" in out["error"]
 
 
 def test_enable_and_authorize_work_for_a_configured_server_without_the_catalog_module(monkeypatch, backend):

@@ -261,7 +261,7 @@ def test_session_list_reconciles_once_only_when_unowned(own_store_client, missin
 
 
 def test_startup_eager_reconcile_heals_only_an_unowned_stale_store(own_store_client):
-    """After `hermes update` an old-schema store must not fail every poll (#79531/#80037); the
+    """After `pantheon update` an old-schema store must not fail every poll (#79531/#80037); the
     dashboard is never a second writer while a gateway owns it (#107688)."""
     from hermes_cli import web_server_lifecycle
 
@@ -618,7 +618,7 @@ def test_slow_browse_reconcile_gives_up_inside_its_budget_and_boot_waits_it_out(
     assert float(elapsed) < budget_s + 2, out
     detail = " ".join(detail)
     assert "nothing was changed" in detail
-    assert "`hermes -p scribe sessions repair`" in detail and "gateway" not in detail.lower()
+    assert "`pantheon -p scribe sessions repair`" in detail and "gateway" not in detail.lower()
     assert _file_state(path) == before
     assert "last_read_at" not in _session_columns(path)
 

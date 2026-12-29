@@ -81,8 +81,8 @@ CRON_DEFAULTS = {
     # fails closed with the enable-linger remedy. Kanban always requires a scope.
     "require_restart_safe_scope": False,
     # A job failing with the SAME error alerts once, then stays silent for this many hours
-    # before one reminder ping (the run is still recorded; `hermes cron incidents` shows it).
-    # A green run or a different error alerts again immediately; `hermes cron incidents ack`
+    # before one reminder ping (the run is still recorded; `pantheon cron incidents` shows it).
+    # A green run or a different error alerts again immediately; `pantheon cron incidents ack`
     # silences a signature for good. 0 = re-alert on every failing run. Keep in sync with
     # cron.scheduler.DEFAULT_FAILURE_REPEAT_ALERT_HOURS.
     "failure_repeat_alert_hours": 6,

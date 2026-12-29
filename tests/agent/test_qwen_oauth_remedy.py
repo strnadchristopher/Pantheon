@@ -1,8 +1,8 @@
 """Qwen OAuth is discontinued upstream: every auth-failure surface names one remedy (#161244).
 
 The rendered text of each surface is checked, not only the helper: a rejected or unusable Qwen
-OAuth login is fixed by switching to an API-key Qwen provider in ``hermes model``, never by the
-``hermes auth add qwen-oauth --type oauth`` re-login, which only re-reads the old token file.
+OAuth login is fixed by switching to an API-key Qwen provider in ``pantheon model``, never by the
+``pantheon auth add qwen-oauth --type oauth`` re-login, which only re-reads the old token file.
 """
 
 from types import SimpleNamespace
@@ -21,7 +21,7 @@ from hermes_constants import get_hermes_home
 from hermes_cli import auth_qwen
 from hermes_cli.web_routers.oauth import _build_oauth_catalog
 
-REMEDY = "switch to an API-key Qwen provider with `hermes model`"
+REMEDY = "switch to an API-key Qwen provider with `pantheon model`"
 
 
 def _qwen_401() -> openai.AuthenticationError:
@@ -58,7 +58,7 @@ def test_every_qwen_oauth_auth_surface_names_the_switch_provider_remedy():
 
 
 def test_unpinned_cron_job_on_cron_model_provider_names_the_key_it_reads():
-    """``hermes model`` writes only ``model.*``; a job inheriting ``cron.model_provider`` keeps it."""
+    """``pantheon model`` writes only ``model.*``; a job inheriting ``cron.model_provider`` keeps it."""
     import hermes_yaml
     from cron.scheduler import _load_cron_job_config
     from hermes_cli.config import set_config_value
@@ -67,8 +67,8 @@ def test_unpinned_cron_job_on_cron_model_provider_names_the_key_it_reads():
     config.write_text(hermes_yaml.safe_dump({"model": {"provider": "alibaba", "default": "qwen3.7-plus"},
                                              "cron": {"model_provider": "qwen-oauth", "model": "coder-model"}}))
     notice = " ".join(_summarize_cron_failure_for_delivery({"id": "job1", "name": "daily"}, str(_qwen_401())).split())
-    assert "`hermes config set cron.model_provider <provider>`" in notice, notice
-    assert "`hermes model`" not in notice, notice
+    assert "`pantheon config set cron.model_provider <provider>`" in notice, notice
+    assert "`pantheon model`" not in notice, notice
 
     # Following the advice (a slug the notice names) is what the next run resolves through.
     assert "(`alibaba`)" in notice, notice

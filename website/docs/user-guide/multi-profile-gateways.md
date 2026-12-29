@@ -29,18 +29,18 @@ be online at the same time. Common reasons:
 Every agent already gets its own per-platform supervisor entry: a LaunchAgent
 (`ai.hermes.gateway-<name>.plist`), a systemd user service
 (`hermes-gateway-<name>.service`), a systemd **system** service when installed with
-`sudo hermes gateway install --system` (runs as the invoking user via `User=`), a
+`sudo pantheon gateway install --system` (runs as the invoking user via `User=`), a
 Windows Scheduled Task, or an s6/Docker service — and the Desktop app spawns its own
-per-agent `hermes serve` backend. This guide adds the patterns for managing them
+per-agent `pantheon serve` backend. This guide adds the patterns for managing them
 collectively.
 
 ## Quick start
 
 ```bash
 # Create profiles (once)
-hermes profile create coder
-hermes profile create personal-bot
-hermes profile create research
+pantheon profile create coder
+pantheon profile create personal-bot
+pantheon profile create research
 
 # Configure each
 coder setup
@@ -71,23 +71,23 @@ agent on the box.
 The default agent's lifecycle verbs target that process. Named agents can
 stop or restart just their own bots without stopping the host:
 
-- `hermes -p <name> gateway run` while it is live **attaches** instead of
+- `pantheon -p <name> gateway run` while it is live **attaches** instead of
   starting a second process: it prints the host gateway's PID and served set and
   exits 0. If `<name>` is not served yet, it asks the host gateway to re-scan
   `profiles/` and attaches once the answer includes it; it refuses (non-zero)
   only when the host gateway cannot be made to serve it.
-- `hermes gateway start --all` / `restart --all` mean *the one host
+- `pantheon gateway start --all` / `restart --all` mean *the one host
   multiplexer*. They never sweep every gateway process on the box; an agent
   that still runs its own gateway is reported, never killed, with the
-  `hermes gateway migrate --multiplex` one-liner.
-- `hermes gateway run --replace` takes over the process **serving this
+  `pantheon gateway migrate --multiplex` one-liner.
+- `pantheon gateway run --replace` takes over the process **serving this
   agent**, whichever agent launched it. When the host owner is another
   agent's standalone gateway (an unmigrated per-agent fleet) it never serves
   this agent, so `--replace` starts beside it exactly as a plain `run` does,
   instead of refusing and respawn-storming under the supervisor. An older Hermes
   wrote a systemd drop-in (`hermes-gateway.service.d/20-replace.conf`) that
-  forced `--replace` onto the unit; `hermes update` / `hermes gateway restart`
-  now remove that file. `hermes gateway run --force` starts a separate gateway
+  forced `--replace` onto the unit; `pantheon update` / `pantheon gateway restart`
+  now remove that file. `pantheon gateway run --force` starts a separate gateway
   without asking the host process at all (the escape hatch when it is wedged or
   answering wrongly).
 - Under a service supervisor the attach exits 75, not 0 — systemd, s6 and
@@ -101,7 +101,7 @@ stop or restart just their own bots without stopping the host:
 Multiplexing is **on by default** (`gateway.multiplex_profiles` defaults to
 `true`), with one safety rule: an *unset* flag is a request the default gateway
 settles at boot, never a verdict. Each start it runs the same preflight as
-[`hermes gateway migrate --multiplex`](#migrating-from-per-profile-gateways) and
+[`pantheon gateway migrate --multiplex`](#migrating-from-per-profile-gateways) and
 multiplexes only when the fold would have been safe — two
 or more agents, no secondary still running its own gateway (live process or
 installed service, or under s6 a per-agent slot that is actually *up*), no
@@ -111,8 +111,8 @@ writes `gateway.multiplex_profiles: true` into the default agent's
 `config.yaml` (comments preserved) so the file says what the runtime does.
 Otherwise it comes up serving the default agent only and says so **loudly** on
 a host with other agents: a boxed warning at gateway start naming the agents
-that are not served, the blocker, and the fix; the same box in the `hermes
-update` summary and `hermes gateway status`; a banner in the dashboard
+that are not served, the blocker, and the fix; the same box in the `pantheon
+update` summary and `pantheon gateway status`; a banner in the dashboard
 (`/api/status` carries `multiplex_standalone_reason`). A single-agent install
 is not warned — there is nothing to serve. Nothing is written on a refusal.
 
@@ -125,7 +125,7 @@ agent that opts out with `gateway.standalone: true`:
   it is written for you. An unset key resolves on and is made explicit in the
   default agent's `config.yaml`. `false` is **retired**: the gateway rewrites
   it to `true` in place and prints a one-time boxed notice at that start and in
-  the next `hermes update` summary — never a silent flip. A per-agent gateway
+  the next `pantheon update` summary — never a silent flip. A per-agent gateway
   is `gateway.standalone: true` in that agent's own config (a temporary shim,
   not a supported topology) or `--force` for the boundary cases below.
 - `GATEWAY_MULTIPLEX_PROFILES` in the process environment overrides the
@@ -139,7 +139,7 @@ agent that opts out with `gateway.standalone: true`:
   default agent it is ignored with a warning — the default agent is the
   host gateway. There is no environment variable for this key.
 
-Other processes (`hermes -p <name> gateway start`, the dashboard, `hermes gateway
+Other processes (`pantheon -p <name> gateway start`, the dashboard, `pantheon gateway
 migrate`) never guess how an unset flag was settled: they read the running
 default gateway's `served_profiles` record, and fall back to the explicit flag
 only when no gateway runs.
@@ -168,8 +168,8 @@ it, set it on the agent whose gateway runs as the host process (usually the
 where the boot preflight would have held back (`false` is retired and ignored):
 
 ```bash
-hermes config set gateway.multiplex_profiles true
-hermes gateway restart
+pantheon config set gateway.multiplex_profiles true
+pantheon gateway restart
 ```
 
 Equivalently, in the default agent's `~/.hermes/config.yaml`:
@@ -194,9 +194,9 @@ on a parked agent to bring it back online.
 For a named agent served by the host multiplexer:
 
 ```bash
-hermes -p coder gateway stop     # park coder; other profiles keep running
-hermes -p coder gateway start    # unpark coder and serve it again
-hermes -p coder gateway restart  # reconnect coder with its current configuration
+pantheon -p coder gateway stop     # park coder; other profiles keep running
+pantheon -p coder gateway start    # unpark coder and serve it again
+pantheon -p coder gateway restart  # reconnect coder with its current configuration
 ```
 
 `stop` writes `gateway.parked` in the agent home before asking the host to stop
@@ -219,8 +219,8 @@ The host also rescans every 30 seconds: adding the marker by hand unserves the
 agent; removing it by hand makes it eligible again. If the control socket
 does not confirm the request, the CLI says so and the next rescan applies the
 marker state. Adapter teardown or connection can take additional time.
-`hermes -p coder gateway status` reports
-`parked (hermes -p coder gateway start)` while the marker exists.
+`pantheon -p coder gateway status` reports
+`parked (pantheon -p coder gateway start)` while the marker exists.
 
 The launch agent cannot be unserved. The default agent's marker is ignored
 with a warning; its lifecycle verbs and the `--all` variants retain their
@@ -229,7 +229,7 @@ process lifecycle.
 
 The dashboard and Desktop **Stop** / **Start** buttons for a served agent do the
 same thing: Stop parks it (`/api/gateway/stop?profile=coder` spawns
-`hermes -p coder gateway stop`), Start unparks it while a host gateway is live,
+`pantheon -p coder gateway stop`), Start unparks it while a host gateway is live,
 and `/api/status` lists `parked_profiles`. Start on a named agent that is
 *not* parked still answers `409` — it would need a gateway of its own.
 
@@ -264,9 +264,9 @@ running:
 - no agent is built for it, one built before it was marked runs
   no further turn, and no cron ticker on the host (the gateway's, the
   Desktop's, a cron provider's built-in fallback) runs its jobs;
-- `hermes -p <profile> chat`, `acp`, `cron run`, `cron tick`, `serve` and
+- `pantheon -p <profile> chat`, `acp`, `cron run`, `cron tick`, `serve` and
   `dashboard` exit with a message naming the plugin;
-- `hermes -p <profile> gateway run` exits 78, and `hermes gateway ensure`
+- `pantheon -p <profile> gateway run` exits 78, and `pantheon gateway ensure`
   refuses it (`profile_runs_elsewhere`);
 - the dashboard's cron, session, file and Webapp requests for it answer `409`,
   and the Kanban dispatcher leaves cards assigned to it in `ready`
@@ -275,23 +275,23 @@ running:
 The default agent can be marked too. The host gateway runs as the default
 agent, so it then refuses to start; stop it before marking `default`. A
 running host gateway drops a newly marked named agent at its next rescan
-(30 seconds). A gateway or a `hermes serve` / `hermes dashboard` backend that
+(30 seconds). A gateway or a `pantheon serve` / `pantheon dashboard` backend that
 was started as the marked agent itself is not stopped by the marker: it runs
 no further turn and no cron job for the agent, but it stays up until it is
 stopped, so stop it before marking. A marker that cannot be read still counts;
 only the plugin name is then unknown.
 
 While an agent is marked, host processes load no env file and no secret source
-from its home when they start: a `hermes -p <profile> …` command, and a plugin's
+from its home when they start: a `pantheon -p <profile> …` command, and a plugin's
 own host process started under that home, read no `.env` or `.op.env` there and
 resolve none of its `secrets:` sources, and a host gateway or dashboard that
 serves the agent resolves none of them either. The marking plugin supplies
 what its own host process needs. A command that looks up one value later gets
-none from that `.env` either, so `hermes -p <profile> status` and `hermes -p
+none from that `.env` either, so `pantheon -p <profile> status` and `pantheon -p
 <profile> config` show the agent's keys as not set, with one line saying why;
 a key saved through the plugin's host process is still written to the file.
-Host commands also start nothing the agent's own files name: `hermes -p
-<profile> hooks test` runs no shell hook, and `hermes -p <profile> mcp test`
+Host commands also start nothing the agent's own files name: `pantheon -p
+<profile> hooks test` runs no shell hook, and `pantheon -p <profile> mcp test`
 (or `mcp add`) refuses before it starts or calls an MCP server.
 
 The marker lives under the Hermes root, never in an agent home, so the
@@ -327,8 +327,8 @@ the agent.
 
 By default, one host gateway serves every agent, and a named agent does
 not get a gateway of its own. Without the opt-out below,
-`hermes -p coder gateway install` (or `start`, `run`, and
-the service step of `hermes -p coder setup`) refuses with exit 78 whether or not
+`pantheon -p coder gateway install` (or `start`, `run`, and
+the service step of `pantheon -p coder setup`) refuses with exit 78 whether or not
 a host gateway is running right now:
 
 ```
@@ -340,25 +340,25 @@ a host gateway is running right now:
 
   Install or start the host gateway from the default profile; it serves this one too:
 
-    hermes gateway install
+    pantheon gateway install
 
   Or fold an existing per-profile fleet onto one host gateway:
 
-    hermes gateway migrate --multiplex
+    pantheon gateway migrate --multiplex
 
   A separate per-profile gateway (for a fleet split across UNIX users or a
-  HERMES_HOME outside profiles/) needs --force:  hermes -p coder gateway install --force
+  HERMES_HOME outside profiles/) needs --force:  pantheon -p coder gateway install --force
 
   Temporary compatibility path while multiplexing gaps are closed: set
   gateway.standalone: true in profiles/coder/config.yaml,
   then wait for the host gateway to rescan (<=30s) or send its rescan-profiles control verb.
   (gateway.standalone is a temporary compatibility shim while multiplexing gaps are fixed;
-  it will be removed once they are — plan to fold this profile with `hermes gateway migrate --multiplex`.)
+  it will be removed once they are — plan to fold this profile with `pantheon gateway migrate --multiplex`.)
 ```
 
 When the host gateway is already running and serves the agent, the first
 line reads `The host gateway already serves profile 'coder'.` with the owner's
-PID and served set, and the pointer is `hermes -p default gateway restart`.
+PID and served set, and the pointer is `pantheon -p default gateway restart`.
 The dashboard's **Start** button for a named agent returns the same refusal.
 
 ### Temporary: `gateway.standalone: true`
@@ -388,7 +388,7 @@ gateway:
 
 The host gateway then does not serve the agent, and the boot log
 records `profile 'coder' is standalone (gateway.standalone: true); not served
-by this gateway`. `hermes -p coder gateway install|start|run` works without
+by this gateway`. `pantheon -p coder gateway install|start|run` works without
 `--force`. If the running host still lists the agent in its served set,
 the command refuses until it rescans: wait for the next rescan (at most 30
 seconds under normal operation), or send the `rescan-profiles` control verb
@@ -401,7 +401,7 @@ rescan.
 
 A standalone agent's adapters, cron, webhook ingress and Kanban
 notifications run only while its own gateway runs, not under the host
-multiplexer or `hermes serve`. Point webhook clients at the standalone
+multiplexer or `pantheon serve`. Point webhook clients at the standalone
 gateway's own listener; the host's `/p/<profile>/` ingress no longer serves
 it. That listener resolves its port from the agent's own `.env` or
 `config.yaml`, so when both it and the host gateway enable the API server or
@@ -409,10 +409,10 @@ webhook ingress, give the agent its own `API_SERVER_PORT` / `WEBHOOK_PORT`;
 two gateways left on the defaults both try to bind them. The cron destination picker still lists standalone agents as
 `bot-chat:<name>` targets, but the host cannot deliver to those targets.
 
-`hermes -p coder gateway status` prints `standalone by config
+`pantheon -p coder gateway status` prints `standalone by config
 (gateway.standalone: true)` before the agent's own gateway state, and
-`hermes gateway status` (default) lists it as `standalone by config: coder`
-after the served set. `hermes gateway migrate --multiplex` leaves the agent
+`pantheon gateway status` (default) lists it as `standalone by config: coder`
+after the served set. `pantheon gateway migrate --multiplex` leaves the agent
 alone and prints it as `Standalone by config (gateway.standalone: true), left
 alone`. The WhatsApp bridge and relay run in the agent's own gateway, as in
 any standalone gateway.
@@ -435,7 +435,7 @@ With a multiplexer running, a named agent's `gateway run` attaches to it;
 `gateway install` refuses to create another process (exit code 78). The CLI
 refuses before touching a service manager, preventing a permanently failed
 systemd unit or a launchd respawn loop. Use the per-agent `stop`, `start`, and
-`restart` commands above to manage a satellite inside the host. `hermes gateway
+`restart` commands above to manage a satellite inside the host. `pantheon gateway
 stop` on the default agent still takes every served agent offline.
 The dashboard and Desktop app follow the CLI: for a served agent the "Stop" action
 parks it and "Start" unparks it (see above); "Start" on an unparked named agent
@@ -453,8 +453,8 @@ default home's `gateway_state.json`), so it stays correct when the multiplexer w
 enabled only through `GATEWAY_MULTIPLEX_PROFILES` in the default agent's
 environment, or when agents were added after the gateway started.
 
-The setup flows follow the same rule: `hermes -p coder setup gateway`, `hermes -p coder setup`,
-`hermes -p coder gateway setup` and `hermes -p coder import` configure the agent's bots but
+The setup flows follow the same rule: `pantheon -p coder setup gateway`, `pantheon -p coder setup`,
+`pantheon -p coder gateway setup` and `pantheon -p coder import` configure the agent's bots but
 skip the "install the gateway background service" step for a served agent, printing
 *"Agent 'coder' is already served by the default multiplexer"* instead of registering a
 stray unit or plist that could only sit dead. Add the bot token and the running multiplexer
@@ -502,7 +502,7 @@ no API server is enabled); it serves three kinds of agent-prefixed paths:
   `/p/<profile>/<the adapter's usual path>` to it. See
   [Inbound-port platforms under the multiplexer](#inbound-port-platforms-under-the-multiplexer).
 - **WhatsApp (bridge) runs per paired agent.** Pair each secondary with
-  `hermes -p work whatsapp`. Each agent uses its own session and bridge port;
+  `pantheon -p work whatsapp`. Each agent uses its own session and bridge port;
   an unpaired agent is skipped with `whatsapp_unpaired` and a pairing remedy.
   See [WhatsApp multi-agent setup](messaging/whatsapp.md#multiple-profiles).
 - **Relay remains shared ingress owned by the default agent.** Enable and
@@ -525,9 +525,9 @@ using the default listener's existing credentials.
   `/p/coder/webhooks/<route>` and is rejected on every other agent prefix.
 - Webhook routes without `profile` remain default-agent routes and are not
   reachable through a named agent prefix. Dynamic subscriptions bind the same
-  way: `hermes webhook subscribe <name> --route-profile coder` writes
+  way: `pantheon webhook subscribe <name> --route-profile coder` writes
   `profile: coder` into the default gateway's `webhook_subscriptions.json` and
-  prints the `/p/coder/webhooks/<name>` URL (`hermes webhook ls` shows the
+  prints the `/p/coder/webhooks/<name>` URL (`pantheon webhook ls` shows the
   binding). Use `--route-profile`, not the global `-p coder`: `-p` would write
   the subscription into coder's own subscriptions file, which the default
   gateway's webhook adapter never reads.
@@ -557,7 +557,7 @@ silently dropping the unsafe agent.
 
 #### Inbound-port platforms under the multiplexer
 
-A standalone `hermes -p coder gateway run` binds coder's Twilio, LINE, Teams,
+A standalone `pantheon -p coder gateway run` binds coder's Twilio, LINE, Teams,
 … webhook servers on their own ports. Under the multiplexer those adapters are
 still coder's — same credentials from `profiles/coder/.env`, same
 `config.yaml`, replies sent through coder's channel — but they bind **no port**.
@@ -593,16 +593,16 @@ and every status surface repeats it, so you know what to paste into the vendor
 console:
 
 ```
-$ hermes -p coder gateway status
+$ pantheon -p coder gateway status
 ✓ Gateway is running via the default-profile multiplexer
-  Manage it from the default profile: hermes gateway status
+  Manage it from the default profile: pantheon gateway status
 
 Inbound callback URLs on the shared listener:
   line: http://127.0.0.1:8642/p/coder/line/webhook
   sms: http://127.0.0.1:8642/p/coder/webhooks/twilio
 ```
 
-`hermes gateway status` and `hermes status` on the default agent list the same
+`pantheon gateway status` and `pantheon status` on the default agent list the same
 URLs per served agent, and the dashboard's Channels page and the Desktop
 Messaging page show them as each platform's `ingress_url` when viewing that
 agent. The default's own `api_server` and `webhook` are reported the same way
@@ -651,11 +651,11 @@ parent conversation.
 
 #### 5. One PID/lock and one status surface
 
-There is a single process-level PID and lock (the multiplexer, under the default home). `hermes status --full` on the default agent reports the multiplexer and lists the agents it serves (`Serves: coder, research`). `hermes -p coder status` and `hermes -p coder gateway status` report "running via the default-agent multiplexer" instead of "stopped". The dashboard's `/api/status?profile=coder` / Channels page report the multiplexer as coder's running gateway, with coder's own adapters as its platforms. The single `gateway_state.json` lives under the default home: secondary adapters appear there as `<profile>:<platform>` entries beside `served_profiles`; no per-agent gateway status file is written.
+There is a single process-level PID and lock (the multiplexer, under the default home). `pantheon status --full` on the default agent reports the multiplexer and lists the agents it serves (`Serves: coder, research`). `pantheon -p coder status` and `pantheon -p coder gateway status` report "running via the default-agent multiplexer" instead of "stopped". The dashboard's `/api/status?profile=coder` / Channels page report the multiplexer as coder's running gateway, with coder's own adapters as its platforms. The single `gateway_state.json` lives under the default home: secondary adapters appear there as `<profile>:<platform>` entries beside `served_profiles`; no per-agent gateway status file is written.
 
-`hermes -p coder cron status` names the single host gateway and the agents it serves — `Scheduler host: the host gateway (PID 4211) serving profiles default, coder` — then checks coder's own ticker heartbeat and last successful tick. A missing or stale heartbeat produces a warning rather than an unconditional running verdict. `cron list` and `cron create` also warn when a served agent has no fresh heartbeat. `cron status` adds tick-failure details that those lightweight checks do not read.
+`pantheon -p coder cron status` names the single host gateway and the agents it serves — `Scheduler host: the host gateway (PID 4211) serving profiles default, coder` — then checks coder's own ticker heartbeat and last successful tick. A missing or stale heartbeat produces a warning rather than an unconditional running verdict. `cron list` and `cron create` also warn when a served agent has no fresh heartbeat. `cron status` adds tick-failure details that those lightweight checks do not read.
 
-When no gateway owns the host role, `cron status` tells you to start the **one** host gateway (`hermes --profile default gateway install` / `gateway run`) and to make sure it serves this agent. Installing a per-agent service is shown only under `LEGACY (pre-multiplex topology, not recommended)`: it would start a second gateway process on the host. `hermes doctor` follows the same rule — under s6 it reports `Host gateway: the host gateway (PID 4211) serving profiles default, coder` instead of a per-agent slot count, flags any still-supervised per-agent slot as LEGACY, and checks the host systemd unit's linger even when you run doctor from a served agent. The `state.db` holder lines name the shared host process too, so "3 process(es) holding the DB open" says which gateway and which agents stopping it would affect.
+When no gateway owns the host role, `cron status` tells you to start the **one** host gateway (`pantheon --profile default gateway install` / `gateway run`) and to make sure it serves this agent. Installing a per-agent service is shown only under `LEGACY (pre-multiplex topology, not recommended)`: it would start a second gateway process on the host. `pantheon doctor` follows the same rule — under s6 it reports `Host gateway: the host gateway (PID 4211) serving profiles default, coder` instead of a per-agent slot count, flags any still-supervised per-agent slot as LEGACY, and checks the host systemd unit's linger even when you run doctor from a served agent. The `state.db` holder lines name the shared host process too, so "3 process(es) holding the DB open" says which gateway and which agents stopping it would affect.
 
 #### What does **not** change
 
@@ -768,15 +768,15 @@ agent and never shares with the default or any sibling:
 | MCP discovery in the Desktop/dashboard backend | Once per served agent home | An agent selected after another has already started still discovers its own `mcp_servers` |
 | Settings changed from a Desktop / TUI session (`/busy`, `/verbose`, `/approval`, `/cwd`, theme and display toggles) | The `config.yaml` of the agent that owns the session, even when the RPC carries only the session id | The session's own agent is written; the launch agent's `config.yaml` and its `TERMINAL_CWD` are never touched |
 | MCP connections in the Desktop/dashboard backend and the per-agent cron ticker | Keyed per served agent even with `gateway.multiplex_profiles` off — same rule as the multiplexer | A same-named `mcp_servers` entry with other credentials is its own connection; a served agent never calls a server as another agent |
-| Dashboard actions (`hermes -p <name> …` spawned by the Desktop/dashboard) | A scrubbed child env pinned to that agent's `HERMES_HOME` | The child loads its own `.env`; the dashboard agent's tokens and ports are not inherited |
+| Dashboard actions (`pantheon -p <name> …` spawned by the Desktop/dashboard) | A scrubbed child env pinned to that agent's `HERMES_HOME` | The child loads its own `.env`; the dashboard agent's tokens and ports are not inherited |
 | Every child that acts for a served agent (slash worker, Bot Chat delivery, A2A forward, `key_cmd` helper, browser driver) | That agent's own `.env` + secret sources over a credential-scrubbed base — with or without `gateway.multiplex_profiles` (the Desktop/dashboard `?profile=` route counts) | Absent from the child — a key that reached the launch process only through systemd / Compose / the shell is never inherited by another agent's child |
-| Authorization gates in a child spawned for another agent (`*_ALLOWED_USERS` / `*_ALLOWED_CHANNELS` / `*_IGNORED_CHANNELS` / `*_ALLOW_ALL_USERS` / `*_ALLOW_BOTS`, `GATEWAY_ALLOW*`) — dashboard `hermes -p <name>` actions, kanban workers, Bot Chat delivery, the post-update per-agent `gateway restart` | The child's own `.env` / `config.yaml`, loaded by the child itself | Closed (the adapter's documented default) — a gate exported into the spawning process by a unit file or the shell is dropped before the child starts, so agent B never enforces agent A's channel or user list; a same-agent child keeps it |
+| Authorization gates in a child spawned for another agent (`*_ALLOWED_USERS` / `*_ALLOWED_CHANNELS` / `*_IGNORED_CHANNELS` / `*_ALLOW_ALL_USERS` / `*_ALLOW_BOTS`, `GATEWAY_ALLOW*`) — dashboard `pantheon -p <name>` actions, kanban workers, Bot Chat delivery, the post-update per-agent `gateway restart` | The child's own `.env` / `config.yaml`, loaded by the child itself | Closed (the adapter's documented default) — a gate exported into the spawning process by a unit file or the shell is dropped before the child starts, so agent B never enforces agent A's channel or user list; a same-agent child keeps it |
 | Routed-agent detection in an embedding host that mirrors the served agent into the live `HERMES_HOME` env var for legacy readers (Hermes WebUI) | The launch home the host pinned with `hermes_constants.pin_process_hermes_home()`; MCP connection keys, the launch-env strip for a served agent's children, the bridged allow-all seed and the `terminal.*` env-bridge guard all compare against it | Without a pin the live env var is the launch home, exactly as before — a host that never mutates `HERMES_HOME` needs nothing |
-| The launch (default) agent's own credentials in a `hermes serve` / dashboard process that also serves another agent | Its `.env` + secret sources over the process env **frozen the moment the first other agent is served**; not re-read afterwards | A credential rotated only in the process env (`systemctl set-environment`, a refreshed `op run` wrapper that did not re-exec) is not picked up until the process restarts — put rotating keys in `.env` or a secret source, or restart after rotating |
-| Cron `.env` tuning (`HERMES_CRON_TIMEOUT`, `HERMES_MODEL` fallback, `HERMES_CRON_MAX_PARALLEL`, prefill file), worker / Bot Chat child env | The agent's own `.env`; children never inherit the default agent's `.env` settings or bridged `TERMINAL_*` policy | Cron defaults / model refusal, exactly as a standalone `hermes -p <name> gateway run` |
+| The launch (default) agent's own credentials in a `pantheon serve` / dashboard process that also serves another agent | Its `.env` + secret sources over the process env **frozen the moment the first other agent is served**; not re-read afterwards | A credential rotated only in the process env (`systemctl set-environment`, a refreshed `op run` wrapper that did not re-exec) is not picked up until the process restarts — put rotating keys in `.env` or a secret source, or restart after rotating |
+| Cron `.env` tuning (`HERMES_CRON_TIMEOUT`, `HERMES_MODEL` fallback, `HERMES_CRON_MAX_PARALLEL`, prefill file), worker / Bot Chat child env | The agent's own `.env`; children never inherit the default agent's `.env` settings or bridged `TERMINAL_*` policy | Cron defaults / model refusal, exactly as a standalone `pantheon -p <name> gateway run` |
 | Kanban workers and notifications for an agent's tasks | The assignee's `.env` + `config.yaml` (toolset pin, terminal backend, media policy, display language) | — |
 | `/loop` ticks, `background_process_notifications` gate, `notice_delivery`, background-process checkpoint recovery | The owning agent's `state.db` / `config.yaml` / `processes.json` | — |
-| Reply streaming (`streaming:` block: `enabled`, `transport`, edit pacing, cursor; also the `gateway.streaming` spelling) | The served agent's own `config.yaml`, loaded once at gateway start | The streaming default (off) — an agent with no `streaming:` block does not stream because the default agent does; enable it with `hermes -p <name> config set streaming.enabled true` |
+| Reply streaming (`streaming:` block: `enabled`, `transport`, edit pacing, cursor; also the `gateway.streaming` spelling) | The served agent's own `config.yaml`, loaded once at gateway start | The streaming default (off) — an agent with no `streaming:` block does not stream because the default agent does; enable it with `pantheon -p <name> config set streaming.enabled true` |
 
 What is **shared** by design: the process, its PID/lock and `gateway_state.json`
 (default home), the one HTTP listener, and the `profile_routes` table (declared
@@ -792,7 +792,7 @@ runs its own gateway and is not enumerated by the host (see
 (The former `gateway.multiplex_profile_allowlist` key is retired; a config
 migration removes it from `config.yaml`, and an agent you do not want served
 but that has not opted out is archived or deleted instead —
-`hermes profile delete <name>`, or move the
+`pantheon profile delete <name>`, or move the
 directory out of `profiles/`.) Deleted agents leave a tombstone and are never
 enumerated; an agent whose directory is gone is never recreated by a served
 turn, the cron ticker or log routing.
@@ -803,19 +803,19 @@ scheduler ticks (the Desktop backend's ticker re-enumerates the same set on
 every cycle — an agent created or deleted while Desktop runs joins or leaves
 the ticked set without a restart — and stands down for any agent a running
 multiplexer or its own gateway already serves). A
-multiplexer started as `hermes -p <name> gateway run` always ticks its own
+multiplexer started as `pantheon -p <name> gateway run` always ticks its own
 agent's cron store as well.
 
 The served set is **live**. An agent created while the multiplexer is running
-(`hermes profile create`, the dashboard, Desktop or the TUI) is served at once:
+(`pantheon profile create`, the dashboard, Desktop or the TUI) is served at once:
 the creator pings the multiplexer over its control socket, and the multiplexer
 also rescans `profiles/` every 30 seconds as a safety net. The new agent's
 adapters are built the moment its `config.yaml`/`.env` carries a bot token
 (creators usually create first, then add the token), `served_profiles` in the
-default agent's `gateway_state.json` is updated, and `hermes -p <name> gateway
+default agent's `gateway_state.json` is updated, and `pantheon -p <name> gateway
 status` reports it as served — no restart, and the other agents' adapters and
 in-flight turns are untouched. Deleting an agent stops and unroutes its
-adapters the same way, and `hermes profile rename` unroutes the old name before
+adapters the same way, and `pantheon profile rename` unroutes the old name before
 the directory moves and hot-serves the new one (the old name is not resurrected
 by the adapters or the cron ticker that were still bound to it). The
 one-credential-one-poller rule still applies: a
@@ -824,11 +824,11 @@ hot-added agent that reuses another agent's token is parked with a
 
 Hot-serving also grows the multiplexer's **agent reservation**: the new
 agent's `gateway.lock` is taken and its own session authority is built, so
-`hermes -p <name>` finds the multiplexer as its owner (no stray per-agent
-daemon) and the next `hermes gateway restart` reserves the whole set cleanly.
+`pantheon -p <name>` finds the multiplexer as its owner (no stray per-agent
+daemon) and the next `pantheon gateway restart` reserves the whole set cleanly.
 An agent whose `state.db` cannot be opened is **parked** — logged as
 `Profile '<name>' not served`, left out of `served_profiles` — and every other
-agent keeps booting; fix the store and re-run `hermes profile create` or wait
+agent keeps booting; fix the store and re-run `pantheon profile create` or wait
 for the periodic rescan.
 
 ### Routing shared-bot chats to agents (`profile_routes`) {#routing-shared-bot-chats-to-profiles-profile_routes}
@@ -1014,9 +1014,9 @@ run_for_profile() {
   profile="$1"
   action="$2"
   if [ "$profile" = "default" ]; then
-    hermes gateway "$action"
+    pantheon gateway "$action"
   else
-    hermes -p "$profile" gateway "$action"
+    pantheon -p "$profile" gateway "$action"
   fi
 }
 
@@ -1029,7 +1029,7 @@ case "$action" in
     done
     ;;
   list)
-    hermes gateway list
+    pantheon gateway list
     ;;
   *)
     usage
@@ -1045,12 +1045,12 @@ hermes-gateways start      # start every configured profile
 hermes-gateways stop       # stop every configured profile
 hermes-gateways restart    # restart all
 hermes-gateways status     # status across all
-hermes-gateways list       # delegates to `hermes gateway list`
+hermes-gateways list       # delegates to `pantheon gateway list`
 ```
 
 :::tip
-The `default` agent is targeted with `hermes gateway <action>` (no `-p`),
-not `hermes -p default gateway <action>`. The wrapper above handles both forms.
+The `default` agent is targeted with `pantheon gateway <action>` (no `-p`),
+not `pantheon -p default gateway <action>`. The wrapper above handles both forms.
 :::
 
 ## Manage one agent {#manage-one-profile}
@@ -1067,7 +1067,7 @@ coder gateway install    # create the LaunchAgent / systemd unit
 coder gateway uninstall  # remove the service file
 ```
 
-These are equivalent to `hermes -p coder gateway <action>` — useful if a
+These are equivalent to `pantheon -p coder gateway <action>` — useful if a
 agent alias is not on `PATH` or if you target agents dynamically from a
 script.
 
@@ -1107,15 +1107,15 @@ tail -f ~/.hermes/logs/gateway.log ~/.hermes/profiles/*/logs/gateway.log
 The CLI also has a structured log viewer:
 
 ```bash
-hermes logs -f                  # follow default profile
-hermes -p coder logs -f         # follow one profile
-hermes logs --help              # filters, levels, JSON output
+pantheon logs -f                  # follow default profile
+pantheon -p coder logs -f         # follow one profile
+pantheon logs --help              # filters, levels, JSON output
 ```
 
 ## Identify what's actually running
 
 ```bash
-hermes profile list             # profiles + model + gateway state
+pantheon profile list             # profiles + model + gateway state
 hermes-gateways status          # full status across every profile
 launchctl list | grep hermes    # macOS — PIDs and labels
 systemctl --user list-units 'hermes-gateway-*'   # Linux — units
@@ -1137,7 +1137,7 @@ The default agent uses `~/.hermes/` directly with the same three files.
 Edit them with any editor or via the CLI:
 
 ```bash
-hermes config set model.model anthropic/claude-sonnet-4    # default profile
+pantheon config set model.model anthropic/claude-sonnet-4    # default profile
 coder config set model.model openai/gpt-5                  # named profile
 ```
 
@@ -1192,7 +1192,7 @@ use a third-party tool.
 
 ```bash
 # Inhibit suspend while a command runs
-systemd-inhibit --what=idle:sleep --who=hermes --why="gateways running" \
+systemd-inhibit --what=idle:sleep --who=pantheon --why="gateways running" \
   sleep infinity &
 
 # Allow user services to keep running after logout (recommended)
@@ -1224,22 +1224,22 @@ grep -H 'TELEGRAM_BOT_TOKEN\|DISCORD_BOT_TOKEN' \
 If your agents each run their own gateway today (one systemd unit or launchd
 agent each, from a release before multiplex-only), the default gateway's
 boot preflight keeps it standalone until they are folded (the unset default
-never double-binds a running fleet). `hermes update` folds them for you unless a
+never double-binds a running fleet). `pantheon update` folds them for you unless a
 real boundary blocks it (below); the same fold is one command, and re-running it
 on a half-migrated host (flag on, a unit left behind, a crash between the two)
 finishes the job instead of reporting "already multiplexed":
 
 ```bash
-hermes gateway migrate --multiplex --dry-run   # print the plan and any blockers; changes nothing
-hermes gateway migrate --multiplex             # apply (asks for confirmation on a TTY; -y skips)
+pantheon gateway migrate --multiplex --dry-run   # print the plan and any blockers; changes nothing
+pantheon gateway migrate --multiplex             # apply (asks for confirmation on a TTY; -y skips)
 ```
 
 There is no `--standalone` reverse command: a per-agent fleet is not a
 supported target. A blocked fleet keeps running as it is, and each agent
-keeps `hermes -p <name> gateway install --force` as its path — or opts out of
+keeps `pantheon -p <name> gateway install --force` as its path — or opts out of
 the host gateway with `gateway.standalone: true` (see
 [No new per-agent gateways](#no-new-per-profile-gateways)), which
-`hermes gateway migrate --multiplex` respects.
+`pantheon gateway migrate --multiplex` respects.
 
 ### Docker / Hermes Cloud (s6-supervised container)
 
@@ -1247,7 +1247,7 @@ Inside the official image every agent has an s6 slot
 (`/run/hermes-service/gateway-<profile>`). The container's boot registers every *named*
 slot down and folds its autostart intent into the root slot, so a fresh boot
 already multiplexes. An **in-place** update no longer needs a container restart
-to converge either: `hermes gateway migrate --multiplex` (and the hook `hermes
+to converge either: `pantheon gateway migrate --multiplex` (and the hook `pantheon
 update` runs) parks any named slot that is still up (`s6-svc -d` plus a `down`
 file so a supervisor restart does not revive it), folds its intent into the root
 slot through the same rule the boot uses, and restarts the root slot. A
@@ -1255,28 +1255,28 @@ registered-down slot is never a blocker — only a slot that is actually up is.
 The one thing the command still cannot do from inside is create a root slot the
 boot never registered; that case names itself and asks for a container restart.
 
-### What `hermes update` does
+### What `pantheon update` does
 
 After a successful update, when the install has two or more agents, at least
 one secondary agent runs its own gateway (a live process or an installed
-service) and `gateway.multiplex_profiles` is off, `hermes update` runs the same
+service) and `gateway.multiplex_profiles` is off, `pantheon update` runs the same
 preflight:
 
 - **Nothing blocks it** → the migration runs automatically (the same code path
-  as `hermes gateway migrate --multiplex --yes`) and prints what it did. This
+  as `pantheon gateway migrate --multiplex --yes`) and prints what it did. This
   is deterministic and never prompts, so it also runs on headless/cron updates.
 - **Something blocks it** → a warning block lists each blocker with its exact
   fix and the one-liner to run later. Nothing is changed.
 
 Single-agent installs are never migrated (there is nothing to gain), and an
-install that is already multiplexing is left alone. `hermes update` also does
+install that is already multiplexing is left alone. `pantheon update` also does
 nothing when no secondary agent runs its own gateway — it never flips modes
 on an install where nothing was running.
 
-### Boundaries `hermes update` never crosses on its own
+### Boundaries `pantheon update` never crosses on its own
 
 The unattended hook only folds agents that share **one UNIX user, one service
-domain and one `profiles/` tree** — the shape `hermes profile create` produces.
+domain and one `profiles/` tree** — the shape `pantheon profile create` produces.
 A standalone secondary behind any of these boundaries stops the automatic path:
 
 | boundary | example |
@@ -1286,14 +1286,14 @@ A standalone secondary behind any of these boundaries stops the automatic path:
 | different UNIX user | a system unit with its own `User=`, or a live gateway owned by another uid; a system unit whose `User=` this host cannot resolve — on the secondary **or** on the default — counts as unknown, never as "same user" |
 | `HERMES_HOME` outside `<default home>/profiles/` | a unit pinning `HERMES_HOME=/opt/hermes/profiles/emma` |
 
-In that case `hermes update` prints the boundary it found plus
-`hermes gateway migrate --multiplex`, and changes nothing — no unit is removed
+In that case `pantheon update` prints the boundary it found plus
+`pantheon gateway migrate --multiplex`, and changes nothing — no unit is removed
 and the per-agent gateways keep running (`--force` remains their path where
 a boundary like these blocks the fold; an agent free of them opts out with
 `gateway.standalone: true`). Collapsing such a fleet replaces a
 kernel-enforced boundary (file ownership, `User=`) with in-process isolation,
 which is an operator's decision. The explicit command still makes it: the same
-findings appear as **notices** in `hermes gateway migrate --multiplex --dry-run`
+findings appear as **notices** in `pantheon gateway migrate --multiplex --dry-run`
 so you can read them first, and `--multiplex` proceeds when you confirm.
 
 ### Opting out of the automatic migration
@@ -1302,38 +1302,38 @@ Set `gateway.auto_multiplex_migration: false` on the **default** agent to keep
 the automatic fold from ever running on this install:
 
 ```bash
-hermes config set gateway.auto_multiplex_migration false
+pantheon config set gateway.auto_multiplex_migration false
 ```
 
-`hermes update` then leaves per-agent gateways exactly as they are, with no
+`pantheon update` then leaves per-agent gateways exactly as they are, with no
 output and no changes, however eligible the install looks. The setting lives in
 config, so it survives updates — the decision is made once rather than
 re-litigated on every release. It is read from the effective config like every
 other setting, so a value pinned in the managed scope (`/etc/hermes/config.yaml`)
 wins over the agent's own file. It governs the **automatic** path only:
-`hermes gateway migrate --multiplex` is an explicit request and still migrates
+`pantheon gateway migrate --multiplex` is an explicit request and still migrates
 (and is the supported way to opt back in). Absent or `true` keeps the default
 behaviour described above.
 
 The same setting covers a gateway that booted with only the default agent.
 Normally, once you create a second agent (Desktop's New Agent or
-`hermes profile create`), that gateway starts serving every agent in place,
+`pantheon profile create`), that gateway starts serving every agent in place,
 with no restart. With `auto_multiplex_migration: false` it keeps serving only
 its own agent, and the new agent is refused with that reason until you run
-`hermes gateway migrate --multiplex` or set the key back to `true`. The key is
+`pantheon gateway migrate --multiplex` or set the key back to `true`. The key is
 re-read on every agent rescan, so setting it back takes effect within about
 30 seconds, with no restart.
 
-The explicit command is different: `hermes gateway migrate --multiplex` with
+The explicit command is different: `pantheon gateway migrate --multiplex` with
 two or more agents and **no** standalone secondary gateway still applies the
 one remaining step — it sets `gateway.multiplex_profiles: true` and (re)starts
 the default gateway. You asked for multiplex; you get multiplex.
 
 :::tip Clones do not carry channels
-`hermes profile create --clone` leaves the source's bot tokens and allowlists
+`pantheon profile create --clone` leaves the source's bot tokens and allowlists
 behind (see [Agents → messaging channels are never cloned](./profiles.md#messaging-channels-are-never-cloned---clone-channels-to-opt-in)),
 so a fleet of clones no longer trips the duplicate-credential blocker below.
-Older clones that still carry them are flagged by `hermes profile list`.
+Older clones that still carry them are flagged by `pantheon profile list`.
 :::
 
 ### What the migration does
@@ -1354,7 +1354,7 @@ Older clones that still carry them are flagged by `hermes profile list`.
 | Blocker | Why | Fix |
 |---|---|---|
 | Two agents configure the same platform credential (e.g. the same `TELEGRAM_BOT_TOKEN`) | Under one process a bot token can only be polled once; the multiplexer would park the duplicate and that agent's bot would go silent | Remove the token from the second agent, or keep it in `default` and route that agent's chats with [`profile_routes`](#routing-shared-bot-chats-to-profiles-profile_routes) |
-| A secondary agent enables a port-binding platform that has **no** `/p/<profile>/` ingress on the default listener | The multiplexer skips that whole agent (see [rule 2](#2-http-inbound-platforms-are-reached-via-a-pprofile-url-prefix)) | Disable the platform in that agent (`platforms.<name>.enabled: false`), or run the agent standalone: set `gateway.standalone: true` in its own `config.yaml` and wait for the host to rescan (at most 30 seconds), or send its `rescan-profiles` control verb. Use `hermes -p <name> gateway install --force` only where a boundary blocks the fold. |
+| A secondary agent enables a port-binding platform that has **no** `/p/<profile>/` ingress on the default listener | The multiplexer skips that whole agent (see [rule 2](#2-http-inbound-platforms-are-reached-via-a-pprofile-url-prefix)) | Disable the platform in that agent (`platforms.<name>.enabled: false`), or run the agent standalone: set `gateway.standalone: true` in its own `config.yaml` and wait for the host to rescan (at most 30 seconds), or send its `rescan-profiles` control verb. Use `pantheon -p <name> gateway install --force` only where a boundary blocks the fold. |
 
 The credential check reuses the gateway's own conflict detection, so its verdict
 matches what the multiplexer does at startup. Which port-binding platforms have
@@ -1380,8 +1380,8 @@ prefixed URL; nothing else about the key changes.
 ### Agents created after the migration {#profiles-created-after-the-migration}
 
 An agent created while the multiplexer runs is served without a restart (see
-above). `hermes profile create` confirms this when the live multiplexer picked the
-agent up; it prints the `hermes gateway restart` reminder only when it could not
+above). `pantheon profile create` confirms this when the live multiplexer picked the
+agent up; it prints the `pantheon gateway restart` reminder only when it could not
 reach the multiplexer (for example, a gateway started from an older build).
 
 ### Failure handling and resuming
@@ -1393,7 +1393,7 @@ per-agent gateway is stopped. Anything that fails after the manifest is
 written — the flag write, a later secondary's stop or unit removal, the
 default's install or start — rolls back through the manifest on the spot, so no
 agent is left without a gateway. Should the process die anywhere in that
-window, the next `hermes gateway migrate --multiplex` sees the flag on, the
+window, the next `pantheon gateway migrate --multiplex` sees the flag on, the
 manifest, and no live multiplexer serving the migrated agents (an installed
 but stopped default unit does not count) and resumes from the manifest instead
 of reporting "already multiplexed". A manifest on disk always means
@@ -1410,11 +1410,11 @@ eligible install.
 
 ## Updating the code
 
-`hermes update` pulls the latest code once and syncs new bundled skills into
+`pantheon update` pulls the latest code once and syncs new bundled skills into
 every agent:
 
 ```bash
-hermes update
+pantheon update
 hermes-gateways restart
 ```
 
@@ -1431,7 +1431,7 @@ User-modified skills are never overwritten.
 
 ### "Could not find service in domain for user gui: 501"
 
-You ran `hermes gateway start` after a previous `hermes gateway stop`. The
+You ran `pantheon gateway start` after a previous `pantheon gateway stop`. The
 CLI's `stop` does a full `launchctl unload`, which removes the service from
 launchd's registry. The CLI catches this specific error on `start` and
 automatically re-loads the plist (`↻ launchd job was unloaded; reloading
@@ -1463,6 +1463,6 @@ systemctl --user restart hermes-gateway-<profile>.service
 ### Health check
 
 ```bash
-hermes doctor                  # default profile
-hermes -p <profile> doctor     # one profile
+pantheon doctor                  # default profile
+pantheon -p <profile> doctor     # one profile
 ```

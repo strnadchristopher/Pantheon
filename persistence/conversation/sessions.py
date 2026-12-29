@@ -528,7 +528,7 @@ class SessionQuery:
     include_hidden: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
-    #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
+    #: Only rows in this workspace (``pantheon -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
     require_user_message: bool = False
     #: In LAST_ACTIVE order, also match an indexed phrase in visible user/assistant content on the compression chain.

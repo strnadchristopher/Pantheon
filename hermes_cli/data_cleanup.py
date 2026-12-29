@@ -16,7 +16,7 @@ class DataRemovalPlan:
     keep: tuple[Path, ...]
 
 
-# State Hermes writes on purpose. Launching any ``hermes`` command seeds SOUL.md and the
+# State Hermes writes on purpose. Launching any ``pantheon`` command seeds SOUL.md and the
 # skeleton dirs into whatever HERMES_HOME names, and ``.env`` is common in project dirs,
 # so neither proves a directory is a Hermes home. The marker names are common too (a project
 # keeps its own ``config.yaml``), so a marker must also carry Hermes's content.

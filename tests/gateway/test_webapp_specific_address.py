@@ -1,5 +1,5 @@
 """``webapp.host`` may be one literal IP address of this machine (a LAN or Tailscale address), as
-``hermes dashboard --host`` took it, so a gateway that takes over an old backend keeps its address.
+``pantheon dashboard --host`` took it, so a gateway that takes over an old backend keeps its address.
 
 Such a bind is gated by sign-in exactly like a wildcard bind, never treated as loopback. The listener
 also binds loopback on the same port, behind the same sign-in, so native clients (Desktop accepts only
@@ -183,7 +183,7 @@ def test_status_reports_the_live_bind_and_names_a_config_change_pending_a_restar
     assert lines[0] == (f"Serving at {served} (this machine's own clients use {live['url']})" if served
                         else f"Serving at {live['url']}")
     assert lines[-1] == (f"{home / 'config.yaml'} now sets webapp.host: {pending}: the gateway serves it after a "
-                         "restart (hermes gateway restart).")
+                         "restart (pantheon gateway restart).")
 
 
 def _status(monkeypatch, tmp_path, config, status):
@@ -317,7 +317,7 @@ def test_a_registered_callback_with_no_port_is_port_80(tmp_path, registered, not
 
 def test_a_wildcard_bind_on_port_80_ignores_a_registered_callback_with_no_port(tmp_path, monkeypatch):
     """Control, as on main: a wildcard bind opens a registered LAN address only for a callback that
-    names its port, so a hand-edited callback with none leaves ``hermes webapp`` on loopback."""
+    names its port, so a hand-edited callback with none leaves ``pantheon webapp`` on loopback."""
     import json
     from hermes_cli import webapp_access
 
@@ -379,7 +379,7 @@ def test_web_access_counts_a_specific_address_as_the_lan(tmp_path):
 
 
 def test_only_a_listener_with_a_loopback_socket_accepts_a_loopback_host_beside_its_address():
-    """Control: ``hermes dashboard --host <address>`` (no loopback socket) still refuses a loopback Host."""
+    """Control: ``pantheon dashboard --host <address>`` (no loopback socket) still refuses a loopback Host."""
     from hermes_cli.web_server_boundary import _is_accepted_host
     assert not _is_accepted_host("127.0.0.1:9119", "100.101.102.103")
     assert _is_accepted_host("127.0.0.1:9119", "100.101.102.103", frozenset(), True)

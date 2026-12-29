@@ -124,7 +124,7 @@ def test_auth_bench_does_not_arm_a_revert(monkeypatch):
 
 
 def test_revert_never_swaps_back_onto_a_login_another_process_removed(monkeypatch):
-    """`hermes auth remove` in another process takes the benched login out of the store while this
+    """`pantheon auth remove` in another process takes the benched login out of the store while this
     session waits to go back to it; once the bench lifts, the session must stay on the login it has
     rather than resume sending requests with the removed one."""
     import json
@@ -144,7 +144,7 @@ def test_revert_never_swaps_back_onto_a_login_another_process_removed(monkeypatc
     assert recovered and agent.api_key == "sk-ant-api03-FALL"
     assert agent._credential_pool_revert_id == "pref0000"
 
-    elsewhere = cp.load_pool("anthropic")  # the `hermes auth remove anthropic 1` process
+    elsewhere = cp.load_pool("anthropic")  # the `pantheon auth remove anthropic 1` process
     assert elsewhere.remove_index(1).id == "pref0000"
 
     _expire_cooldowns(monkeypatch)

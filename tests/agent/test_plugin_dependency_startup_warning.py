@@ -53,7 +53,7 @@ def test_the_first_watched_turn_names_a_plugins_missing_dependencies_once_per_ho
     assert len(said) == 1, said
     message = said[0][1]
     assert "lostdeps" in message and "hermes-missing-package-for-test>=1" in message, said
-    assert "`hermes pm repair`" in message, said
+    assert "`pantheon pm repair`" in message, said
     assert "leftoff" not in message, said
 
 
@@ -94,7 +94,7 @@ def test_a_plugin_that_loads_but_imports_its_dependency_lazily_is_named_too(monk
     assert len(said) == 1, said
     message = said[0][1]
     assert "lazydeps" in message and "hermes-lazy-missing-package>=1" in message, said
-    assert "failed to load" not in message and "`hermes pm repair`" in message, said
+    assert "failed to load" not in message and "`pantheon pm repair`" in message, said
 
 
 def test_a_dependency_adopted_after_an_unattended_turn_is_not_reported_missing(monkeypatch, tmp_path):

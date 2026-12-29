@@ -1,7 +1,7 @@
-"""``hermes gateway migrate --backends --apply / --restore / --status``: move this home from the old
-``hermes dashboard`` / ``hermes serve`` backend to the gateway's Webapp on the same address.
+"""``pantheon gateway migrate --backends --apply / --restore / --status``: move this home from the old
+``pantheon dashboard`` / ``pantheon serve`` backend to the gateway's Webapp on the same address.
 
-Shape copied from ``hermes gateway migrate --multiplex`` (``gateway_migrate.py``): plan + preflight that
+Shape copied from ``pantheon gateway migrate --multiplex`` (``gateway_migrate.py``): plan + preflight that
 change nothing, a manifest written before the first change, apply, verify, and a compensator that puts
 everything back. The manifest (``backend_migration.json`` in the home) is the single record of the
 host's prior state and of where a run got to (``step``); ``--status`` reads it, ``--restore`` undoes a
@@ -362,7 +362,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     run.step("manifest", "done")
     run.step("webapp_bundle")
     if plan.bundle_missing:
-        print("→ Building the Webapp bundle (hermes webapp --build-only)...")
+        print("→ Building the Webapp bundle (pantheon webapp --build-only)...")
         host.build_bundle()
         if (reason := host.bundle_missing()) is not None:
             raise StepFailed(f"the Webapp bundle is still missing after the build: {reason}")
@@ -587,7 +587,7 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
         else:
             print(f"✗ Nothing changed: {missing} (pid {plan.rec.get('pid')}), so a rollback could not start it "
                   f"again as it ran. Check that this user can read the environment and working directory of pid "
-                  f"{plan.rec.get('pid')} (or start it with an absolute `hermes` command), then re-run.")
+                  f"{plan.rec.get('pid')} (or start it with an absolute `pantheon` command), then re-run.")
         if detached:
             record_refusal(host, mode="apply", reason=missing, exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
@@ -821,7 +821,7 @@ def _relative_path(word: str) -> bool:
 def _launch_needs_cwd(argv: list) -> Optional[str]:
     """What in *argv* depends on the working directory it was started in, else None: a relative launcher
     path, or after a Python interpreter ``-m`` (module mode imports from it) or a relative script. A word
-    after a non-Python launcher (``hermes -m MODEL``) is that program's own option; after ``-c`` the words
+    after a non-Python launcher (``pantheon -m MODEL``) is that program's own option; after ``-c`` the words
     are the inline code's arguments (code that itself uses the working directory is not detected)."""
     from hermes_cli.gateway_migrate_backends_plan import _PYTHON_EXE, _SHORT_C_CLUSTER
     if _relative_path(str(argv[0])):
@@ -1268,7 +1268,7 @@ def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
 
 def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]:
     """The numbered-by-the-caller steps that finish a rollback by hand, from the recorded state. Every
-    ``hermes`` command names this run's profile (``hermes -p NAME``), so it acts on this home."""
+    ``pantheon`` command names this run's profile (``pantheon -p NAME``), so it acts on this home."""
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
     rec = m["old_backend"]
     raw_home = m.get("home") or (str(home) if home is not None else None)

@@ -106,7 +106,7 @@ def _cli_arguments(unit, original):
         home, args = _launcher_home(executable, args[2]), args[3:]
     elif name.startswith("python") and args and Path(args[0]).parts[-2:] == ("hermes_cli", "main.py"):
         args = args[1:]
-    elif name != "hermes":
+    elif name not in ("pantheon", "hermes"):
         raise ValueError(f"{unit.name} uses an unsupported launcher")
     # systemd expands dollar expressions at execution, after the D-Bus argv is read.
     if unit.flags or any("$" in arg or any(ord(char) < 32 for char in arg) for arg in args):
@@ -198,7 +198,7 @@ def _apply(paths, before, after, before_argv, after_argv):
             raise ServiceRestoreError(
                 f"Service change failed ({exc}) and the previous definitions could not be restored "
                 f"and verified ({restore_error}). Keep both services stopped and recover with "
-                "hermes fork-runtime services rollback."
+                "pantheon fork-runtime services rollback."
             ) from restore_error
         raise
 

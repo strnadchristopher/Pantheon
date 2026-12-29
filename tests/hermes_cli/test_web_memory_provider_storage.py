@@ -229,7 +229,7 @@ def test_a_parked_provider_says_plugins_disabled_turned_it_off(client):
     assert resp.status_code == 503
     detail = resp.json()["detail"]
     assert "plugins.disabled" in detail, detail
-    assert f"`hermes -p default plugins enable ownprov` with HERMES_HOME set to {get_hermes_home()}." in detail, detail
+    assert f"`pantheon -p default plugins enable ownprov` with HERMES_HOME set to {get_hermes_home()}." in detail, detail
     assert "external memory is off" in detail, detail
 
 
@@ -267,7 +267,7 @@ def test_a_secondary_profile_panel_names_that_profile_and_its_refused_save_chang
 
     assert got.status_code == put.status_code == 503, (got.text, put.text)
     for detail in (got.json()["detail"], put.json()["detail"]):
-        assert f"`hermes plugins enable ownprov` with HERMES_HOME set to {work_home}." in detail, detail
+        assert f"`pantheon plugins enable ownprov` with HERMES_HOME set to {work_home}." in detail, detail
         assert "external memory is off" not in detail, detail
     assert (work_home / "config.yaml").read_bytes() == work_config  # no switch to ownprov
     assert (work_home / "ownprov.json").read_text(encoding="utf-8") == "{}"

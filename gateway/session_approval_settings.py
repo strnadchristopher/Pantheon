@@ -29,7 +29,7 @@ def _read(connection):
         return {'mode': _get_approval_mode(), 'timeout_s': _get_approval_timeout(),
                 'always_allowed': sorted(gate._read_permanent_allowlist()),
                 'protected_files': protected, 'protected_extra': list(extra),
-                # ``hermes --yolo``: this process skips every ordinary approval whatever the mode says.
+                # ``pantheon --yolo``: this process skips every ordinary approval whatever the mode says.
                 'started_with_yolo': bool(gate._YOLO_MODE_FROZEN),
                 'managed': sorted(name for name, key in _KEYS.items() if key in managed)}
 

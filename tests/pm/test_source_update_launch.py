@@ -508,7 +508,7 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
         assert _receipts(tmp_path) == before_receipts, "a metadata query attempted a dependency sync"
     else:
         assert "source-update completion failed" in result.stderr
-        assert "hermes update" in result.stderr
+        assert "pantheon update" in result.stderr
 
 
 @pytest.mark.platforms("posix")
@@ -553,7 +553,7 @@ def test_completion_retry_backoff_and_cap(tmp_path, monkeypatch):
 @pytest.mark.platforms("posix")
 def test_capped_completion_attempts_leave_marker_for_explicit_update(source_launch, tmp_path, capsys):
     """Past the retry cap a launch must NOT re-run the tail; it keeps the pending marker
-    and points the operator at `hermes update` instead of burning another doomed attempt."""
+    and points the operator at `pantheon update` instead of burning another doomed attempt."""
     root, store_python, _ = source_launch
     from hermes_cli.venv_sync import (
         _completion_attempts_path,
@@ -573,7 +573,7 @@ def test_capped_completion_attempts_leave_marker_for_explicit_update(source_laun
     assert venv_sync.prepare_launch(root, []) == store_python
     out = capsys.readouterr().err
     assert "could not be finished automatically" in out
-    assert "hermes update" in out
+    assert "pantheon update" in out
     assert completion_pending_path(root).is_file(), "the owed completion is still recorded"
     assert not (tmp_path / "completion-calls").exists(), "a capped launch re-ran the tail"
 
@@ -662,7 +662,7 @@ def test_a_borrowing_roots_failing_sync_stops_at_the_retry_cap(source_launch, tm
         assert record.is_file(), "a failed borrowed sync was not counted"
         os.utime(record, (1.0, 1.0))  # past any backoff window
     assert len(syncs) == len(locks) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS
-    assert "hermes pm install" in str(refused.value)  # the owner's `hermes update` cannot reach this home
+    assert "pantheon pm install" in str(refused.value)  # the owner's `pantheon update` cannot reach this home
 
 
 @pytest.mark.platforms("posix")
@@ -690,4 +690,4 @@ def test_unbootable_supervised_launch_parks_once_retries_are_spent(
     )
     assert result.returncode == code, result.stderr
     assert "no dependency environment is committed" in result.stderr
-    assert ("hermes update" in result.stderr.rsplit("committed", 1)[1]) is (code != 1)
+    assert ("pantheon update" in result.stderr.rsplit("committed", 1)[1]) is (code != 1)

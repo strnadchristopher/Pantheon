@@ -1,4 +1,4 @@
-"""``hermes dashboard`` / ``hermes serve`` on the port this home's gateway serves the Webapp on.
+"""``pantheon dashboard`` / ``pantheon serve`` on the port this home's gateway serves the Webapp on.
 
 A host moved to the gateway keeps the Webapp on the old backend's address; a launcher left behind used to
 print the generic port-in-use hint and exit 75 (EX_TEMPFAIL: try again), although no retry can succeed.
@@ -30,8 +30,8 @@ def _first_line(out: str) -> str:
     return next(line for line in out.splitlines() if line.strip())
 
 
-@pytest.mark.parametrize("command, name", [(["dashboard", "--no-open"], "hermes dashboard"),
-                                           (["serve"], "hermes serve")])
+@pytest.mark.parametrize("command, name", [(["dashboard", "--no-open"], "pantheon dashboard"),
+                                           (["serve"], "pantheon serve")])
 def test_the_old_command_on_the_gateways_port_names_the_gateway_and_stops_retrying(gateway, command, name):
     result = gateway.cli(*command, "--port", str(gateway.port))
     out = result.stdout
@@ -42,7 +42,7 @@ def test_the_old_command_on_the_gateways_port_names_the_gateway_and_stops_retryi
     assert "serves the Webapp" in out
     assert "not the Web Dashboard's pages" in out
     assert f"`{name}` cannot start on this port while the gateway holds it" in out
-    assert "hermes webapp" in out
+    assert "pantheon webapp" in out
     assert "HERMES_BACKEND_READY" not in out
 
 
@@ -83,7 +83,7 @@ def test_another_address_on_the_gateways_port_held_by_something_else_keeps_the_o
     assert result.returncode == 75, out
     assert out.splitlines() == [
         f"BACKEND_PORT_IN_USE port={gateway.port}",
-        f"  Port {gateway.port} on {host} is already in use — likely another 'hermes serve' / 'hermes dashboard' "
+        f"  Port {gateway.port} on {host} is already in use — likely another 'pantheon serve' / 'pantheon dashboard' "
         "backend or the Hermes gateway. Stop the other process, or pass --port <other> "
         "(--port 0 picks a free ephemeral port).",
     ], out
@@ -123,14 +123,14 @@ def test_only_a_ready_gateway_is_named_as_the_ports_holder(tmp_path, state, drai
 def test_a_wildcard_request_on_a_loopback_gateway_promises_no_other_device(gateway):
     """The gateway listens on 127.0.0.1 only. ``--host 0.0.0.0`` collides with it (exit 78), but nothing
     on another device can reach that listener, so the hint names the listener and points at
-    ``hermes webapp`` instead of telling the user to come in from another machine."""
+    ``pantheon webapp`` instead of telling the user to come in from another machine."""
     result = gateway.cli("serve", "--host", "0.0.0.0", "--port", str(gateway.port),
                          extra_env={"HERMES_DASHBOARD_SESSION_TOKEN": secrets.token_urlsafe(24)})
     out = result.stdout
     assert result.returncode == 78, out
     assert "another device" not in out, out
     assert f"Gateway listener: http://127.0.0.1:{gateway.port}." in out, out
-    assert "hermes webapp" in out, out
+    assert "pantheon webapp" in out, out
 
 
 def test_the_hint_names_the_live_listener_not_a_config_edit_it_has_not_applied(tmp_path):

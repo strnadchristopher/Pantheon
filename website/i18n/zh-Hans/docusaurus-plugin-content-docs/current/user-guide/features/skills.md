@@ -37,8 +37,8 @@ Skills 是 agent 在需要时可以加载的按需知识文档。它们遵循**�
 你也可以通过自然对话与 skills 交互：
 
 ```bash
-hermes chat --toolsets skills -q "What skills do you have?"
-hermes chat --toolsets skills -q "Show me the axolotl skill"
+pantheon chat --toolsets skills -q "What skills do you have?"
+pantheon chat --toolsets skills -q "Show me the axolotl skill"
 ```
 
 ## 渐进式披露
@@ -172,7 +172,7 @@ required_environment_variables:
     required_for: full functionality
 ```
 
-当遇到缺失的值时，Hermes 仅在本地 CLI 中实际加载 skill 时才会安全地请求输入。你可以跳过设置并继续使用该 skill。消息平台不会在聊天中请求密钥——它们会告诉你改用本地的 `hermes setup` 或 `~/.hermes/.env`。
+当遇到缺失的值时，Hermes 仅在本地 CLI 中实际加载 skill 时才会安全地请求输入。你可以跳过设置并继续使用该 skill。消息平台不会在聊天中请求密钥——它们会告诉你改用本地的 `pantheon setup` 或 `~/.hermes/.env`。
 
 一旦设置，声明的环境变量会**自动传递**到 `execute_code` 和 `terminal` 沙箱——skill 的脚本可以直接使用 `$TENOR_API_KEY`。对于非 skill 的环境变量，使用 `terminal.env_passthrough` 配置选项。详情参见[环境变量传递](../security.md#environment-variable-passthrough)。
 
@@ -190,7 +190,7 @@ metadata:
         prompt: Plugin data directory path
 ```
 
-设置存储在 config.yaml 的 `skills.config` 下。`hermes config migrate` 会提示配置未设置的项，`hermes config show` 会显示它们。当 skill 加载时，其解析后的配置值会注入到上下文中，agent 会自动知晓已配置的值。
+设置存储在 config.yaml 的 `skills.config` 下。`pantheon config migrate` 会提示配置未设置的项，`pantheon config show` 会显示它们。当 skill 加载时，其解析后的配置值会注入到上下文中，agent 会自动知晓已配置的值。
 
 详情参见 [Skill 设置](../configuration.md#skill-settings) 和[创建 Skills——配置设置](../../developer-guide/creating-skills.md#config-settings-configyaml)。
 
@@ -271,7 +271,7 @@ Skill 捆绑包是将多个 skills 归组在单个斜杠命令下的小型 YAML 
 
 ```bash
 # 为后端功能开发创建一个捆绑包
-hermes bundles create backend-dev \
+pantheon bundles create backend-dev \
   --skill github-code-review \
   --skill test-driven-development \
   --skill github-pr-workflow \
@@ -304,7 +304,7 @@ instruction: |
 
 字段说明：
 - `name`（可选——默认为文件名主干）——捆绑包的显示名称。规范化为连字符 slug 用于斜杠命令（`Backend Dev` → `/backend-dev`）。
-- `description`（可选）——在 `/bundles` 和 `hermes bundles list` 中显示的简短文本。
+- `description`（可选）——在 `/bundles` 和 `pantheon bundles list` 中显示的简短文本。
 - `skills`（必填，非空列表）——skill 名称或相对于你的 skills 目录的路径。使用与 `/<skill-name>` 相同的标识符。
 - `instruction`（可选）——附加在加载的 skill 内容前的额外指导。适用于固化"我们总是这样一起使用这些 skills"的方式。
 
@@ -312,22 +312,22 @@ instruction: |
 
 ```bash
 # 列出所有已安装的捆绑包
-hermes bundles list
+pantheon bundles list
 
 # 查看某个捆绑包
-hermes bundles show backend-dev
+pantheon bundles show backend-dev
 
 # 交互式创建捆绑包（省略 --skill 标志以逐行输入）
-hermes bundles create research
+pantheon bundles create research
 
 # 覆盖现有捆绑包
-hermes bundles create backend-dev --skill ... --force
+pantheon bundles create backend-dev --skill ... --force
 
 # 删除捆绑包
-hermes bundles delete backend-dev
+pantheon bundles delete backend-dev
 
 # 重新扫描 ~/.hermes/skill-bundles/ 并报告变更
-hermes bundles reload
+pantheon bundles reload
 ```
 
 在聊天会话中，`/bundles` 会列出每个已安装的捆绑包及其 skills。
@@ -383,28 +383,28 @@ Hermes 不再从 `skills.sh` 目录或 ClawHub 获取 skills：搜索、浏览�
 ### 常用命令
 
 ```bash
-hermes skills browse                              # Browse all hub skills (official first)
-hermes skills browse --source official            # Browse only official optional skills
-hermes skills search kubernetes                   # Search default sources
-hermes skills search react                        # 默认搜索（skills.sh 与 ClawHub 被拒绝）
-hermes skills search https://mintlify.com/docs --source well-known
-hermes skills inspect openai/skills/k8s           # Preview before installing
-hermes skills install openai/skills/k8s           # Install with security scan
-hermes skills install official/security/1password
-hermes skills install vercel-labs/json-render/json-render-react --force
-hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
-hermes skills install https://sharethis.chat/SKILL.md              # 直接 URL（含引用的支持文件）
-hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
-hermes skills list --source hub                   # List hub-installed skills
-hermes skills check                               # Check installed hub skills for upstream updates
-hermes skills update                              # Reinstall hub skills with upstream changes when needed
-hermes skills audit                               # Re-scan all hub skills for security
-hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
-hermes skills publish skills/my-skill --to github --repo owner/repo
-hermes skills snapshot export setup.json          # Export skill config
-hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
+pantheon skills browse                              # Browse all hub skills (official first)
+pantheon skills browse --source official            # Browse only official optional skills
+pantheon skills search kubernetes                   # Search default sources
+pantheon skills search react                        # 默认搜索（skills.sh 与 ClawHub 被拒绝）
+pantheon skills search https://mintlify.com/docs --source well-known
+pantheon skills inspect openai/skills/k8s           # Preview before installing
+pantheon skills install openai/skills/k8s           # Install with security scan
+pantheon skills install official/security/1password
+pantheon skills install vercel-labs/json-render/json-render-react --force
+pantheon skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
+pantheon skills install https://sharethis.chat/SKILL.md              # 直接 URL（含引用的支持文件）
+pantheon skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
+pantheon skills list --source hub                   # List hub-installed skills
+pantheon skills check                               # Check installed hub skills for upstream updates
+pantheon skills update                              # Reinstall hub skills with upstream changes when needed
+pantheon skills audit                               # Re-scan all hub skills for security
+pantheon skills uninstall k8s                       # Remove a hub skill
+pantheon skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
+pantheon skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+pantheon skills publish skills/my-skill --to github --repo owner/repo
+pantheon skills snapshot export setup.json          # Export skill config
+pantheon skills tap add myorg/skills-repo           # Add a custom GitHub source
 ```
 
 ### 支持的 hub 来源
@@ -431,8 +431,8 @@ Hermes 目前与以下 skills 生态系统和发现来源集成：
 - 示例：
 
 ```bash
-hermes skills browse --source official
-hermes skills install official/security/1password
+pantheon skills browse --source official
+pantheon skills install official/security/1password
 ```
 
 #### 2. skills.sh（`skills-sh`）——已排除
@@ -440,8 +440,8 @@ hermes skills install official/security/1password
 Hermes 不再从 Vercel 的公共 skills 目录获取 skills。搜索、浏览以及安装 `skills-sh/...` 标识符（包括完整 `@owner/slug` 形式）都会被拒绝并给出提示。要安装其中的 skill，请使用底层 GitHub 仓库的普通 `owner/repo/skill` 标识符：
 
 ```bash
-hermes skills search react                        # 仅默认来源
-hermes skills install vercel-labs/json-render/json-render-react --force
+pantheon skills search react                        # 仅默认来源
+pantheon skills install vercel-labs/json-render/json-render-react --force
 ```
 
 排除之前从 skills.sh 安装的 skills 仍保持安装且可用，只是不再对其运行更新检查。
@@ -455,9 +455,9 @@ hermes skills install vercel-labs/json-render/json-render-react --force
 - 示例：
 
 ```bash
-hermes skills search https://mintlify.com/docs --source well-known
-hermes skills inspect well-known:https://mintlify.com/docs/.well-known/skills/mintlify
-hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
+pantheon skills search https://mintlify.com/docs --source well-known
+pantheon skills inspect well-known:https://mintlify.com/docs/.well-known/skills/mintlify
+pantheon skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 ```
 
 #### 4. 直接 GitHub skills（`github`）
@@ -475,8 +475,8 @@ Hermes 可以直接从 GitHub 仓库和基于 GitHub 的 tap 安装。当你已�
 - 示例：
 
 ```bash
-hermes skills install openai/skills/k8s
-hermes skills tap add myorg/skills-repo
+pantheon skills install openai/skills/k8s
+pantheon skills tap add myorg/skills-repo
 ```
 
 #### 5. ClawHub（`clawhub`）——已排除
@@ -502,9 +502,9 @@ Hermes 与 [browse.sh](https://browse.sh) 集成，这是 Browserbase 的目录�
 - 信任级别：`community`
 
 ```bash
-hermes skills search airbnb --source browse-sh
-hermes skills inspect browse-sh/airbnb.com/search-listings-ddgioa
-hermes skills install browse-sh/airbnb.com/search-listings-ddgioa
+pantheon skills search airbnb --source browse-sh
+pantheon skills inspect browse-sh/airbnb.com/search-listings-ddgioa
+pantheon skills install browse-sh/airbnb.com/search-listings-ddgioa
 ```
 
 标识符使用 `browse-sh/<hostname>/<task-id>` 的形式，与 browse.sh 目录公开的 slug 匹配。内容通过每个 skill 的详情端点（`/api/skills/<slug>` → `skillMdUrl`）解析，而不是通过目录的 GitHub `sourceUrl`。
@@ -518,8 +518,8 @@ hermes skills install browse-sh/airbnb.com/search-listings-ddgioa
 - 范围：`SKILL.md` 加上允许目录中明确引用的支持文件。Hermes 不会枚举或复制托管站点上的其他文件。
 
 ```bash
-hermes skills install https://sharethis.chat/SKILL.md
-hermes skills install https://example.com/my-skill/SKILL.md --category productivity
+pantheon skills install https://sharethis.chat/SKILL.md
+pantheon skills install https://example.com/my-skill/SKILL.md --category productivity
 ```
 
 名称解析顺序：
@@ -530,19 +530,19 @@ hermes skills install https://example.com/my-skill/SKILL.md --category productiv
 
 ```bash
 # Frontmatter 没有名称且 URL slug 无意义——手动提供：
-hermes skills install https://example.com/SKILL.md --name sharethis-chat
+pantheon skills install https://example.com/SKILL.md --name sharethis-chat
 
 # 或在聊天会话中：
 /skills install https://example.com/SKILL.md --name sharethis-chat
 ```
 
-信任级别始终为 `community`——与所有其他来源一样运行相同的安全扫描。URL 作为安装标识符存储，因此当你想刷新时，`hermes skills update` 会自动从同一 URL 重新获取。
+信任级别始终为 `community`——与所有其他来源一样运行相同的安全扫描。URL 作为安装标识符存储，因此当你想刷新时，`pantheon skills update` 会自动从同一 URL 重新获取。
 
 ### 安全扫描与 `--force`
 
 所有通过 hub 安装的 skills 都经过**安全扫描器**检查，检测数据泄露、prompt 注入、破坏性命令、供应链信号及其他威胁。
 
-`hermes skills inspect ...` 现在还会在可用时显示上游元数据：
+`pantheon skills inspect ...` 现在还会在可用时显示上游元数据：
 - 仓库 URL
 - GitHub 详情页 URL
 - 安装命令
@@ -553,7 +553,7 @@ hermes skills install https://example.com/SKILL.md --name sharethis-chat
 当你已审查第三方 skill 并希望覆盖非危险性策略阻止时，使用 `--force`：
 
 ```bash
-hermes skills install anthropics/skills/pdf --force
+pantheon skills install anthropics/skills/pdf --force
 ```
 
 重要行为：
@@ -575,9 +575,9 @@ hermes skills install anthropics/skills/pdf --force
 hub 现在跟踪足够的来源信息以重新检查已安装 skills 的上游副本：
 
 ```bash
-hermes skills check          # Report which installed hub skills changed upstream
-hermes skills update         # Reinstall only the skills with updates available
-hermes skills update react   # Update one specific installed hub skill
+pantheon skills check          # Report which installed hub skills changed upstream
+pantheon skills update         # Reinstall only the skills with updates available
+pantheon skills update react   # Update one specific installed hub skill
 ```
 
 这使用存储的来源标识符加上当前上游捆绑包内容哈希来检测漂移。
@@ -588,7 +588,7 @@ Skills hub 操作使用 GitHub API，未认证用户的速率限制为每小时 
 
 ### 发布自定义 skill tap
 
-如果你想分享一组精选的 skills——为你的团队、组织或公开分享——你可以将它们发布为 **tap**：其他 Hermes 用户通过 `hermes skills tap add <owner/repo>` 添加的 GitHub 仓库。无需服务器，无需注册表注册，无需发布流水线。只需一个包含 `SKILL.md` 文件的目录。
+如果你想分享一组精选的 skills——为你的团队、组织或公开分享——你可以将它们发布为 **tap**：其他 Hermes 用户通过 `pantheon skills tap add <owner/repo>` 添加的 GitHub 仓库。无需服务器，无需注册表注册，无需发布流水线。只需一个包含 `SKILL.md` 文件的目录。
 
 #### 仓库布局
 
@@ -648,9 +648,9 @@ Step 1: ...
 将其推送到 GitHub 后，任何 Hermes 用户都可以订阅并安装：
 
 ```bash
-hermes skills tap add my-org/hermes-skills
-hermes skills search deploy
-hermes skills install my-org/hermes-skills/deploy-runbook
+pantheon skills tap add my-org/hermes-skills
+pantheon skills search deploy
+pantheon skills install my-org/hermes-skills/deploy-runbook
 ```
 
 #### 非默认路径
@@ -665,14 +665,14 @@ hermes skills install my-org/hermes-skills/deploy-runbook
 }
 ```
 
-`hermes skills tap add` CLI 默认将新 tap 的 `path` 设为 `"skills/"`；如果需要不同路径，请直接编辑该文件。`hermes skills tap list` 显示每个 tap 的有效路径。
+`pantheon skills tap add` CLI 默认将新 tap 的 `path` 设为 `"skills/"`；如果需要不同路径，请直接编辑该文件。`pantheon skills tap list` 显示每个 tap 的有效路径。
 
 #### 直接安装单个 skills（无需添加 tap）
 
 用户也可以从任何公开 GitHub 仓库安装单个 skill，而无需将整个仓库添加为 tap：
 
 ```bash
-hermes skills install owner/repo/skills/my-workflow
+pantheon skills install owner/repo/skills/my-workflow
 ```
 
 当你想分享一个 skill 而不要求用户订阅你的整个注册表时非常有用。
@@ -684,9 +684,9 @@ hermes skills install owner/repo/skills/my-workflow
 #### Tap 管理
 
 ```bash
-hermes skills tap list                                # show all configured taps
-hermes skills tap add myorg/skills-repo               # add (default path: skills/)
-hermes skills tap remove myorg/skills-repo            # remove
+pantheon skills tap list                                # show all configured taps
+pantheon skills tap add myorg/skills-repo               # add (default path: skills/)
+pantheon skills tap remove myorg/skills-repo            # remove
 ```
 
 在运行中的会话内：
@@ -699,9 +699,9 @@ hermes skills tap remove myorg/skills-repo            # remove
 
 Tap 存储在 `~/.hermes/.hub/taps.json` 中（按需创建）。
 
-## 捆绑 skill 更新（`hermes skills reset`）
+## 捆绑 skill 更新（`pantheon skills reset`）
 
-Hermes 在仓库的 `skills/` 中附带一组捆绑 skills。在安装时以及每次 `hermes update` 时，同步过程会将这些 skills 复制到 `~/.hermes/skills/` 中，并在 `~/.hermes/skills/.bundled_manifest` 记录一个清单，将每个 skill 名称映射到同步时的内容哈希（**origin hash**）。
+Hermes 在仓库的 `skills/` 中附带一组捆绑 skills。在安装时以及每次 `pantheon update` 时，同步过程会将这些 skills 复制到 `~/.hermes/skills/` 中，并在 `~/.hermes/skills/.bundled_manifest` 记录一个清单，将每个 skill 名称映射到同步时的内容哈希（**origin hash**）。
 
 每次同步时，Hermes 重新计算本地副本的哈希并与 origin hash 比较：
 
@@ -710,19 +710,19 @@ Hermes 在仓库的 `skills/` 中附带一组捆绑 skills。在安装时以及�
 
 这种保护机制很好，但有一个棘手的边缘情况。如果你编辑了一个捆绑 skill，后来想通过从 `~/.hermes/hermes-agent/skills/` 复制粘贴来放弃更改并回到捆绑版本，清单仍然保存着上次成功同步时的*旧* origin hash。你新复制粘贴的内容（当前捆绑哈希）与那个过时的 origin hash 不匹配，因此同步继续将其标记为用户修改。
 
-`hermes skills reset` 是解决此问题的方法：
+`pantheon skills reset` 是解决此问题的方法：
 
 ```bash
 # 安全：清除此 skill 的清单条目。你当前的副本被保留，
 # 但下次同步会重新以其为基准，使未来的更新正常工作。
-hermes skills reset google-workspace
+pantheon skills reset google-workspace
 
 # 完全恢复：同时删除你的本地副本并重新复制当前捆绑版本。
 # 当你想要恢复原始上游 skill 时使用此选项。
-hermes skills reset google-workspace --restore
+pantheon skills reset google-workspace --restore
 
 # 非交互式（例如在脚本或 TUI 模式中）——跳过 --restore 确认。
-hermes skills reset google-workspace --restore --yes
+pantheon skills reset google-workspace --restore --yes
 ```
 
 同样的命令也可以作为斜杠命令在聊天中使用：
@@ -733,7 +733,7 @@ hermes skills reset google-workspace --restore --yes
 ```
 
 :::note 智能体
-每个智能体 在其自己的 `HERMES_HOME` 下有自己的 `.bundled_manifest`，因此 `hermes -p coder skills reset <name>` 只影响该智能体。
+每个智能体 在其自己的 `HERMES_HOME` 下有自己的 `.bundled_manifest`，因此 `pantheon -p coder skills reset <name>` 只影响该智能体。
 :::
 
 ### 斜杠命令（在聊天中）

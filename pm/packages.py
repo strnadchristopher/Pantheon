@@ -1209,7 +1209,7 @@ class Pnpm(BinaryPackage):
     flatten = False
     # pnpm names its Termux build after the OS, not the libc: a bionic-linked executable.
     exe_platforms = {"linux-arm64-bionic": "android-arm64"}
-    on_demand = {"linux-arm64-bionic": "the Termux .deb ships a prebuilt TUI; `hermes dashboard` fetches pnpm to build the web UI"}
+    on_demand = {"linux-arm64-bionic": "the Termux .deb ships a prebuilt TUI; `pantheon dashboard` fetches pnpm to build the web UI"}
     build_only = True  # only the image's frontend build stages run it; the runtime ships prebuilt UIs
 
     def fetch_urls(self, version: str, target: str) -> list[str]:
@@ -1355,7 +1355,7 @@ class Gh(BinaryPackage):
 class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
     """FFmpeg builds for supported targets; BtbN Linux archives require glibc.
     optional=False: ffmpeg is a required runtime tool where supported. Sealed bundles ship
-    it baked into the payload; every `hermes update` and `hermes pm install`
+    it baked into the payload; every `pantheon update` and `pantheon pm install`
     re-ensures it from the new lockfile before the venv sync
     (pm.client.ensure_tools_for_sync), so a pin bump lands. Windows + Linux:
     BtbN/FFmpeg-Builds (month-end autobuild tag, kept two years; ships ffprobe too).

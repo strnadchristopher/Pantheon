@@ -13,4 +13,4 @@ def test_only_the_ca_trust_store_can_bypass_release_age(tmp_path, capsys):
     assert main(config) == 1
     out = capsys.readouterr().out
     assert "Remove httpx from [tool.uv] exclude-newer-package" in out
-    assert "hermes pm lock" in out
+    assert "pantheon pm lock" in out

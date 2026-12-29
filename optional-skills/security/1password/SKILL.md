@@ -24,7 +24,7 @@ Use this skill when the user wants secrets managed through 1Password instead of 
 
 Hermes never passes `OP_SERVICE_ACCOUNT_TOKEN` to the terminal or `execute_code`, even when it is in
 `.env` or `terminal.env_passthrough`: it unlocks every secret the service account can read. A service
-account is still the right way to feed provider keys to Hermes itself (`hermes secrets onepassword setup`).
+account is still the right way to feed provider keys to Hermes itself (`pantheon secrets onepassword setup`).
 
 ## When to Use
 
@@ -39,7 +39,7 @@ account is still the right way to feed provider keys to Hermes itself (`hermes s
 ### Service Account (Hermes's own secret resolution, or your own shell)
 
 A service-account token in `${HERMES_HOME:-~/.hermes}/.env` lets Hermes resolve `op://` references for
-its own provider keys at startup (`hermes secrets onepassword setup`). It is stripped from the processes the
+its own provider keys at startup (`pantheon secrets onepassword setup`). It is stripped from the processes the
 agent spawns, so `op` run through the Hermes terminal does not see it. To use the token with `op`
 directly, run those commands in your own shell, outside Hermes:
 

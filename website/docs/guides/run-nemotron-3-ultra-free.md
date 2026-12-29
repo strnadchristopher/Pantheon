@@ -69,7 +69,7 @@ source ~/.bashrc   # or source ~/.zshrc
 ### 2. Run setup
 
 ```bash
-hermes setup
+pantheon setup
 ```
 
 At **How do you want to power Hermes?**, select **Sign in to Nous Portal**. Hermes opens a browser tab and waits for you to finish the next steps.
@@ -97,7 +97,7 @@ The `:free` tag is what keeps it on the no-cost tier, so make sure you pick that
 Setup finishes with a short list of next steps. Then run:
 
 ```bash
-hermes
+pantheon
 ```
 
 That's it — you're talking to Nemotron 3 Ultra, free.
@@ -111,7 +111,7 @@ Already set up with another model?
 
 ## Troubleshooting
 
-- **Don’t see the model in the list?** Use `hermes model` to check the selected provider and the models it currently lists.
+- **Don’t see the model in the list?** Use `pantheon model` to check the selected provider and the models it currently lists.
 - **Picked the wrong variant?** Re-select `nvidia/nemotron-3-ultra:free` — the `:free` suffix is required to stay on the no-cost tier.
 - **Browser didn't open / you're on a remote host (CLI)?** See [OAuth over SSH / Remote Hosts](./oauth-over-ssh.md) for port-forwarding workarounds.
 

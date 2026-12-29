@@ -161,7 +161,7 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
     # TERMINAL_CWD is force-exported (beats stale .env) except inside a gateway process,
     # whose config bridge already set it. Ask whether THIS process imported gateway.run:
     # its _HERMES_GATEWAY env marker is inherited by every shell the gateway's terminal
-    # tool spawns, so a `hermes chat` launched there would keep the gateway's directory.
+    # tool spawns, so a `pantheon chat` launched there would keep the gateway's directory.
     _is_gateway = "gateway.run" in sys.modules
     for config_key, env_var in _TERMINAL_ENV_MAPPINGS.items():
         if config_key not in terminal_config:

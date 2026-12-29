@@ -47,7 +47,7 @@ def test_local_skills_publish_exact_install_target(mod, tmp_path, monkeypatch, d
     [entry] = mod.extract_local_skills()
     expected = f"{prefix}/creative/nested/example"
     assert entry["installIdentifier"] == expected
-    assert entry["installCmd"] == f"hermes skills install {expected}"
+    assert entry["installCmd"] == f"pantheon skills install {expected}"
     assert "image" not in entry
 
 
@@ -100,7 +100,7 @@ def test_unified_skills_drop_retired_registries_and_keep_supported_targets(mod, 
         identifier = source["identifier"]
         assert published["identifier"] == identifier
         assert published["installIdentifier"] == identifier
-        assert published["installCmd"] == f"hermes skills install {identifier}"
+        assert published["installCmd"] == f"pantheon skills install {identifier}"
 
 
 # --------------------------------------------------------------------------

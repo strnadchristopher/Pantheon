@@ -77,12 +77,12 @@ Webapp. Today, kept dashboards and the Webapp were built and tested on Hermes 0.
 **1. Install the plugin** on the machine that runs Hermes:
 
 ```bash
-hermes plugins install sagarmainkar/hermes-genui --enable   # add -p <profile> for a profile other than default
-hermes config set tools.tool_search.enabled off             # keeps the plugin's tools in view (why: below)
-hermes gateway restart                                       # loads the plugin's tools and data routes
+pantheon plugins install sagarmainkar/hermes-genui --enable   # add -p <profile> for a profile other than default
+pantheon config set tools.tool_search.enabled off             # keeps the plugin's tools in view (why: below)
+pantheon gateway restart                                       # loads the plugin's tools and data routes
 ```
 
-Already have it? `hermes plugins update hermes-genui`, then `hermes gateway restart`.
+Already have it? `pantheon plugins update hermes-genui`, then `pantheon gateway restart`.
 
 > [!NOTE]
 > **Several profiles?** Install it in the **default** profile as well as the profiles you use it in. With the plugin
@@ -116,12 +116,12 @@ In the Webapp this switch is per browser: see [the note below](#-using-the-webap
 | Where you chat | Boards in chat | Today and sidebar pages | To turn it on |
 |---|:---:|:---:|---|
 | **Hermes Desktop** (the app) | ✅ | ✅ | Switch **Desktop** on once, in step 2 above. |
-| **Hermes Webapp** (`hermes webapp`) in Chrome, Edge and other Chromium browsers | ✅ | ✅ | Switch **Desktop** on in **each browser, at each address**. See the note below. |
+| **Hermes Webapp** (`pantheon webapp`) in Chrome, Edge and other Chromium browsers | ✅ | ✅ | Switch **Desktop** on in **each browser, at each address**. See the note below. |
 | **Webapp on iPhone or iPad** (Hermes v0.23.3 or newer) | ✅ tested in Safari and Chrome | Not tested yet | The same switch, in each browser on the phone. See [Phones and tablets](#phones-and-tablets). |
 | **Webapp on an Android phone** | ✅ (reported by a user) | Not tested yet | The same switch, in each browser on the phone. |
 | **Webapp in Safari on a Mac** | ✅ | Not tested yet | The same switch on Hermes v0.23.3 or newer. On older Hermes, use the [workaround](#safari-on-a-mac). |
 | **Webapp in Firefox** | Not tested yet | Not tested yet | Same switch as other browsers. |
-| **Hermes dashboard** (`hermes dashboard`) | ❌ shows a raw `::blocks` line | ❌ | Nothing to switch on: it has no block renderer ([#4](https://github.com/sagarmainkar/hermes-genui/issues/4)). **Use the Webapp instead**: it runs in any browser, phones included. |
+| **Hermes dashboard** (`pantheon dashboard`) | ❌ shows a raw `::blocks` line | ❌ | Nothing to switch on: it has no block renderer ([#4](https://github.com/sagarmainkar/hermes-genui/issues/4)). **Use the Webapp instead**: it runs in any browser, phones included. |
 | **Phone apps built on the dashboard** (Conduit on iOS, the Android apps) | ❌ shows a raw `::blocks` line | ❌ | Same cause as the dashboard ([#4](https://github.com/sagarmainkar/hermes-genui/issues/4)). Open the Webapp in the phone's browser instead. |
 | **Telegram, the CLI, other apps that use Hermes as a backend** | 📝 text and Markdown tables | ❌ | Nothing to do: the plugin sees the chat can't draw and has the model write text. |
 
@@ -364,7 +364,7 @@ flowchart LR
   also skip anything malformed, so a bad block never breaks the rest of the board.
 - **Outside Desktop and the Webapp** (Telegram, the CLI and other chat apps), the same board is sent as readable
   Markdown.
-- **One surface falls through both paths:** the Hermes **dashboard** (`hermes dashboard`) is served as a *local*
+- **One surface falls through both paths:** the Hermes **dashboard** (`pantheon dashboard`) is served as a *local*
   session, so it reports `local`, the same value Hermes Desktop reports. The drawing rule therefore still applies,
   `show_blocks` is still offered and the text fallback is skipped, yet that surface has no block renderer, so the
   tag arrives as text.
@@ -476,12 +476,12 @@ Found a security issue? Please see [SECURITY.md](SECURITY.md).
 | **Today** or your dashboards are missing from the sidebar | Same cause in the Webapp. Otherwise you're in another profile: pages belong to the profile they were made in, and show a few seconds after you switch to it. |
 | "This page isn't in this profile…" | Switch back to the profile the page was made in, or ask Hermes to make it here. |
 | Today says nothing needs you, right after setup | The first check is still running. Look under **Scheduled jobs → Personal assistant check**, or say *Run the assistant's check now*. |
-| "Couldn't load this block" | Run `hermes gateway restart` after installing or updating. If it's one reply in an otherwise working chat, the model wrote a tag without drawing: ask *"draw it with blocks"*. |
-| Hermes Desktop flickers, or an open page closes by itself after a few seconds | A Hermes bug when the plugin is installed in two or more profiles but not in the default one: Desktop and the gateway each copy the plugin's drawing half from a different profile, so it is replaced and reloaded every few seconds. Install the plugin in the default profile too (`hermes plugins install sagarmainkar/hermes-genui --enable`), then reload Desktop. |
+| "Couldn't load this block" | Run `pantheon gateway restart` after installing or updating. If it's one reply in an otherwise working chat, the model wrote a tag without drawing: ask *"draw it with blocks"*. |
+| Hermes Desktop flickers, or an open page closes by itself after a few seconds | A Hermes bug when the plugin is installed in two or more profiles but not in the default one: Desktop and the gateway each copy the plugin's drawing half from a different profile, so it is replaced and reloaded every few seconds. Install the plugin in the default profile too (`pantheon plugins install sagarmainkar/hermes-genui --enable`), then reload Desktop. |
 | A board arrives as text | You're outside Hermes Desktop and the Webapp (Telegram, the CLI), which is by design. In Desktop, check the plugin's **Desktop** switch. |
 | "workspace failed to render: Can't find variable: requestIdleCallback" | A Hermes bug ([hermes-agent#148538](https://github.com/NousResearch/hermes-agent/issues/148538)) in Safari and in every browser on iPhone and iPad, fixed in Hermes v0.23.3. Update Hermes. On a Mac you can also use the [Safari workaround](#safari-on-a-mac). |
 | A literal `::blocks{id="…"}` line, in the Hermes dashboard or a phone app built on it | The dashboard draws nothing and reports itself as `local`, like Desktop, so the Markdown fallback is skipped too. Open the chat in the Webapp (on a phone too) or Hermes Desktop, or ask for a Markdown table. |
-| Red "Unnamed call" rows, or `tool_call 'calls' is not valid JSON` | Tool search is on. Run `hermes config set tools.tool_search.enabled off` (add `-p <profile>`), then start a new chat. |
+| Red "Unnamed call" rows, or `tool_call 'calls' is not valid JSON` | Tool search is on. Run `pantheon config set tools.tool_search.enabled off` (add `-p <profile>`), then start a new chat. |
 | The model built an HTML widget instead | Start a new chat, or ask "draw it with blocks". Tool search being on can also cause this; see Install. |
 | Few or slow photos | Add a photo key above. A source that fails is skipped automatically and retried after 10 minutes. |
 

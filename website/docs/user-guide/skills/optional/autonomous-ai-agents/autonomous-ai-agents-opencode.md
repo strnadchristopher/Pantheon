@@ -16,7 +16,7 @@ Want the full side-by-side? Read [Hermes Agent vs OpenCode](https://hermes-agent
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/autonomous-ai-agents/opencode` |
+| Source | Optional — install with `pantheon skills install official/autonomous-ai-agents/opencode` |
 | Path | `optional-skills/autonomous-ai-agents/opencode` |
 | Version | `1.2.0` |
 | Author | Hermes Agent |

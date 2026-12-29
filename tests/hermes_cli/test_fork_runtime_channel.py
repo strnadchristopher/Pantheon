@@ -139,7 +139,7 @@ async def test_native_runtime_check_uses_the_requested_feed_and_running_identity
     route = "/api/hermes/fork-runtime/check"
     offered = await client.get(route, params={"channel": name})
     assert offered.status_code == 200
-    assert offered.json()["update_command"] == f"hermes fork-runtime --channel {name} apply {build}"
+    assert offered.json()["update_command"] == f"pantheon fork-runtime --channel {name} apply {build}"
     assert offered.json()["job"]["state"] == "running"
     assert offered.json()["job"]["action"] == "stage"
     assert [args[:4] for args in spawned] == [(root, "stage", name, build)]

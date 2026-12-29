@@ -68,7 +68,7 @@ def request_authorization() -> Generator[None, None, None]:
 
 @contextmanager
 def interactive_login() -> Generator[None, None, None]:
-    """The login mode of every interactive MCP sign-in: ``hermes mcp login``, the dashboard's
+    """The login mode of every interactive MCP sign-in: ``pantheon mcp login``, the dashboard's
     ``/api/mcp/{name}/oauth/start`` worker and the Desktop/TUI gateway's ``mcp.oauth.*`` sessions.
     The user is present (no TTY needed) and the sign-in starts even on a server that never
     challenges; one seam, so no surface can drift back to waiting for a 401 (#89412)."""
@@ -457,7 +457,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         if (getattr(self, "_hermes_oauth_flow", "browser") == "device"
                 or ("urn:ietf:params:oauth:grant-type:device_code" in grants and "authorization_code" not in grants)):
             raise OAuthNonInteractiveError(
-                "MCP device authorization requires `hermes mcp login <server> --flow device`; "
+                "MCP device authorization requires `pantheon mcp login <server> --flow device`; "
                 "background reconnects cannot start a device login")
         self._hermes_pin_configured_scope()
         self._tolerate_missing_iss_for_known_server()
@@ -855,7 +855,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
         Returns True only when disk holds a pair that is BOTH different from
         the one we just failed with AND still live. That is the signature of
-        a writer outside the fence (an interactive ``hermes mcp login`` or a
+        a writer outside the fence (an interactive ``pantheon mcp login`` or a
         pre-fence Hermes) having rotated the grant between our read and our
         POST -- a recoverable race, not a dead credential.
 
@@ -1023,7 +1023,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             f"server advertises no registration_endpoint), so the SDK's fallback would POST {expected} and fail "
             "(Google's hosted Gmail/Drive MCP servers and similar providers return 404 for it). Create an OAuth "
             "client for this provider and add it under config.yaml mcp_servers.<name>.oauth (client_id, "
-            f"client_secret), then run `hermes mcp login {name}`."
+            f"client_secret), then run `pantheon mcp login {name}`."
         )
 
     async def _drive_sdk_auth_flow(self, request):
@@ -1164,7 +1164,7 @@ class MCPOAuthManager:
         if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
             raise OAuthNonInteractiveError(
                 f"MCP OAuth for '{server_name}': non-interactive environment and no cached tokens found. "
-                f"Run `hermes mcp login {server_name}` interactively first to complete initial authorization."
+                f"Run `pantheon mcp login {server_name}` interactively first to complete initial authorization."
             )
         return _HERMES_PROVIDER_CLS(
             server_name=server_name,

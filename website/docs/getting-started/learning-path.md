@@ -13,7 +13,7 @@ If you haven't installed Hermes Agent yet, begin with the [Installation guide](.
 :::
 
 :::tip First-time provider setup
-Run `hermes model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
+Run `pantheon model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
 :::
 
 ## How to Use This Page

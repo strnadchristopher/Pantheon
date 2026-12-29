@@ -29,27 +29,27 @@ description: "配置 Hermes Agent — config.yaml、providers、模型、API 密
 ## 管理配置
 
 ```bash
-hermes config              # 查看当前配置
-hermes config edit         # 在编辑器中打开 config.yaml
-hermes config set KEY VAL  # 设置特定值
-hermes config check        # 检查缺失选项（更新后使用）
-hermes config migrate      # 交互式添加缺失选项
+pantheon config              # 查看当前配置
+pantheon config edit         # 在编辑器中打开 config.yaml
+pantheon config set KEY VAL  # 设置特定值
+pantheon config check        # 检查缺失选项（更新后使用）
+pantheon config migrate      # 交互式添加缺失选项
 
 # 示例：
-hermes config set model anthropic/claude-opus-4
-hermes config set terminal.backend docker
-hermes config set OPENROUTER_API_KEY sk-or-...  # 保存到 .env
+pantheon config set model anthropic/claude-opus-4
+pantheon config set terminal.backend docker
+pantheon config set OPENROUTER_API_KEY sk-or-...  # 保存到 .env
 ```
 
 :::tip
-`hermes config set` 命令会自动将值路由到正确的文件 —— API 密钥保存到 `.env`，其他所有内容保存到 `config.yaml`。
+`pantheon config set` 命令会自动将值路由到正确的文件 —— API 密钥保存到 `.env`，其他所有内容保存到 `config.yaml`。
 :::
 
 ## 配置优先级
 
 设置按以下顺序解析（优先级从高到低）：
 
-1. **CLI 参数** —— 例如 `hermes chat --model anthropic/claude-sonnet-4`（单次调用覆盖）
+1. **CLI 参数** —— 例如 `pantheon chat --model anthropic/claude-sonnet-4`（单次调用覆盖）
 2. **`~/.hermes/config.yaml`** —— 所有非机密设置的主配置文件
 3. **`~/.hermes/.env`** —— 环境变量的回退；机密（API 密钥、token、密码）**必须**放这里
 4. **内置默认值** —— 未设置任何内容时的硬编码安全默认值
@@ -60,23 +60,23 @@ hermes config set OPENROUTER_API_KEY sk-or-...  # 保存到 .env
 
 ### Hermes 写入的凭据
 
-当 Hermes 自身为某个配置字段写入凭据时，值保存到当前智能体的 `.env`，`config.yaml` 中只写入对它的引用。适用于对下列字段执行的 `hermes config set`、dashboard / 桌面端的模型与辅助模型选择器，以及 `hermes model` 的自定义端点和辅助模型流程：
+当 Hermes 自身为某个配置字段写入凭据时，值保存到当前智能体的 `.env`，`config.yaml` 中只写入对它的引用。适用于对下列字段执行的 `pantheon config set`、dashboard / 桌面端的模型与辅助模型选择器，以及 `pantheon model` 的自定义端点和辅助模型流程：
 
 | 字段 | `.env` 中的变量名 | `config.yaml` 中保存 |
 |---|---|---|
-| `model.api_key`（`hermes config set`） | `HERMES_MODEL_API_KEY` | `${HERMES_MODEL_API_KEY}` |
+| `model.api_key`（`pantheon config set`） | `HERMES_MODEL_API_KEY` | `${HERMES_MODEL_API_KEY}` |
 | dashboard 中选择的自定义端点的 `model.api_key` | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `${...}` |
 | `auxiliary.<task>.api_key` | `AUXILIARY_<TASK>_API_KEY` | `${AUXILIARY_<TASK>_API_KEY}` |
 | `delegation.api_key` | `HERMES_DELEGATION_API_KEY` | `${HERMES_DELEGATION_API_KEY}` |
 | 新增的 `custom_providers` 条目 | `HERMES_CUSTOM_<HOST>[_<PORT>][_<PATH>]_<HASH>_API_KEY` | `key_env: <该变量名>` |
-| `custom_providers.<N>.api_key`（`hermes config set`） | 该条目的 `HERMES_CUSTOM_..._API_KEY`（没有 `base_url` 的条目按名称：`HERMES_PROVIDER_<NAME>_<HASH>_API_KEY`） | `${...}` |
-| `providers.<name>.api_key`（`hermes config set`）、dashboard 自定义端点条目 | `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY` | `${...}` |
+| `custom_providers.<N>.api_key`（`pantheon config set`） | 该条目的 `HERMES_CUSTOM_..._API_KEY`（没有 `base_url` 的条目按名称：`HERMES_PROVIDER_<NAME>_<HASH>_API_KEY`） | `${...}` |
+| `providers.<name>.api_key`（`pantheon config set`）、dashboard 自定义端点条目 | `HERMES_PROVIDER_<NAME>_<HASH>_API_KEY` | `${...}` |
 
-路径部分只在不是 `/v1` 时才加入变量名。不全是小写的插件任务键（如 `My_Task`）也会追加 `_<HASH>`，因此不会与 `my_task` 共用变量。`<HASH>` 是由完整端点 URL（或提供商名称）计算出的 8 位十六进制字符，因此名称相近的端点（如 `my-host.com` 与 `my.host.com`）不会共用同一个变量。若 `config.yaml` 中另一个端点已读取某个变量且其值不同，Hermes 会拒绝覆盖它。以引用形式输入的值（`hermes config set model.api_key '${MY_KEY}'`）按原样保存。这些变量总会从终端和子进程环境中移除，即使 `env_passthrough` 列出了它们或启用了 `inherit_credentials`。使用远程配置后端时（不同主机之间不共享 `.env`），值按原样保存。
+路径部分只在不是 `/v1` 时才加入变量名。不全是小写的插件任务键（如 `My_Task`）也会追加 `_<HASH>`，因此不会与 `my_task` 共用变量。`<HASH>` 是由完整端点 URL（或提供商名称）计算出的 8 位十六进制字符，因此名称相近的端点（如 `my-host.com` 与 `my.host.com`）不会共用同一个变量。若 `config.yaml` 中另一个端点已读取某个变量且其值不同，Hermes 会拒绝覆盖它。以引用形式输入的值（`pantheon config set model.api_key '${MY_KEY}'`）按原样保存。这些变量总会从终端和子进程环境中移除，即使 `env_passthrough` 列出了它们或启用了 `inherit_credentials`。使用远程配置后端时（不同主机之间不共享 `.env`），值按原样保存。
 
 正在运行的网关会在每轮开始时重新读取 `.env`，因此下一条消息无需重启即可使用新保存的密钥。只在启动时读取 `.env`、且不由网关轮次驱动的进程，需要执行 `/reload` 或重启后才会读取新密钥；在此之前，刚保存密钥的辅助任务会把未展开的 `${VAR}` 文本当作密钥发送。
 
-`config.yaml` 中已有的内联凭据仍然有效，不会被迁移，但不推荐使用。可用 `hermes config set <字段> <值>` 手动迁移，它会把值改写为引用。
+`config.yaml` 中已有的内联凭据仍然有效，不会被迁移，但不推荐使用。可用 `pantheon config set <字段> <值>` 手动迁移，它会把值改写为引用。
 
 ## 环境变量替换
 
@@ -143,7 +143,7 @@ terminal:
 ```
 
 :::warning
-Agent 拥有与您的用户账户相同的文件系统访问权限。使用 `hermes tools` 禁用不需要的工具，或切换到 Docker 进行沙箱隔离。
+Agent 拥有与您的用户账户相同的文件系统访问权限。使用 `pantheon tools` 禁用不需要的工具，或切换到 Docker 进行沙箱隔离。
 :::
 
 ### Docker 后端
@@ -279,13 +279,13 @@ python -c "import pm; pm.sync_venv(['vercel'], explicit=True)"
 对于一次性本地开发，Hermes 也接受短期 Vercel OIDC token：
 
 ```bash
-VERCEL_OIDC_TOKEN="$(vc project token <project-name>)" hermes chat
+VERCEL_OIDC_TOKEN="$(vc project token <project-name>)" pantheon chat
 ```
 
 在已链接的 Vercel 项目目录中，可以省略项目名称：
 
 ```bash
-VERCEL_OIDC_TOKEN="$(vc project token)" hermes chat
+VERCEL_OIDC_TOKEN="$(vc project token)" pantheon chat
 ```
 
 OIDC token 是短期的，不应作为文档化的部署路径使用。
@@ -324,9 +324,9 @@ terminal:
 如果终端命令立即失败或终端工具报告为已禁用：
 
 - **Local** —— 无特殊要求。入门时最安全的默认选项。
-- **Docker** —— 运行 `docker version` 验证 Docker 是否正常工作。如果失败，修复 Docker 或执行 `hermes config set terminal.backend local`。
+- **Docker** —— 运行 `docker version` 验证 Docker 是否正常工作。如果失败，修复 Docker 或执行 `pantheon config set terminal.backend local`。
 - **SSH** —— `TERMINAL_SSH_HOST` 和 `TERMINAL_SSH_USER` 都必须设置。如果缺少任一项，Hermes 会记录清晰的错误。
-- **Modal** —— 直连 Modal 需要 `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`，或单智能体 Hermes 的 `~/.modal.toml`；多路复用 gateway 上被路由的智能体需要在自己的 `.env`（或密钥来源）中设置这两个 token。托管 Modal 改用 Nous 工具 gateway。运行 `hermes doctor` 检查。
+- **Modal** —— 直连 Modal 需要 `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`，或单智能体 Hermes 的 `~/.modal.toml`；多路复用 gateway 上被路由的智能体需要在自己的 `.env`（或密钥来源）中设置这两个 token。托管 Modal 改用 Nous 工具 gateway。运行 `pantheon doctor` 检查。
 - **Daytona** —— 需要 `DAYTONA_API_KEY`。Daytona SDK 处理服务器 URL 配置。
 - **Singularity** —— 需要 `$PATH` 中有 `apptainer` 或 `singularity`。HPC 集群上常见。
 
@@ -391,7 +391,7 @@ terminal:
     - "NPM_TOKEN"
 ```
 
-Hermes 首先从您当前的 shell 解析每个列出的变量，然后回退到通过 `hermes config set` 保存的 `~/.hermes/.env`。
+Hermes 首先从您当前的 shell 解析每个列出的变量，然后回退到通过 `pantheon config set` 保存的 `~/.hermes/.env`。
 
 :::warning
 `docker_forward_env` 中列出的任何内容都会对容器内运行的命令可见。只转发您愿意暴露给终端会话的凭据。
@@ -450,7 +450,7 @@ terminal:
 禁用：
 
 ```bash
-hermes config set terminal.persistent_shell false
+pantheon config set terminal.persistent_shell false
 ```
 
 **跨命令保持的内容：**
@@ -491,14 +491,14 @@ skills:
 
 **技能设置的工作原理：**
 
-- `hermes config migrate` 扫描所有已启用的技能，找到未配置的设置，并提供提示
-- `hermes config show` 在"技能设置"下显示所有技能设置及其所属技能
+- `pantheon config migrate` 扫描所有已启用的技能，找到未配置的设置，并提供提示
+- `pantheon config show` 在"技能设置"下显示所有技能设置及其所属技能
 - 技能加载时，其解析的配置值会自动注入到技能上下文中
 
 **手动设置值：**
 
 ```bash
-hermes config set skills.config.myplugin.path ~/myplugin-data
+pantheon config set skills.config.myplugin.path ~/myplugin-data
 ```
 
 有关在您自己的技能中声明配置设置的详细信息，请参阅[创建技能 — 配置设置](../developer-guide/creating-skills.md#config-settings-configyaml)。
@@ -584,7 +584,7 @@ agent:
     - web          # 任何地方都不使用 web_search / web_extract
 ```
 
-这在每个平台的工具配置（由 `hermes tools` 写入的 `platform_toolsets`）**之后**应用，因此此处列出的工具集始终被删除 —— 即使平台的已保存配置仍然列出它。当您希望有一个"到处关闭 X"的单一开关而不是编辑 `hermes tools` UI 中的 15+ 个平台行时，请使用此选项。
+这在每个平台的工具配置（由 `pantheon tools` 写入的 `platform_toolsets`）**之后**应用，因此此处列出的工具集始终被删除 —— 即使平台的已保存配置仍然列出它。当您希望有一个"到处关闭 X"的单一开关而不是编辑 `pantheon tools` UI 中的 15+ 个平台行时，请使用此选项。
 
 留空列表或省略键不会产生任何效果。
 
@@ -593,7 +593,7 @@ agent:
 启用隔离的 git worktree，以便在同一仓库上并行运行多个 agent：
 
 ```yaml
-worktree: true    # 始终创建 worktree（与 hermes -w 相同）
+worktree: true    # 始终创建 worktree（与 pantheon -w 相同）
 # worktree: false # 默认 —— 仅在传递 -w 标志时
 ```
 
@@ -725,7 +725,7 @@ context:
   engine: "lcm"          # 必须与插件名称匹配
 ```
 
-插件引擎**永远不会自动激活** —— 您必须将 `context.engine` 显式设置为插件名称。可用引擎可以通过 `hermes plugins` → Provider Plugins → Context Engine 浏览和选择。
+插件引擎**永远不会自动激活** —— 您必须将 `context.engine` 显式设置为插件名称。可用引擎可以通过 `pantheon plugins` → Provider Plugins → Context Engine 浏览和选择。
 
 有关内存插件的类似单选系统，请参阅[内存 Providers](./features/memory-providers.md)。
 
@@ -805,7 +805,7 @@ credential_pool_strategies:
 
 当活跃 provider 支持时，Hermes 自动开启跨会话 prompt 缓存 —— 无需用户配置。
 
-对于**原生 Anthropic**、**OpenRouter** 和 **Nous Portal** 上的 Claude，Hermes 在系统提示词和技能块上附加带有 1 小时 TTL（`ttl: "1h"`）的 `cache_control` 断点。在新鲜的一小时内首次发送时按完整输入费率计费；同一小时内任何会话的后续发送以折扣缓存读取费率从缓存中提取。这意味着系统提示词、加载的技能内容以及任何长上下文包含的早期部分在第一个小时内跨 `hermes` 会话和分叉子 agent 被重用。
+对于**原生 Anthropic**、**OpenRouter** 和 **Nous Portal** 上的 Claude，Hermes 在系统提示词和技能块上附加带有 1 小时 TTL（`ttl: "1h"`）的 `cache_control` 断点。在新鲜的一小时内首次发送时按完整输入费率计费；同一小时内任何会话的后续发送以折扣缓存读取费率从缓存中提取。这意味着系统提示词、加载的技能内容以及任何长上下文包含的早期部分在第一个小时内跨 `pantheon` 会话和分叉子 agent 被重用。
 
 Qwen Cloud（阿里巴巴 DashScope）上游将缓存 TTL 限制为 5 分钟，因此 Hermes 在那里使用 5 分钟断点 TTL。其他通过第三方的 Claude 路径（AWS Bedrock、Azure Foundry）回退到 provider 自己的缓存默认值。xAI Grok 使用单独的会话固定对话 ID 机制 —— 参阅 [xAI prompt 缓存](../integrations/providers.md#xai-grok--responses-api--prompt-caching)。
 
@@ -813,7 +813,7 @@ Qwen Cloud（阿里巴巴 DashScope）上游将缓存 TTL 限制为 5 分钟，�
 
 ## 辅助模型 {#auxiliary-models}
 
-Hermes 使用"辅助"模型处理图像分析、浏览器截图分析、会话标题生成和上下文压缩等附带任务。默认情况下（`auxiliary.*.provider: "auto"`），Hermes 将每个辅助任务路由到您的**主聊天模型** —— 与您在 `hermes model` 中选择的相同 provider/模型。您无需配置任何内容即可开始，但请注意，在昂贵的推理模型（Opus、MiniMax M2.7 等）上，辅助任务会增加显著成本。如果您希望无论主模型如何都使用便宜且快速的附带任务，请显式设置 `auxiliary.<task>.provider` 和 `auxiliary.<task>.model`（例如，在 OpenRouter 上使用 Gemini Flash 进行视觉分析）。（网页提取不是辅助任务：`web_extract` 和浏览器快照会确定性截断长内容，并将完整文本存储供 `read_file` 分页读取 —— 不涉及 LLM。）
+Hermes 使用"辅助"模型处理图像分析、浏览器截图分析、会话标题生成和上下文压缩等附带任务。默认情况下（`auxiliary.*.provider: "auto"`），Hermes 将每个辅助任务路由到您的**主聊天模型** —— 与您在 `pantheon model` 中选择的相同 provider/模型。您无需配置任何内容即可开始，但请注意，在昂贵的推理模型（Opus、MiniMax M2.7 等）上，辅助任务会增加显著成本。如果您希望无论主模型如何都使用便宜且快速的附带任务，请显式设置 `auxiliary.<task>.provider` 和 `auxiliary.<task>.model`（例如，在 OpenRouter 上使用 Gemini Flash 进行视觉分析）。（网页提取不是辅助任务：`web_extract` 和浏览器快照会确定性截断长内容，并将完整文本存储供 `read_file` 分页读取 —— 不涉及 LLM。）
 
 :::note 为什么 "auto" 使用您的主模型
 早期版本将聚合器用户（OpenRouter、Nous Portal）分流到便宜的 provider 端默认值。这令人惊讶 —— 付费购买聚合器订阅的用户会看到不同的模型处理其辅助流量。`auto` 现在对所有人使用主模型，`config.yaml` 中的每任务覆盖仍然优先（见下方[完整辅助配置参考](#full-auxiliary-config-reference)）。
@@ -821,10 +821,10 @@ Hermes 使用"辅助"模型处理图像分析、浏览器截图分析、会话�
 
 ### 交互式配置辅助模型
 
-无需手动编辑 YAML，运行 `hermes model` 并从菜单中选择**"配置辅助模型"**。您将获得交互式的每任务选择器：
+无需手动编辑 YAML，运行 `pantheon model` 并从菜单中选择**"配置辅助模型"**。您将获得交互式的每任务选择器：
 
 ```
-$ hermes model
+$ pantheon model
 → Configure auxiliary models
 
 [ ] vision               currently: auto / main model
@@ -865,11 +865,11 @@ Hermes 中的每个模型槽位 —— 辅助任务、压缩、回退 —— 使
 辅助任务的可用 providers：`auto`、`main`，以及[provider 注册表](../reference/environment-variables.md)中的任何 provider —— `openrouter`、`nous`、`openai-codex`、`anthropic`、`gemini`、`qwen-oauth`、`zai`、`kimi-coding`、`kimi-coding-cn`、`minimax`、`minimax-cn`、`minimax-oauth`、`deepseek`、`nvidia`、`xai`、`xai-oauth`、`ollama-cloud`、`alibaba`、`bedrock`、`huggingface`、`arcee`、`xiaomi`、`kilocode`、`opencode-zen`、`opencode-go`、`ai-gateway`、`azure-foundry` —— 或您 `custom_providers` 列表中任何命名的自定义 provider（例如 `provider: "beans"`）。
 
 :::tip MiniMax OAuth
-`minimax-oauth` 通过浏览器 OAuth 登录（无需 API 密钥）。运行 `hermes model` 并选择 **MiniMax (OAuth)** 进行认证。辅助任务自动使用 `MiniMax-M2.7-highspeed`。参阅 [MiniMax OAuth 指南](../guides/minimax-oauth.md)。
+`minimax-oauth` 通过浏览器 OAuth 登录（无需 API 密钥）。运行 `pantheon model` 并选择 **MiniMax (OAuth)** 进行认证。辅助任务自动使用 `MiniMax-M2.7-highspeed`。参阅 [MiniMax OAuth 指南](../guides/minimax-oauth.md)。
 :::
 
 :::tip xAI Grok OAuth
-`xai-oauth` 通过浏览器 OAuth 为 SuperGrok 和 X Premium+ 订阅者登录（无需 API 密钥）。运行 `hermes model` 并选择 **xAI Grok OAuth (SuperGrok / Premium+)** 进行认证。相同的 OAuth token 可重用于每个直接到 xAI 的接口（聊天、辅助任务、TTS、图像生成、视频生成、转录）。参阅 [xAI Grok OAuth 指南](../guides/xai-grok-oauth.md)，如果 Hermes 在远程主机上，请参阅 [SSH/远程主机上的 OAuth](../guides/oauth-over-ssh.md)。
+`xai-oauth` 通过浏览器 OAuth 为 SuperGrok 和 X Premium+ 订阅者登录（无需 API 密钥）。运行 `pantheon model` 并选择 **xAI Grok OAuth (SuperGrok / Premium+)** 进行认证。相同的 OAuth token 可重用于每个直接到 xAI 的接口（聊天、辅助任务、TTS、图像生成、视频生成、转录）。参阅 [xAI Grok OAuth 指南](../guides/xai-grok-oauth.md)，如果 Hermes 在远程主机上，请参阅 [SSH/远程主机上的 OAuth](../guides/oauth-over-ssh.md)。
 :::
 
 :::warning `"main"` 仅用于辅助任务
@@ -920,7 +920,7 @@ auxiliary:
     api_key: ""
     timeout: 30
 
-  # Kanban 分类规格说明器 —— `hermes kanban specify <id>`（或
+  # Kanban 分类规格说明器 —— `pantheon kanban specify <id>`（或
   # 仪表板上 Triage 列卡片的 ✨ Specify 按钮）使用此
   # 槽位将单行描述扩展为具体规格并将
   # 任务提升到 `todo`。便宜快速的模型在这里效果很好；规格扩展
@@ -1015,11 +1015,11 @@ AUXILIARY_VISION_MODEL=openai/gpt-4o
 |----------|-------------|-------------|
 | `"auto"` | 最佳可用（默认）。Vision 尝试 OpenRouter → Nous → Codex。 | — |
 | `"openrouter"` | 强制 OpenRouter —— 路由到任何模型（Gemini、GPT-4o、Claude 等） | `OPENROUTER_API_KEY` |
-| `"nous"` | 强制 Nous Portal | `hermes auth` |
-| `"codex"` | 强制 Codex OAuth（ChatGPT 账户）。请显式设置 `model`（例如 `gpt-6-sol`）。 | `hermes model` → ChatGPT or Codex Subscription |
-| `"minimax-oauth"` | 强制 MiniMax OAuth（浏览器登录，无需 API 密钥）。辅助任务使用 MiniMax-M2.7-highspeed。 | `hermes model` → MiniMax (OAuth) |
-| `"xai-oauth"` | 强制 xAI Grok OAuth（SuperGrok 或 X Premium+ 订阅者的浏览器登录，无需 API 密钥）。相同的 OAuth token 涵盖聊天、TTS、图像、视频和转录。 | `hermes model` → xAI Grok OAuth (SuperGrok / Premium+) |
-| `"main"` | 使用您的活跃自定义/主端点。可以来自 `OPENAI_BASE_URL` + `OPENAI_API_KEY` 或通过 `hermes model` / `config.yaml` 保存的自定义端点。适用于 OpenAI、本地模型或任何 OpenAI 兼容 API。**仅限辅助任务 —— 对 `model.provider` 无效。** | 自定义端点凭据 + 基础 URL |
+| `"nous"` | 强制 Nous Portal | `pantheon auth` |
+| `"codex"` | 强制 Codex OAuth（ChatGPT 账户）。请显式设置 `model`（例如 `gpt-6-sol`）。 | `pantheon model` → ChatGPT or Codex Subscription |
+| `"minimax-oauth"` | 强制 MiniMax OAuth（浏览器登录，无需 API 密钥）。辅助任务使用 MiniMax-M2.7-highspeed。 | `pantheon model` → MiniMax (OAuth) |
+| `"xai-oauth"` | 强制 xAI Grok OAuth（SuperGrok 或 X Premium+ 订阅者的浏览器登录，无需 API 密钥）。相同的 OAuth token 涵盖聊天、TTS、图像、视频和转录。 | `pantheon model` → xAI Grok OAuth (SuperGrok / Premium+) |
+| `"main"` | 使用您的活跃自定义/主端点。可以来自 `OPENAI_BASE_URL` + `OPENAI_API_KEY` 或通过 `pantheon model` / `config.yaml` 保存的自定义端点。适用于 OpenAI、本地模型或任何 OpenAI 兼容 API。**仅限辅助任务 —— 对 `model.provider` 无效。** | 自定义端点凭据 + 基础 URL |
 
 当您希望附带任务绕过默认路由器时，主 provider 目录中的直接 API 密钥 providers 也在这里工作。配置 `GMI_API_KEY` 后，`gmi` 有效：
 
@@ -1080,7 +1080,7 @@ model:
   provider: minimax-oauth
   base_url: https://api.minimax.io/anthropic
 ```
-运行 `hermes model` 并选择 **MiniMax (OAuth)** 自动登录并设置此项。对于中国区域，基础 URL 将是 `https://api.minimaxi.com/anthropic`。完整演练请参阅 [MiniMax OAuth 指南](../guides/minimax-oauth.md)。
+运行 `pantheon model` 并选择 **MiniMax (OAuth)** 自动登录并设置此项。对于中国区域，基础 URL 将是 `https://api.minimaxi.com/anthropic`。完整演练请参阅 [MiniMax OAuth 指南](../guides/minimax-oauth.md)。
 
 **使用本地/自托管模型：**
 ```yaml
@@ -1114,7 +1114,7 @@ auxiliary:
 压缩和回退模型设置仅限 config.yaml。（`AUXILIARY_WEB_EXTRACT_*` 变量已废弃 —— 网页提取不再使用辅助 LLM。）
 
 :::tip
-运行 `hermes config` 查看您当前的辅助模型设置。覆盖仅在与默认值不同时显示。
+运行 `pantheon config` 查看您当前的辅助模型设置。覆盖仅在与默认值不同时显示。
 :::
 
 ### 原生视觉嵌入预算（顶层 `vision:`）
@@ -1471,7 +1471,7 @@ quick_commands:
     command: df -h /
   update:
     type: exec
-    command: hermes update
+    command: pantheon update
   gpu:
     type: exec
     command: nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader
@@ -1521,7 +1521,7 @@ code_execution:
 
 ## Web 搜索后端
 
-`web_search` 和 `web_extract` 工具支持五种后端 provider。在 `config.yaml` 中或通过 `hermes tools` 配置后端：
+`web_search` 和 `web_extract` 工具支持五种后端 provider。在 `config.yaml` 中或通过 `pantheon tools` 配置后端：
 
 ```yaml
 web:
@@ -1564,7 +1564,7 @@ browser:
   executable_path: ""            # 覆盖 Chromium 程序；"" = 打包的 Chromium
   user_data_dir: ""              # 所有会话共享的持久 profile；"" = 每个会话使用全新 profile
   chromium_args: []              # 额外的 Chromium 命令行参数，例如 ["--lang=de-DE"]
-  # 云端浏览器选择（由 `hermes tools` → Browser Automation 写入）
+  # 云端浏览器选择（由 `pantheon tools` → Browser Automation 写入）
   cloud_provider: local          # local | browserbase | browser-use | firecrawl | nous | <提供商插件>；未设置 = 根据凭据自动检测
   auto_local_for_private_urls: true  # 使用云端提供商时，在本地 Chromium 中打开 LAN/localhost URL
   allow_private_urls: false      # 允许私有/内部地址（localhost、192.168.x.x 等）
@@ -1577,9 +1577,9 @@ browser:
   dialog_timeout_s: 300          # must_respond 下的安全自动关闭（秒）
 ```
 
-**可执行文件解析顺序。** Hermes 启动它找到的第一个 Chromium：`browser.executable_path` → Hermes 包管理器安装的 Chromium（`hermes pm install chromium`）→ `/etc/hermes/chromium-executable-path`（官方 Docker 镜像）→ `PATH` 上的系统 `chromium` / `chromium-browser`（Termux 以及没有打包构建的平台）。都找不到时，浏览器工具会给出提示，而不是静默失败。
+**可执行文件解析顺序。** Hermes 启动它找到的第一个 Chromium：`browser.executable_path` → Hermes 包管理器安装的 Chromium（`pantheon pm install chromium`）→ `/etc/hermes/chromium-executable-path`（官方 Docker 镜像）→ `PATH` 上的系统 `chromium` / `chromium-browser`（Termux 以及没有打包构建的平台）。都找不到时，浏览器工具会给出提示，而不是静默失败。
 
-**关闭浏览功能。** 浏览器没有配置开关：通过 `hermes tools`（或 `hermes tools disable browser [--platform NAME]`）禁用 `browser` 工具集。
+**关闭浏览功能。** 浏览器没有配置开关：通过 `pantheon tools`（或 `pantheon tools disable browser [--platform NAME]`）禁用 `browser` 工具集。
 
 **对话框策略：**
 
@@ -1589,7 +1589,7 @@ browser:
 
 完整对话框工作流请参阅[浏览器功能页面](./features/browser.md#browser_dialog)。
 
-**已移除的键（自动迁移）。** `browser.backend` 已移除——`browser_exec` 是唯一的浏览器路径。旧的 `backend: "off"` 会在更新时被删除，并一次性提示改为禁用 `browser` 工具集；其他值会被静默删除。`snapshot_threshold`、`record_sessions`、`allow_unsafe_evaluate` 和 `restrict_evaluate` 属于已移除的内置浏览器工具，不再生效。`browser.camofox.*` 键由 Camofox 插件（`hermes plugins install camofox`）读取，而非核心。旧的 `AGENT_BROWSER_*` 环境变量不再被读取；更新时，若对应键未设置，会把智能体的 `.env` 中的值复制过去（`AGENT_BROWSER_EXECUTABLE_PATH` → `executable_path`、`AGENT_BROWSER_PROFILE` → `user_data_dir`、`AGENT_BROWSER_ARGS` → `chromium_args`、`AGENT_BROWSER_HEADED` → `headed`、`AGENT_BROWSER_ENGINE` → `engine`）。
+**已移除的键（自动迁移）。** `browser.backend` 已移除——`browser_exec` 是唯一的浏览器路径。旧的 `backend: "off"` 会在更新时被删除，并一次性提示改为禁用 `browser` 工具集；其他值会被静默删除。`snapshot_threshold`、`record_sessions`、`allow_unsafe_evaluate` 和 `restrict_evaluate` 属于已移除的内置浏览器工具，不再生效。`browser.camofox.*` 键由 Camofox 插件（`pantheon plugins install camofox`）读取，而非核心。旧的 `AGENT_BROWSER_*` 环境变量不再被读取；更新时，若对应键未设置，会把智能体的 `.env` 中的值复制过去（`AGENT_BROWSER_EXECUTABLE_PATH` → `executable_path`、`AGENT_BROWSER_PROFILE` → `user_data_dir`、`AGENT_BROWSER_ARGS` → `chromium_args`、`AGENT_BROWSER_HEADED` → `headed`、`AGENT_BROWSER_ENGINE` → `engine`）。
 
 ## 时区
 
@@ -1689,7 +1689,7 @@ approvals:
 
 ```yaml
 checkpoints:
-  enabled: false                 # 启用自动检查点（也可：hermes chat --checkpoints）。默认：false（选择加入）。
+  enabled: false                 # 启用自动检查点（也可：pantheon chat --checkpoints）。默认：false（选择加入）。
   max_snapshots: 20              # 每个目录保留的最大检查点数（默认：20）
 ```
 
@@ -1759,7 +1759,7 @@ Hermes 使用两种不同的上下文范围：
 
 | 上下文 | 默认值 |
 |---------|---------|
-| **CLI（`hermes`）** | 运行命令的当前目录 |
+| **CLI（`pantheon`）** | 运行命令的当前目录 |
 | **消息 gateway** | 主目录 `~`（用 `MESSAGING_CWD` 覆盖） |
 | **Docker / Singularity / Modal / SSH** | 容器或远程机器内用户的主目录 |
 

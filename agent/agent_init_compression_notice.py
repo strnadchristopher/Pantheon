@@ -30,7 +30,7 @@ def offer_codex_native_compaction(agent: Any) -> None:
     host = "" if agent.platform == "cli" else " on the gateway host"
     agent._emit_startup_warning(
         "This profile has Codex native compaction turned off. To let OpenAI compact long chats, "
-        f"run `hermes config set compression.codex_responses_native auto` for this profile{host}. "
+        f"run `pantheon config set compression.codex_responses_native auto` for this profile{host}. "
         "To keep Hermes summaries, leave the setting off."
     )
 
@@ -56,7 +56,7 @@ def _build_codex_gpt5_autoraise_notice(
         f"ℹ Codex {model} caps context at {cap}, so auto-compaction was raised "
         f"to {to_pct}% (from {from_pct}%) to use more of the window before "
         f"summarizing.\n"
-        f"  Opt back out: hermes config set compression.codex_gpt55_autoraise false"
+        f"  Opt back out: pantheon config set compression.codex_gpt55_autoraise false"
     )
 
 

@@ -126,7 +126,7 @@ def test_explanation_persistence_turn_lease_cause_is_specific():
     assert "not saved" in lower
     assert "disk" not in lower
     assert "compression" not in lower
-    assert "hermes doctor" not in lower
+    assert "pantheon doctor" not in lower
 
 
 def test_explanation_persistence_disk_cause_keeps_disk_wording():
@@ -147,7 +147,7 @@ def test_explanation_persistence_corrupt_cause_never_says_free_space():
     )
     lower = out.lower()
     assert "corrupt" in lower
-    assert "hermes doctor" in lower
+    assert "pantheon doctor" in lower
     assert "free some space" not in lower
     assert "full disk" not in lower
 
@@ -185,7 +185,7 @@ def test_explanation_persistence_fts_index_never_advises_recovery():
     assert "restore from a backup" not in lower and "backups/" not in lower
     assert "would have been lost" not in lower
     assert "free" not in lower  # never disk-space advice
-    assert "hermes doctor" in lower
+    assert "pantheon doctor" in lower
 
 
 def test_explanation_persistence_replaced_cause_forbids_inplace_repair():
@@ -208,7 +208,7 @@ def test_deleted_wal_cause_is_plain_first_steps_not_a_forensic_runbook():
         "session_persistence_failed", "deleted_wal"
     ).lower()
     assert "deleted_wal" in PERSISTENCE_ERROR_CAUSES
-    assert "hermes gateway stop" in out and "hermes doctor" in out
+    assert "pantheon gateway stop" in out and "pantheon doctor" in out
     for jargon in ("manifest", "state.db-wal", "sidecar", "header_only", "--inspect-only", "generation"):
         assert jargon not in out, jargon
     assert "~/.hermes" not in out  # display_hermes_home(), never a hardcoded path
@@ -216,7 +216,7 @@ def test_deleted_wal_cause_is_plain_first_steps_not_a_forensic_runbook():
 
 @pytest.mark.parametrize("cause", ["replaced", "deleted_wal", "unknown"])
 def test_persistence_commands_are_pinned_to_the_failing_profile(monkeypatch, tmp_path, cause):
-    """Every copy-pasteable ``hermes`` command in a persistence explanation names the profile
+    """Every copy-pasteable ``pantheon`` command in a persistence explanation names the profile
     whose store failed — a multi-profile backend serves sessions whose state.db is not the
     process default, and a bare ``hermes`` follows the sticky active_profile (#105887). The
     corrupt/fts_index causes already did this; replaced/deleted_wal/default did not."""
@@ -227,8 +227,8 @@ def test_persistence_commands_are_pinned_to_the_failing_profile(monkeypatch, tmp
     assert selector.strip(), "fixture must resolve to a named profile"
     out = AIAgent._format_turn_completion_explanation("session_persistence_failed", cause)
     assert "{profile_arg}" not in out
-    assert f"`hermes {selector}doctor" in out
-    assert "`hermes doctor" not in out and "`hermes gateway" not in out
+    assert f"`pantheon {selector}doctor" in out
+    assert "`pantheon doctor" not in out and "`pantheon gateway" not in out
 
 
 def test_explanation_persistence_unknown_cause_is_neutral():
@@ -241,7 +241,7 @@ def test_explanation_persistence_unknown_cause_is_neutral():
         assert out.strip() != ""
         assert "disk space" not in lower
         assert "full disk" not in lower
-        assert "hermes doctor" in lower
+        assert "pantheon doctor" in lower
         assert "again" in lower
 
 
@@ -249,7 +249,7 @@ def test_explanation_persistence_one_arg_backward_compat():
     """Existing one-arg callers must keep working (optional second param)."""
     out = AIAgent._format_turn_completion_explanation("session_persistence_failed")
     assert out.strip() != ""
-    assert "hermes doctor" in out.lower()
+    assert "pantheon doctor" in out.lower()
 
 
 def test_explanation_cause_ignored_for_other_reasons():

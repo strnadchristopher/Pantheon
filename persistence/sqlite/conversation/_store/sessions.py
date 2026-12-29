@@ -1299,7 +1299,7 @@ def list_sessions_rich(
     ``include_pinned`` back-fills pins the page missed, still obeying the other
     filters except archived: a pin is an explicit keep, so a pinned row stamped
     archived must still return. ``local_created_sources`` restricts ``source='local'``
-    rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``hermes -c`` folder rule."""
+    rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``pantheon -c`` folder rule."""
     holder.flush_for_read()  # rows carry token/cost totals
     where_clauses, params = _session_filter_where(
         exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
@@ -1576,7 +1576,7 @@ def search_sessions(
     skip_launch_stubs: bool = False,
 ) -> list[dict[str, Any]]:
     """Sessions MRU-first with a computed ``last_active``; ``workspace_key`` scopes to one workspace
-    so ``hermes -c``/``--resume`` picks its last session. ``source`` may be one label or several.
+    so ``pantheon -c``/``--resume`` picks its last session. ``source`` may be one label or several.
     ``local_created_sources`` restricts ``source='local'`` rows before LIMIT/OFFSET, and
     ``skip_launch_stubs`` drops empty launch stubs (launch_stub_filter_sql) before it too."""
     where_clauses = [launch_stub_filter_sql(holder)] if skip_launch_stubs else []

@@ -1,5 +1,5 @@
 # Paths Pantheon removed from upstream on purpose: the Electron desktop client and what only it used.
-# `hermes upstream` (hermes_cli/upstream/removed.py) keeps them out of every intake: upstream edits to
+# `pantheon upstream` (hermes_cli/upstream/removed.py) keeps them out of every intake: upstream edits to
 # them are dropped, new upstream files under a listed directory are dropped, and `old -> new` lines
 # carry upstream edits of a file Pantheon kept under a new path. Regenerate after removing more.
 .github/actions/build-termux-deb/

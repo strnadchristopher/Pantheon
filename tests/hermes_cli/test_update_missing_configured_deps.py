@@ -92,7 +92,7 @@ def test_update_names_missing_configured_features_from_selected_child(configured
     out = capfd.readouterr().out
     assert "fail to load them on restart" in out
     assert "Microsoft Teams" in out and "MCP servers" in out
-    assert "hermes setup" in out and "hermes pm" in out
+    assert "pantheon setup" in out and "pantheon pm" in out
     target = json.loads(next(line.removeprefix("TARGET=") for line in out.splitlines() if line.startswith("TARGET=")))
     assert Path(target["prefix"]) == selected
     assert Path(target["python"]).parent.parent == selected
@@ -150,7 +150,7 @@ def test_update_installs_the_extras_configured_features_need(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize(("profile_mode", "env_mode", "rows"), [
     ("off", "required", []),  # the profile turned E2EE off: no python-olm build, nothing missing
-    ("required", "off", [("Matrix", "hermes pm install --extra matrix-e2ee", "matrix-e2ee")]),
+    ("required", "off", [("Matrix", "pantheon pm install --extra matrix-e2ee", "matrix-e2ee")]),
 ])
 def test_update_installs_matrix_e2ee_by_the_profiles_own_mode(monkeypatch, tmp_path, profile_mode, env_mode, rows):
     """#139398: the updater picks Matrix's extras with the E2EE mode its adapter connects with
@@ -207,4 +207,4 @@ def test_plain_matrix_beside_a_kept_python_olm_still_installs_the_e2ee_extra(mon
     monkeypatch.setattr(sys, "meta_path", [_NotInstalled(absent), *sys.meta_path])
 
     assert repair._configured_features_missing_deps() == [
-        ("Matrix", "hermes pm install --extra matrix-e2ee", "matrix-e2ee")]
+        ("Matrix", "pantheon pm install --extra matrix-e2ee", "matrix-e2ee")]

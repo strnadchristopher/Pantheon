@@ -33,7 +33,7 @@ export const refusedUrlPlans = {
           "supervisor": "systemd",
           "unit": "hermes-dashboard.service",
           "pid": 4242,
-          "instructions": "The backend is a systemd SYSTEM unit: this command changes no system unit, and hermes -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
+          "instructions": "The backend is a systemd SYSTEM unit: this command changes no system unit, and pantheon -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
           "steps": []
         }
       ],
@@ -44,7 +44,7 @@ export const refusedUrlPlans = {
         "Backend migration plan (dry run — nothing changed)",
         "  home:          /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_refused_url0/hermes-home",
         "  ✗ systemd hermes-dashboard.service cannot be migrated automatically. Nothing changed.",
-        "    The backend is a systemd SYSTEM unit: this command changes no system unit, and hermes -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
+        "    The backend is a systemd SYSTEM unit: this command changes no system unit, and pantheon -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
         "    Steps, in this order (one command per line):",
         "",
         "  ✗ Blockers (nothing will be changed):",
@@ -80,8 +80,8 @@ export const refusedUrlPlans = {
     },
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   },
   "forced": {
@@ -110,7 +110,7 @@ export const refusedUrlPlans = {
           "supervisor": "systemd",
           "unit": "hermes-dashboard.service",
           "pid": 4242,
-          "instructions": "The backend is a systemd SYSTEM unit: this command changes no system unit, and hermes -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
+          "instructions": "The backend is a systemd SYSTEM unit: this command changes no system unit, and pantheon -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
           "steps": []
         }
       ],
@@ -121,7 +121,7 @@ export const refusedUrlPlans = {
         "Backend migration plan (dry run — nothing changed)",
         "  home:          /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_refused_url0/hermes-home",
         "  ✗ systemd hermes-dashboard.service cannot be migrated automatically. Nothing changed.",
-        "    The backend is a systemd SYSTEM unit: this command changes no system unit, and hermes -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
+        "    The backend is a systemd SYSTEM unit: this command changes no system unit, and pantheon -p default cannot run as root on a per-user install. Run the steps below as yourself; only the one `sudo systemctl` line needs root.",
         "    Steps, in this order (one command per line):",
         "",
         "  ✗ Blockers (nothing will be changed):",
@@ -157,8 +157,8 @@ export const refusedUrlPlans = {
     },
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   }
 };
@@ -193,8 +193,8 @@ export const relativeLauncherStatus = {
   "now": 1795209898.741727,
   "profile": "default",
   "commands": {
-    "status": "hermes -p default gateway migrate --backends --status",
-    "restore": "hermes -p default gateway migrate --backends --restore"
+    "status": "pantheon -p default gateway migrate --backends --status",
+    "restore": "pantheon -p default gateway migrate --backends --restore"
   }
 };
 
@@ -249,8 +249,8 @@ export const lateTurnStatus = {
     "now": 1795209897.6841922,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   },
   "unknown": {
@@ -303,8 +303,8 @@ export const lateTurnStatus = {
     "now": 1795209897.8841934,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   }
 };
@@ -353,10 +353,10 @@ export const killedWhileWritingStatus = {
     "started_at": 1795209912.180449,
     "finished_at": 1795209912.7922745,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "the migration stopped while writing /var/tmp/hermes-pytest-1000/r-6k0fwp96/pytest-of-mark/pytest-0/test_killed_while_writing_conf0/hermes-home/config.yaml, so it may hold the migration's changes: compare it with /var/tmp/hermes-pytest-1000/r-6k0fwp96/pytest-of-mark/pytest-0/test_killed_while_writing_conf0/hermes-home/backend_migration/config.yaml.bak and put back by hand what the migration changed, before you start the old backend",
       "/var/tmp/hermes-pytest-1000/r-6k0fwp96/pytest-of-mark/pytest-0/test_killed_while_writing_conf0/hermes-home/.env was restored from its backup (nothing to do for it)",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "systemctl --user enable hermes-dashboard.service",
       "systemctl --user start hermes-dashboard.service"
     ],
@@ -367,8 +367,8 @@ export const killedWhileWritingStatus = {
     "now": 1795209912.9019082,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   },
   "env": {
@@ -414,10 +414,10 @@ export const killedWhileWritingStatus = {
     "started_at": 1795209913.6149676,
     "finished_at": 1795209914.2343907,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "/var/tmp/hermes-pytest-1000/r-6k0fwp96/pytest-of-mark/pytest-0/test_killed_while_writing__env0/hermes-home/config.yaml was restored from its backup (nothing to do for it)",
       "the migration stopped while writing /var/tmp/hermes-pytest-1000/r-6k0fwp96/pytest-of-mark/pytest-0/test_killed_while_writing__env0/hermes-home/.env, so it may hold the migration's changes: compare it with /var/tmp/hermes-pytest-1000/r-6k0fwp96/pytest-of-mark/pytest-0/test_killed_while_writing__env0/hermes-home/backend_migration/env.bak and put back by hand what the migration changed, before you start the old backend",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "systemctl --user enable hermes-dashboard.service",
       "systemctl --user start hermes-dashboard.service"
     ],
@@ -428,8 +428,8 @@ export const killedWhileWritingStatus = {
     "now": 1795209914.3737178,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   }
 };
@@ -450,10 +450,10 @@ export const restoreRefusedStatus = {
     "started_at": 1795209898.007876,
     "finished_at": 1795209898.007876,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "cp /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_env_missing_0/hermes-home/backend_migration/config.yaml.bak /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_env_missing_0/hermes-home/config.yaml",
       "the backup /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_env_missing_0/hermes-home/backend_migration/env.bak of .env is missing or cannot be read: recover it, or put /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_env_missing_0/hermes-home/.env back as it was before the migration by hand, before you start the old backend",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "rm -f /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_env_missing_0/systemd-user/hermes-dashboard.service.d/hermes-migrated.conf && systemctl --user daemon-reload",
       "systemctl --user enable hermes-dashboard.service",
       "systemctl --user start hermes-dashboard.service"
@@ -466,8 +466,8 @@ export const restoreRefusedStatus = {
     "now": 1795209898.0234776,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   },
   "configMissing": {
@@ -485,10 +485,10 @@ export const restoreRefusedStatus = {
     "started_at": 1795209898.158249,
     "finished_at": 1795209898.158249,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "the backup /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_config_missing_0/hermes-home/backend_migration/config.yaml.bak of config.yaml is missing or cannot be read: recover it, or put /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_config_missing_0/hermes-home/config.yaml back as it was before the migration by hand, before you start the old backend",
       "cp /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_config_missing_0/hermes-home/backend_migration/env.bak /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_config_missing_0/hermes-home/.env && chmod 600 /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_config_missing_0/hermes-home/.env",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "rm -f /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_config_missing_0/systemd-user/hermes-dashboard.service.d/hermes-migrated.conf && systemctl --user daemon-reload",
       "systemctl --user enable hermes-dashboard.service",
       "systemctl --user start hermes-dashboard.service"
@@ -501,8 +501,8 @@ export const restoreRefusedStatus = {
     "now": 1795209898.1767595,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   },
   "bothMissing": {
@@ -520,10 +520,10 @@ export const restoreRefusedStatus = {
     "started_at": 1795209898.316791,
     "finished_at": 1795209898.316791,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "the backup /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_both_missing_0/hermes-home/backend_migration/config.yaml.bak of config.yaml is missing or cannot be read: recover it, or put /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_both_missing_0/hermes-home/config.yaml back as it was before the migration by hand, before you start the old backend",
       "the backup /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_both_missing_0/hermes-home/backend_migration/env.bak of .env is missing or cannot be read: recover it, or put /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_both_missing_0/hermes-home/.env back as it was before the migration by hand, before you start the old backend",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "rm -f /var/tmp/hermes-pytest-1000/r-deb5velf/pytest-of-mark/pytest-0/test_restore_both_missing_0/systemd-user/hermes-dashboard.service.d/hermes-migrated.conf && systemctl --user daemon-reload",
       "systemctl --user enable hermes-dashboard.service",
       "systemctl --user start hermes-dashboard.service"
@@ -536,8 +536,8 @@ export const restoreRefusedStatus = {
     "now": 1795209898.3347783,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   }
 };
@@ -559,8 +559,8 @@ export const unknownStateStatus = {
   "now": 1795209898.4772065,
   "profile": "default",
   "commands": {
-    "status": "hermes -p default gateway migrate --backends --status",
-    "restore": "hermes -p default gateway migrate --backends --restore"
+    "status": "pantheon -p default gateway migrate --backends --status",
+    "restore": "pantheon -p default gateway migrate --backends --restore"
   }
 };
 
@@ -615,8 +615,8 @@ export const changedBackendStatus = {
   "now": 1795212431.943505,
   "profile": "default",
   "commands": {
-    "status": "hermes -p default gateway migrate --backends --status",
-    "restore": "hermes -p default gateway migrate --backends --restore"
+    "status": "pantheon -p default gateway migrate --backends --status",
+    "restore": "pantheon -p default gateway migrate --backends --restore"
   }
 };
 
@@ -635,7 +635,7 @@ export const nonFileBackendApply = {
     "ok": false,
     "error": "not_started",
     "message": "HERMES_CONFIG_BACKEND=remote keeps the settings outside config.yaml, but the migration backs up, rolls back and restores only config.yaml, so it needs the file config backend. Move this home by hand with the steps in the docs. Nothing changed.",
-    "status_command": "hermes -p default gateway migrate --backends --status"
+    "status_command": "pantheon -p default gateway migrate --backends --status"
   }
 };
 
@@ -685,10 +685,10 @@ export const exit5BundleStatus = {
     "started_at": 1795213477.5999467,
     "finished_at": 1795213537.6100283,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "cp /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back0/hermes-home/backend_migration/config.yaml.bak /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back0/hermes-home/config.yaml",
       "cp /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back0/hermes-home/backend_migration/env.bak /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back0/hermes-home/.env && chmod 600 /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back0/hermes-home/.env",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "systemctl --user enable hermes-dashboard.service",
       "systemctl --user start hermes-dashboard.service"
     ],
@@ -699,8 +699,8 @@ export const exit5BundleStatus = {
     "now": 1795213537.622485,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   },
   "manual": {
@@ -746,10 +746,10 @@ export const exit5BundleStatus = {
     "started_at": 1795213537.6783073,
     "finished_at": 1795213597.6890085,
     "manual_steps": [
-      "hermes -p default gateway stop",
+      "pantheon -p default gateway stop",
       "cp /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back1/hermes-home/backend_migration/config.yaml.bak /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back1/hermes-home/config.yaml",
       "cp /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back1/hermes-home/backend_migration/env.bak /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back1/hermes-home/.env && chmod 600 /var/tmp/hermes-pytest-1000/r-ua90v9hb/pytest-of-mark/pytest-0/test_bundle_fails_and_old_back1/hermes-home/.env",
-      "hermes -p default gateway uninstall",
+      "pantheon -p default gateway uninstall",
       "start the old backend again the way you started it before (it was pid 4242), so it serves 0.0.0.0:9119 again"
     ],
     "reason": "webapp_bundle failed: the Webapp bundle is still missing after the build: dist/index.html is missing",
@@ -759,8 +759,8 @@ export const exit5BundleStatus = {
     "now": 1795213597.6973193,
     "profile": "default",
     "commands": {
-      "status": "hermes -p default gateway migrate --backends --status",
-      "restore": "hermes -p default gateway migrate --backends --restore"
+      "status": "pantheon -p default gateway migrate --backends --status",
+      "restore": "pantheon -p default gateway migrate --backends --restore"
     }
   }
 };
@@ -784,7 +784,7 @@ export const engineStepStrings = [
   "# copy every HERMES_DASHBOARD_* line from the old launcher's environment, if any, into /h/.env (chmod 600)",
   "# copy every HERMES_DASHBOARD_* line from the old launcher's environment, if any, into /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h/.env (chmod 600)",
   "# copy every HERMES_DASHBOARD_* line from the old launcher's environment, if any, into the Hermes .env (chmod 600)",
-  "# copy the old backend's public URL (dashboard.public_url, or HERMES_DASHBOARD_PUBLIC_URL in its environment) into webapp.public_url: open config.yaml with $env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes config edit",
+  "# copy the old backend's public URL (dashboard.public_url, or HERMES_DASHBOARD_PUBLIC_URL in its environment) into webapp.public_url: open config.yaml with $env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon config edit",
   "# dashboard.public_url is not a URL the gateway accepts (http:// or https://, no credentials, query or fragment): set webapp.public_url yourself (the value is not printed here)",
   "# enable the gateway service there, then run home-manager switch",
   "# enable the gateway service there, then run nixos-rebuild switch or home-manager switch",
@@ -803,59 +803,59 @@ export const engineStepStrings = [
   "# publish the old backend's port on the gateway's container and restart it, so its gateway serves the address",
   "# remove the dashboard: recreate the container without HERMES_DASHBOARD=1, or drop the Compose `dashboard` service and run: docker compose up -d --remove-orphans",
   "# run the next line from your own supervisor (restart on exit and at boot):",
-  "# set the old backend's address: $env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes config set webapp.host HOST, then webapp.port PORT",
-  "# set the old backend's address: HERMES_HOME=/h hermes config set webapp.host HOST, then webapp.port PORT",
+  "# set the old backend's address: $env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon config set webapp.host HOST, then webapp.port PORT",
+  "# set the old backend's address: HERMES_HOME=/h pantheon config set webapp.host HOST, then webapp.port PORT",
   "# stop the old backend (Ctrl+C in its window)",
   "# stop the old backend through its supervisor and keep it from starting at boot",
   "# the gateway takes a few seconds to serve the address: if the next line prints 'The gateway is not running', wait 5 seconds and run it again",
-  "# then by what it prints: 'Gateway is not running' (no service installed) -> $env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes gateway install; 'No gateway process detected' -> $env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes gateway start; 'Gateway process running' or 'Running manually' -> $env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes gateway restart",
-  "# then by what it prints: 'Gateway is not running' (no service installed) -> $env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes gateway install; 'No gateway process detected' -> $env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes gateway start; 'Gateway process running' or 'Running manually' -> $env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes gateway restart",
-  "# then by what it prints: 'Gateway is not running' (no service installed) -> HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes gateway install; 'service is stopped', 'service is not loaded' or 'registered with launchd' -> HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes gateway start; 'service is running', 'supervised by launchd' or 'Running manually' -> HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes gateway restart",
-  "# then by what it prints: 'Gateway is not running' (no service installed) -> HERMES_HOME=/h hermes gateway install; 'service is stopped', 'service is not loaded' or 'registered with launchd' -> HERMES_HOME=/h hermes gateway start; 'service is running', 'supervised by launchd' or 'Running manually' -> HERMES_HOME=/h hermes gateway restart",
-  "# then by what it prints: 'Gateway is not running' (no service installed) -> hermes -p default gateway install; 'No gateway process detected' -> hermes -p default gateway start; 'Gateway process running' or 'Running manually' -> hermes -p default gateway restart",
-  "# then by what it prints: 'Gateway is not running' (no service installed) -> hermes -p default gateway install; 'service is stopped', 'service is not loaded' or 'registered with launchd' -> hermes -p default gateway start; 'service is running', 'supervised by launchd' or 'Running manually' -> hermes -p default gateway restart",
+  "# then by what it prints: 'Gateway is not running' (no service installed) -> $env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon gateway install; 'No gateway process detected' -> $env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon gateway start; 'Gateway process running' or 'Running manually' -> $env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon gateway restart",
+  "# then by what it prints: 'Gateway is not running' (no service installed) -> $env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon gateway install; 'No gateway process detected' -> $env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon gateway start; 'Gateway process running' or 'Running manually' -> $env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon gateway restart",
+  "# then by what it prints: 'Gateway is not running' (no service installed) -> HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon gateway install; 'service is stopped', 'service is not loaded' or 'registered with launchd' -> HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon gateway start; 'service is running', 'supervised by launchd' or 'Running manually' -> HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon gateway restart",
+  "# then by what it prints: 'Gateway is not running' (no service installed) -> HERMES_HOME=/h pantheon gateway install; 'service is stopped', 'service is not loaded' or 'registered with launchd' -> HERMES_HOME=/h pantheon gateway start; 'service is running', 'supervised by launchd' or 'Running manually' -> HERMES_HOME=/h pantheon gateway restart",
+  "# then by what it prints: 'Gateway is not running' (no service installed) -> pantheon -p default gateway install; 'No gateway process detected' -> pantheon -p default gateway start; 'Gateway process running' or 'Running manually' -> pantheon -p default gateway restart",
+  "# then by what it prints: 'Gateway is not running' (no service installed) -> pantheon -p default gateway install; 'service is stopped', 'service is not loaded' or 'registered with launchd' -> pantheon -p default gateway start; 'service is running', 'supervised by launchd' or 'Running manually' -> pantheon -p default gateway restart",
   "# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt",
   "# this Startup-folder entry starts the same command; if it is what starts this backend at sign-in, move it out of the Startup folder (Windows tries to open any file left there, even a renamed one):",
   "# to undo later: move \"C:\\Users\\u\\.hermes\\backend_migration\\hermes.lnk\" \"C:\\Users\\u\\Startup\\hermes.lnk\"",
-  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes config set webapp.enabled true",
-  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes config set webapp.host 0.0.0.0",
-  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes config set webapp.port 9119",
-  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes gateway status",
-  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes webapp --build-only",
-  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; hermes webapp --status",
-  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes config set webapp.enabled true",
-  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes config set webapp.host 0.0.0.0",
-  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes config set webapp.port 9119",
-  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes gateway status",
-  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes webapp --build-only",
-  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; hermes webapp --status",
+  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon config set webapp.enabled true",
+  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon config set webapp.host 0.0.0.0",
+  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon config set webapp.port 9119",
+  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon gateway status",
+  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon webapp --build-only",
+  "$env:HERMES_HOME='C:\\Users\\u\\.hermes'; pantheon webapp --status",
+  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon config set webapp.enabled true",
+  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon config set webapp.host 0.0.0.0",
+  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon config set webapp.port 9119",
+  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon gateway status",
+  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon webapp --build-only",
+  "$env:HERMES_HOME='\\var\\tmp\\hermes-pytest-1000\\r-7q_qoome\\pytest-of-mark\\pytest-0\\test_collect0\\w h'; pantheon webapp --status",
   "/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/.env was restored from its backup (nothing to do for it)",
   "/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/config.yaml was restored from its backup (nothing to do for it)",
-  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes config set webapp.enabled true",
-  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes config set webapp.host 0.0.0.0",
-  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes config set webapp.port 9119",
-  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes gateway status",
-  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes webapp --build-only",
-  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' hermes webapp --status",
-  "HERMES_HOME=/h hermes config set webapp.enabled true",
-  "HERMES_HOME=/h hermes config set webapp.host 0.0.0.0",
-  "HERMES_HOME=/h hermes config set webapp.port 9119",
-  "HERMES_HOME=/h hermes config set webapp.public_url https://dash.example",
-  "HERMES_HOME=/h hermes gateway run",
-  "HERMES_HOME=/h hermes gateway status",
-  "HERMES_HOME=/h hermes webapp --build-only",
-  "HERMES_HOME=/h hermes webapp --status",
-  "HERMES_HOME=/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home hermes gateway start",
-  "HERMES_HOME=/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home hermes gateway stop",
-  "HERMES_HOME=/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home hermes gateway uninstall",
+  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon config set webapp.enabled true",
+  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon config set webapp.host 0.0.0.0",
+  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon config set webapp.port 9119",
+  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon gateway status",
+  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon webapp --build-only",
+  "HERMES_HOME='/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/x h' pantheon webapp --status",
+  "HERMES_HOME=/h pantheon config set webapp.enabled true",
+  "HERMES_HOME=/h pantheon config set webapp.host 0.0.0.0",
+  "HERMES_HOME=/h pantheon config set webapp.port 9119",
+  "HERMES_HOME=/h pantheon config set webapp.public_url https://dash.example",
+  "HERMES_HOME=/h pantheon gateway run",
+  "HERMES_HOME=/h pantheon gateway status",
+  "HERMES_HOME=/h pantheon webapp --build-only",
+  "HERMES_HOME=/h pantheon webapp --status",
+  "HERMES_HOME=/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home pantheon gateway start",
+  "HERMES_HOME=/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home pantheon gateway stop",
+  "HERMES_HOME=/var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home pantheon gateway uninstall",
   "cp /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/backend_migration/config.yaml.bak /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/config.yaml",
   "cp /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/backend_migration/env.bak /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/.env && chmod 600 /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/.env",
-  "hermes -p default config set webapp.enabled true",
-  "hermes -p default config set webapp.host 0.0.0.0",
-  "hermes -p default config set webapp.port 9119",
-  "hermes -p default gateway status",
-  "hermes -p default webapp --build-only",
-  "hermes -p default webapp --status",
+  "pantheon -p default config set webapp.enabled true",
+  "pantheon -p default config set webapp.host 0.0.0.0",
+  "pantheon -p default config set webapp.port 9119",
+  "pantheon -p default gateway status",
+  "pantheon -p default webapp --build-only",
+  "pantheon -p default webapp --status",
   "keep /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/.env as it is (it was edited after the migration wrote it): merge the lines you need from /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/backend_migration/env.bak into it by hand before you start the old backend",
   "keep /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/.env as it is (it was edited after the migration wrote it): merge the lines you need from nothing (it did not exist before the migration) into it by hand before you start the old backend",
   "keep /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/config.yaml as it is (it was edited after the migration wrote it): merge the lines you need from /var/tmp/hermes-pytest-1000/r-7q_qoome/pytest-of-mark/pytest-0/test_collect0/home/backend_migration/config.yaml.bak into it by hand before you start the old backend",
@@ -983,7 +983,7 @@ export const planWhileRunning = {
       "    • 0.0.0.0:9119 serves the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages (Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, System and its other pages) are not served at that address.",
       "    • Each browser signs in once more (new cookies).",
       "    • Old-protocol WebSocket clients and loopback page-token clients stop working.",
-      "    • To keep the Web Dashboard at this address, do not move it. After a finished move, `hermes -p default gateway migrate --backends --restore` puts the old backend back on its address."
+      "    • To keep the Web Dashboard at this address, do not move it. After a finished move, `pantheon -p default gateway migrate --backends --restore` puts the old backend back on its address."
     ],
     "expect_token": "29321721297f7001c05a882d48e3d7ef",
     "found": true
@@ -1049,7 +1049,7 @@ export const planWhileRunning = {
   },
   "profile": "default",
   "commands": {
-    "status": "hermes -p default gateway migrate --backends --status",
-    "restore": "hermes -p default gateway migrate --backends --restore"
+    "status": "pantheon -p default gateway migrate --backends --status",
+    "restore": "pantheon -p default gateway migrate --backends --restore"
   }
 };

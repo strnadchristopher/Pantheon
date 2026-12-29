@@ -34,7 +34,7 @@ def _fold_matches(pattern, command: str, replace) -> str:
     That backslash belongs to the last name, which goes on past the match:
 
     - right after the home (the tail is only that backslash run): the home's own last name continues,
-      so ``hermes\\ data\\ backup`` is a sibling of the home ``hermes data``. It stays unfolded.
+      so ``hermes\\ data\\ backup`` is a sibling of the home ``pantheon data``. It stays unfolded.
       Quoted, the backslash is a literal name character and the name is no closer to the home, so
       this rule needs no quote state.
     - in a child name (``My\\ Documents``, ``.hermes/\\ x``, ``config.yaml${u:+\\ }``, ``config.yaml{,\\ }``):

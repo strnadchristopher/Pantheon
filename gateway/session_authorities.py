@@ -184,7 +184,7 @@ def served_profile_name(home) -> str:
     """Canonical profile id of a served home: ``default`` for the root, the directory name for
     ``profiles/<name>`` (via ``hermes_constants.profile_name_for_home``, the resolver main uses).
     Any other custom HERMES_HOME is the process's own single profile and keeps the ``default``
-    label the CLI reports for it (``hermes -p`` never targets such a home by name)."""
+    label the CLI reports for it (``pantheon -p`` never targets such a home by name)."""
     from hermes_constants import profile_name_for_home
     return profile_name_for_home(home) or 'default'
 

@@ -46,7 +46,7 @@ Requests made using your **Google AI Ultra plan** are governed by the [Gemini AP
 **CLI / TUI:**
 
 ```bash
-hermes model
+pantheon model
 # 1. Choose "Google (Google AI Ultra plan or Gemini API key)"
 # 2. Select "Sign in with Google (AI Ultra)"
 # 3. Complete sign-in in your system browser and approve consent
@@ -56,7 +56,7 @@ hermes model
 Then start chatting:
 
 ```bash
-hermes chat
+pantheon chat
 ```
 
 **Hermes Desktop:**
@@ -80,7 +80,7 @@ Choose either method below:
 
 #### Method A: SSH Port Forwarding (Recommended)
 
-1. On the remote host, start Google sign-in (`hermes model` → **Google (Google AI Ultra plan or Gemini API key)** → **Sign in with Google (AI Ultra)**). Hermes binds a local loopback port (`127.0.0.1:<port>`) and prints the authorization URL and port number.
+1. On the remote host, start Google sign-in (`pantheon model` → **Google (Google AI Ultra plan or Gemini API key)** → **Sign in with Google (AI Ultra)**). Hermes binds a local loopback port (`127.0.0.1:<port>`) and prints the authorization URL and port number.
 2. In a separate terminal on your laptop, forward that exact port to the remote host:
 
    ```bash
@@ -135,8 +135,8 @@ Hermes separates local sign-out from revoking Google Account access:
 
 | Action | CLI command | What it does |
 |---|---|---|
-| **`Sign out on this device`** | `hermes auth logout google-ai-ultra` | Deletes the local tokens and device-bound signing key on this machine only. Other devices where you signed in stay connected. |
-| **`Disconnect Google Account`** | `hermes auth disconnect google-ai-ultra` | Revokes the grant with Google and deletes local credentials on this machine. |
+| **`Sign out on this device`** | `pantheon auth logout google-ai-ultra` | Deletes the local tokens and device-bound signing key on this machine only. Other devices where you signed in stay connected. |
+| **`Disconnect Google Account`** | `pantheon auth disconnect google-ai-ultra` | Revokes the grant with Google and deletes local credentials on this machine. |
 
 You can also inspect or revoke connected apps at any time in [Google Account Connections](https://myaccount.google.com/connections). Revocations made there take effect on the next token refresh.
 
@@ -171,13 +171,13 @@ Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` in `~/.hermes/.env`. Hermes checks both
 echo "GOOGLE_API_KEY=..." >> ~/.hermes/.env
 
 # Select Gemini as your provider
-hermes model
+pantheon model
 # → Choose "Google (Google AI Ultra plan or Gemini API key)" → "Gemini API key"
 # → Hermes checks your key tier and shows Gemini models
 # → Select a model
 
 # Start chatting
-hermes chat
+pantheon chat
 ```
 
 If you prefer editing `~/.hermes/config.yaml` directly, use the native Gemini API base URL:
@@ -261,12 +261,12 @@ Google issues `AQ.…`-prefixed keys for **both** Google AI Studio and Vertex AI
 Models served only in the `global` location (Gemini 4 Argon) are not reachable on the bare express host, which routes to `us-central1`. For those, set the base URL to the project-scoped form, `https://aiplatform.googleapis.com/v1beta1/projects/<project>/locations/global`, and Hermes completes it to `…/publishers/google` the same way.
 
 :::warning Upgrade note for existing express-key users
-Earlier Hermes releases detected the `AQ.` prefix and rerouted such keys to `aiplatform.googleapis.com` automatically, so the documented setup was "set `GEMINI_API_KEY` to the express key and leave `GEMINI_BASE_URL` unset". That automatic reroute is gone: with `GEMINI_BASE_URL` unset, every request — chat, `hermes doctor`, TTS — now goes to the AI Studio host and a Vertex express key gets `403 PERMISSION_DENIED` there. Add `GEMINI_BASE_URL=https://aiplatform.googleapis.com` to `~/.hermes/.env` (or set `base_url` on the provider) once and restart.
+Earlier Hermes releases detected the `AQ.` prefix and rerouted such keys to `aiplatform.googleapis.com` automatically, so the documented setup was "set `GEMINI_API_KEY` to the express key and leave `GEMINI_BASE_URL` unset". That automatic reroute is gone: with `GEMINI_BASE_URL` unset, every request — chat, `pantheon doctor`, TTS — now goes to the AI Studio host and a Vertex express key gets `403 PERMISSION_DENIED` there. Add `GEMINI_BASE_URL=https://aiplatform.googleapis.com` to `~/.hermes/.env` (or set `base_url` on the provider) once and restart.
 :::
 
 ### Available Models (Gemini API key)
 
-The `hermes model` picker shows Gemini models maintained in Hermes' provider registry. Common choices on a `Gemini API key` include:
+The `pantheon model` picker shows Gemini models maintained in Hermes' provider registry. Common choices on a `Gemini API key` include:
 
 | Model | ID | Notes |
 |---|---|---|
@@ -286,7 +286,7 @@ Google is deprecating the Gemini 2.5 chat models on **December 1**. If your `con
 - `gemini-2.5-flash` → `gemini-3.5-flash-lite` (or `gemini-3.8-flash`)
 :::
 
-Model availability changes over time. If a model disappears or is not enabled for your key, run `hermes model` again and pick one from the current list.
+Model availability changes over time. If a model disappears or is not enabled for your key, run `pantheon model` again and pick one from the current list.
 
 :::info Model IDs
 Use Gemini's native model IDs such as `gemini-3.8-flash` or `gemini-4-hydrogen`, not OpenRouter-style IDs like `google/gemini-3.8-flash`, when using Google directly.
@@ -366,12 +366,12 @@ Use the `/model` command during a conversation to switch among models on your co
 /model gemini-3.8-flash
 ```
 
-If you have not configured Google yet, exit the session and run `hermes model` first. `/model` switches among already-configured providers and models; it does not start a new sign-in or collect new API keys.
+If you have not configured Google yet, exit the session and run `pantheon model` first. `/model` switches among already-configured providers and models; it does not start a new sign-in or collect new API keys.
 
 ## Diagnostics
 
 ```bash
-hermes doctor
+pantheon doctor
 ```
 
 The doctor checks whether your Google sign-in credentials or `GOOGLE_API_KEY` / `GEMINI_API_KEY` can be resolved and whether the configured provider is ready.
@@ -381,8 +381,8 @@ The doctor checks whether your Google sign-in credentials or `GOOGLE_API_KEY` / 
 Gemini works with all Hermes gateway platforms (Telegram, Discord, Slack, WhatsApp, LINE, Feishu, etc.). Configure either your **Google AI Ultra plan** or a **Gemini API key** first, then start the gateway normally:
 
 ```bash
-hermes gateway setup
-hermes gateway start
+pantheon gateway setup
+pantheon gateway start
 ```
 
 The gateway reads `config.yaml` and uses the same Gemini provider configuration.
@@ -403,7 +403,7 @@ Google AI Ultra plan sign-in requires an active **Google AI Ultra** subscription
 
 ### Session expired after 7 days
 
-Google AI Ultra plan grants expire 7 days after sign-in with no silent renewal. Re-run `hermes model` → **Google (Google AI Ultra plan or Gemini API key)** → **Sign in with Google (AI Ultra)** (or re-sign in from Hermes Desktop Settings) to renew access for another 7 days.
+Google AI Ultra plan grants expire 7 days after sign-in with no silent renewal. Re-run `pantheon model` → **Google (Google AI Ultra plan or Gemini API key)** → **Sign in with Google (AI Ultra)** (or re-sign in from Hermes Desktop Settings) to renew access for another 7 days.
 
 ### Sign-in fails after copying credentials to a remote VM
 
@@ -423,19 +423,19 @@ GOOGLE_API_KEY=...
 GEMINI_API_KEY=...
 ```
 
-Then run `hermes model` again.
+Then run `pantheon model` again.
 
 ### "This Google API key is on the free tier"
 
 Hermes probes Gemini API keys during setup. Free-tier quotas can be exhausted after a handful of agent turns because tool use, retries, compression, and auxiliary tasks require multiple model calls.
 
-Enable billing on the Google Cloud project attached to your key, regenerate the key if needed, then run `hermes model` again — or sign in with your **Google AI Ultra plan** if you have an eligible subscription.
+Enable billing on the Google Cloud project attached to your key, regenerate the key if needed, then run `pantheon model` again — or sign in with your **Google AI Ultra plan** if you have an eligible subscription.
 
 ### "404 model not found"
 
-The selected model is not available for your account, region, or key. Run `hermes model` again and pick a supported model from the current list.
+The selected model is not available for your account, region, or key. Run `pantheon model` again and pick a supported model from the current list.
 
-### Gemma model is not shown in `hermes model`
+### Gemma model is not shown in `pantheon model`
 
 Hermes hides low-throughput Gemma models from the picker by default. If you intentionally want to evaluate one with a `Gemini API key`, set the model ID directly in `~/.hermes/config.yaml`.
 
@@ -459,7 +459,7 @@ GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
 
 ### Tool calling fails with schema errors
 
-Upgrade Hermes and rerun `hermes model`. The native Gemini adapter sanitizes tool schemas for Gemini's stricter function-declaration format; older builds or custom endpoints may not.
+Upgrade Hermes and rerun `pantheon model`. The native Gemini adapter sanitizes tool schemas for Gemini's stricter function-declaration format; older builds or custom endpoints may not.
 
 ## Related
 
