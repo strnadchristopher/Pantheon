@@ -338,6 +338,8 @@ _HISTORY_ASSISTANT_DETAIL_KEYS = (
     "codex_reasoning_items",
     "codex_message_items",
 )
+#: Which of Home's two views a row belongs to, and who wrote it (``gateway/conclave.py``).
+_HOME_VIEW_KEYS = ("audience", "header", "recipients")
 _HISTORY_ROLES = frozenset({"user", "assistant", "tool", "system"})
 
 
@@ -401,7 +403,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
                              # Edit cards and settled clarify cards need the original result; other
                              # tool outputs remain omitted from this compact display projection.
                              **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage", "clarify"} else {}),
-                             **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
+                             **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata", *_HOME_VIEW_KEYS)
                                 if m.get(key) is not None},
                              **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
             continue
@@ -433,6 +435,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
             msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
+        msg.update((key, m[key]) for key in _HOME_VIEW_KEYS if m.get(key) is not None)
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 

@@ -11,7 +11,7 @@ from persistence.core.errors import AuthorityRefusal
 # Fields ``SessionAuthority.submit`` commits for a local session's input; producers commit their own envelope.
 LOCAL_INPUT_FIELDS = frozenset({'text', 'attachments_v1', 'finite', 'unattended', 'hermes_launched', 'surface_v1', 'display_v1',
                                 'cli_turn_v1', 'kanban_card_v1', 'home_dispatch_v1', 'home_steer_v1',
-                                'project_manager_v1', 'oracle_project_v1', 'agent_message_v1'})
+                                'project_manager_v1', 'oracle_project_v1', 'agent_message_v1', 'audience_v1'})
 
 
 def is_viewer_input(row):

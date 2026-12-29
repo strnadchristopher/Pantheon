@@ -48,6 +48,9 @@ def admit_display(params):
 def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
     admission validator: only an object admission itself could have committed is accepted."""
+    if isinstance(committed, dict) and committed.get('audience') == 'conclave':  # ``conclave.turn_display``
+        rest = {key: value for key, value in committed.items() if key != 'audience'}
+        return {**(restore_display(rest) if rest else {}), 'audience': 'conclave'}
     if committed == {'kind': ORACLE_HANDOFF}:
         return committed
     if isinstance(committed, dict) and committed.get('kind') == AGENT_MESSAGE:
@@ -105,8 +108,10 @@ def admission_display(event):
 
 
 def sender_metadata(committed):
-    """The stored user row's ``agent_message`` key: which agent wrote it, and its thread."""
-    return {AGENT_MESSAGE: committed['sender']} if committed.get('kind') == AGENT_MESSAGE else {}
+    """The stored user row's ``agent_message`` key: which agent wrote it, and its thread. ``audience``: the
+    view its turn belongs to when its kind does not say (``gateway/conclave.py``)."""
+    return {**({AGENT_MESSAGE: committed['sender']} if committed.get('kind') == AGENT_MESSAGE else {}),
+            **({'audience': committed['audience']} if committed.get('audience') else {})}
 
 
 def worker_display_kwargs():

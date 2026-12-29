@@ -3225,6 +3225,9 @@ export interface TranscriptMessage {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  audience?: 'main' | 'conclave' | null
+  header?: MessageHeader | null
+  recipients?: MessageHeader[] | null
   [key: string]: unknown
 }
 /** ``tools.tool_labels.ToolLabel`` — what one call executed through the tool_search bridge is, in words. Clients render ``text`` (or ``app``/``action`` in their own columns) and never parse the tool name themselves. */
@@ -3239,6 +3242,15 @@ export interface ToolLabel {
 }
 /** Which surface one inner call of a bridged ``tool_call`` runs on. */
 export type ToolLabelKind = 'connector' | 'mcp' | 'tool'
+/** Who wrote a Home row, for the linked header above it (``conclave-v1``, ``gateway/conclave.py``). ``session_id`` opens that agent's thread. */
+export interface MessageHeader {
+  role: string
+  agent_name: string
+  project?: string | null
+  thread_title?: string | null
+  session_id: string
+  [key: string]: unknown
+}
 export interface SessionBranchStoredParams {
   profile?: string | null
   parent_session_id: string
@@ -6220,6 +6232,7 @@ export interface CanonicalSubmitParams {
   voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  audience?: 'main' | 'conclave' | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
@@ -6588,6 +6601,7 @@ export interface StoredTranscriptParams {
   limit?: number
   order?: 'oldest' | 'latest'
   inline_images?: boolean
+  view?: 'main' | 'conclave' | null
 }
 export interface StoredTranscriptResult {
   session_id: string
@@ -6614,6 +6628,9 @@ export interface StoredTranscriptRow {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  audience?: 'main' | 'conclave' | null
+  header?: MessageHeader | null
+  recipients?: MessageHeader[] | null
   row_kind: 'message' | 'compaction'
   compacted_messages?: number | null
   truncated?: boolean | null
@@ -7037,6 +7054,8 @@ export interface MessageStartPayload {
   text?: string | null
   turn_id?: string | null
   user_message?: UserEcho | null
+  audience?: string | null
+  header?: MessageHeader | null
 }
 /** ``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``). ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as ``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the admission's request id (the ``submission_id``/``input_id`` the sender used; null on the standalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user row's uid when it is already written (null when the turn writes it later). */
 export interface UserEcho {

@@ -85,7 +85,8 @@ class TestPreparedRowsProjectionCache:
         monkeypatch.setattr(sc, "display_projection", fake_display)
         monkeypatch.setattr(tp, "_todo_state_from_history", fake_todo)
 
-        authority = SimpleNamespace(profile_id="prof-1")
+        no_home = SimpleNamespace(state_meta=SimpleNamespace(get=lambda key: None))
+        authority = SimpleNamespace(profile_id="prof-1", persistence=no_home)
         r1 = project_resume_cached(
             authority, "s1", merged, display_projection_wanted=True, display_only=False
         )
