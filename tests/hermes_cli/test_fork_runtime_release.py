@@ -442,6 +442,31 @@ def test_services_preserve_each_cli_and_restore_both(tmp_path, fake_units):
 
 
 @pytest.mark.platforms("linux")
+def test_gateway_stop_hooks_follow_the_selected_release(tmp_path, fake_units):
+    build = "20261206.1200-aaaaaaaaaaaa"
+    services.services(tmp_path, "apply", build)
+    python = str(tmp_path / "releases" / build / "venv/bin/python")
+    texts = {name: (services._systemd_dir() / f"{name}.d" / services.DROPIN).read_text() for name in services.UNITS}
+    lines = texts["hermes-gateway.service"].splitlines()
+    for key, module in (("ExecStop", "gateway.systemd_stop_mark"), ("ExecStopPost", "gateway.cgroup_cleanup")):
+        reset, command = [line.removeprefix(key + "=") for line in lines if line.startswith(key + "=")]
+        assert reset == "" and command.startswith("-")
+        assert shlex.split(command[1:]) == [python, "-I", "-m", module]
+    assert "ExecStop" not in texts["hermes-dashboard.service"]
+
+
+def test_only_the_pinned_release_may_rewrite_the_unit(tmp_path):
+    unit = tmp_path / "hermes-gateway.service"
+    assert services.other_release_pinned(unit, tmp_path / "checkout") is False
+    dropin = tmp_path / f"{unit.name}.d" / services.DROPIN
+    dropin.parent.mkdir()
+    dropin.write_text(f"[Service]\nExecStart={tmp_path}/releases/A/venv/bin/python -m hermes_cli.main\n")
+    assert services.other_release_pinned(unit, tmp_path / "checkout") is True
+    assert services.other_release_pinned(unit, tmp_path / "releases/B/source") is True
+    assert services.other_release_pinned(unit, tmp_path / "releases/A/source") is False
+
+
+@pytest.mark.platforms("linux")
 def test_services_keep_generated_gateway_home_across_releases(tmp_path, fake_units):
     originals, effective, _ = fake_units
     gateway = "hermes-gateway.service"

@@ -937,10 +937,13 @@ def launchd_restart() -> int | None:
             # Graceful in-band restart via SIGUSR1 (mirrors systemd); the budget covers both the idle wait
             # and the drain. A bare SIGTERM would lose the resume_pending handoff. Announce BEFORE waiting:
             # surfaces with no other feedback (desktop updater) read silence as "update stuck".
-            wait_budget = _gw()._get_restart_exit_wait_budget()
-            print(f"→ Stopping gateway (PID {pid}) — draining in-flight runs (up to {wait_budget:.0f}s)...")
-            from hermes_cli.update_cmd_drain_report import drain_progress_reporter
-            if _gw()._graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
+            from hermes_cli.gateway_restart_now import stop_for_restart
+            exited, wait_budget = stop_for_restart(
+                pid,
+                now=f"→ Restarting gateway now (PID {pid}); interrupted chats continue once it is back...",
+                drain=f"→ Stopping gateway (PID {pid}) — draining in-flight runs (up to {{budget}}s)...",
+            )
+            if exited:
                 # KeepAlive revives a planned exit, so do NOT kickstart (-k would kill the replacement) —
                 # but a clean exit doesn't prove supervision, so verify a replacement PID appears first.
                 if _gw()._wait_for_launchd_service_pid(label, pid, timeout=15.0, domain=domain):

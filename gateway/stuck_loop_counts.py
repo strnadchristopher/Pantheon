@@ -82,7 +82,7 @@ def increment_restart_failure_counts(path: Path, strikes: "Mapping[str, Optional
     keys) and drop every other counter (their loop is broken). A forced update cuts healthy threads on
     purpose, so its stop counts nothing."""
     from gateway import force_update
-    if force_update.running():
+    if force_update.update_running():
         return
     with _COUNTS_LOCK:
         old_counts, old_strikes = _load(path)
@@ -133,7 +133,7 @@ async def count_crash_left_turns(runner: Any, max_age_seconds: int) -> None:
     at every boot (#96181). A turn a timed-out stop already counted keeps its token and is skipped.
     A forced update left them in flight on purpose, so none of those count."""
     from gateway import force_update
-    if force_update.running():
+    if force_update.update_running():
         return
     struck = await runner.async_session_store.turn_strikes(max_age_seconds)
     if struck:

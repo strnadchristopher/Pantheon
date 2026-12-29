@@ -21,6 +21,7 @@ import logging
 import os
 import time
 
+from gateway import force_update
 from gateway.run_watchers_idle import any_buffered_input
 from hermes_constants import get_hermes_home
 
@@ -368,6 +369,10 @@ def force_restart(runner, *, detached: bool = False, via_service: bool = True) -
         runner._restart_force_event = asyncio.Event()
     runner._restart_force_event.set()
     force_stop_budgets(runner)
+    try:
+        force_update.begin_restart()
+    except OSError:  # an unwritable home must not block the restart; fewer turns continue
+        logger.warning("Could not mark the forced restart", exc_info=True)
     if not request_restart(runner, detached=detached, via_service=via_service):
         # A restart is already waiting: the force's relaunch plan replaces the one it captured
         # (an update pause must not launch a /restart's detached helper mid-update).

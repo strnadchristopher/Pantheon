@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from agent.memory_provider import spawn_context_thread
 from agent.image_replay import retain_tool_image
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -672,12 +673,16 @@ def _own_harness_daemon_until_owned(env: dict) -> Optional[bool]:
     return None if _own_harness_daemon(env) is None else False
 
 
+_RELOAD_ALL_BUDGET_S = 5.0  # total for every daemon, inside the gateway's shutdown watchdog grace
+
+
 def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with its own dirs
     cmd = _find_cli() if daemons else None
     if not cmd:
         return
     env = _base_subprocess_env()
-    for daemon in daemons:
+
+    def _reload(daemon) -> None:
         # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
         # code, so it gets an empty workspace instead of the harness's default one (#157913).
         with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
@@ -686,6 +691,15 @@ def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with i
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
             release_process_group_once_empty(pgid)  # a daemon --reload failed to stop stays covered
+
+    # Side by side under one deadline: one at a time, a few slow daemons (up to 25s each) outlasted the
+    # gateway's shutdown watchdog. One still stopping at the deadline stays with the owner-death supervisor.
+    workers = [spawn_context_thread(_reload, args=(daemon,), name="browser-harness-reload") for daemon in daemons]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + _RELOAD_ALL_BUDGET_S
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
 
 
 # Daemon identity (``daemon_identity``: its dirs + BU_NAME) -> process group of the harness daemon this
