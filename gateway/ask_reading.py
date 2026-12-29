@@ -20,14 +20,17 @@ _SENTENCE = re.compile(r'(?<=[.!?])["”’)]*\s+')
 # question counts only in the closing paragraph: earlier in a reply it is usually rhetorical.
 _REQUEST = re.compile(
     r'(?:^|[:,]\s+)(?:(?:do|would) you (?:want|like|prefer|mind)|want me to|(?:should|shall|may|can|could) (?:i|we)|'
-    r'ok(?:ay)? (?:to|if)|is it ok(?:ay)?|which (?:one |option )?(?:do|would|should) )|^(?:one |my )?question for\b',
+    r'ok(?:ay)? (?:to|if)|is it ok(?:ay)?|which (?:one |option )?(?:do|would|should) )|^(?:one |my )?question for\b|^(?:\w+, )?(?:can|could|would|will) you\b',
     re.IGNORECASE)
 _CLAIM = re.compile(
     r"\bneeds? (?:from|by) you\b|\bin needs you\b|\b(?:i|we)(?: still)? need you to\b|\bonly you can\b|"
     r"\bwaiting (?:on|for) you to\b|\b(?:tell me|let me know) (?:when|once)\b|\bonce you approve\b|"
     r"\bplease (?:approve|accept)\b|\b(?:say|reply|send me a) [\"“']\w|\bsay go\b|\bonce you(?:'ve| have)? (?:tell|told|done|unlocked|signed)\b|"
-    r"\btell me (?:how it went|which|whether)\b", re.IGNORECASE)
-_ADDRESSED = re.compile(r'^(\w+), (?:can|could|would|will) you\b')
+    r"(?<!will )\btell me (?:how it went|which|whether|if|what)\b|"
+    r"\b(?:needs?|takes?|waiting (?:on|for)|ready for|awaiting) (?:only )?your\b|\bi need your\b|\byour (?:one|next|only) step\b|"
+    r"\bnext step is yours\b|\bplease (?:do this|save|unlock|restart|run|order|review|sign|open)\b|\bdo this now\b|\btry this\b|"
+    r"\byou need to\b|\bready (?:for you )?to (?:try|review)\b|\b(?:ask|decision|approval) for \w+:", re.IGNORECASE)
+_ADDRESSED = re.compile(r'^(\w+)[,:] (?:can|could|would|will|may) (?:you|i|we)\b', re.IGNORECASE)
 _NEGATED = re.compile(r"\b(?:no|not|nothing|never|none|without|isn't|don't|doesn't|won't)\b", re.IGNORECASE)
 
 
