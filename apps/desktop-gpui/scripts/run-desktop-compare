@@ -5,7 +5,7 @@
 #   e.g. run-desktop-compare ~/src/tag gpui=gpui:~/rel/Hermes-gpui/hermes-desktop-gpui electron=electron:~/rel/Hermes-fork/Hermes
 #
 # TREE is the source of the release both apps came from; its gateway serves them. Sealed like run-kpi-bench:
-# loopback only, a disposable home under the artifact directory, a headless Gamescope display. Never the live
+# loopback only, an empty /tmp, a disposable home under the artifact directory, a headless Gamescope display. Never the live
 # desktop or ~/.hermes. See desktop_compare.py for what is measured and how.
 #
 # Environment: COMPARE_RUNS (default 5), REAL_PAIR_PYTHON, REAL_PAIR_OUT, REAL_PAIR_TOOLS as in run-kpi-bench.
@@ -15,18 +15,18 @@ scripts=$(dirname "$(realpath "$0")")
 (($# > 1)) || { echo "usage: run-desktop-compare TREE LABEL=KIND:EXECUTABLE [...]" >&2; exit 2; }
 tree=$(realpath "$1"); shift
 [[ -f $tree/apps/desktop-gpui/scripts/real_pair_backend.py ]] || { echo "no source tree at $tree" >&2; exit 2; }
-pairs=()
+pairs=() keep=()
 for pair in "$@"; do
   executable=$(realpath "${pair#*:}")
   [[ -x $executable ]] || { echo "no executable at $executable" >&2; exit 2; }
   pairs+=("${pair%%:*}:$executable")
+  keep+=(--keep "$(dirname "$executable")")  # a packaged app needs the files beside it
 done
 python=${REAL_PAIR_PYTHON:-$HOME/.cache/pantheon-ship-venv/bin/python}
 [[ -x $python ]] || python=$(command -v python3)
 parent=${REAL_PAIR_OUT:-${LANE_DIR:-/tmp}}
 out=$(mktemp -d "$parent/desktop-compare.XXXXXXXX")
-mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp,x11}
-chmod 1777 "$out/x11"
+mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp}
 printf 'Artifacts: %s\n' "$out"
 s=$tree/apps/desktop-gpui/scripts  # the bridge exactly as the client embeds it (src/gateway.rs: BRIDGE)
 cat "$s/plugin_routes.py" <(echo) "$s/workflow_routes.py" <(echo) "$s/gateway_bridge.py" > "$out/bridge.py"
@@ -47,10 +47,9 @@ exit $rc
 EOF
 )
 rc=0
-unshare --user --map-root-user --net --mount -- sh -c \
-  'ip link set lo up && mount --bind "$1/x11" /tmp/.X11-unix || exit 1; o=$1 s=$2 u=$3 g=$4; shift 4
-   exec unshare --user --map-user="$u" --map-group="$g" -- bash -c "$0" desktop-compare "$o" "$s" "$@"' \
-  "$inner" "$out" "$scripts" "$(id -u)" "$(id -g)" "${pairs[@]}" || rc=$?
+"$scripts/private-x" --keep "$out" --keep "$tree" --keep "$scripts" --keep "$(dirname "$(dirname "$python")")" \
+  ${REAL_PAIR_TOOLS:+--keep "$REAL_PAIR_TOOLS"} "${keep[@]}" -- \
+  bash -c "$inner" desktop-compare "$out" "$scripts" "${pairs[@]}" || rc=$?
 grep -a -E '^(STEP|RUN|SUMMARY)' "$out/runner.log" || tail -30 "$out/runner.log"
 printf 'Artifacts: %s\n' "$out"
 exit $rc
