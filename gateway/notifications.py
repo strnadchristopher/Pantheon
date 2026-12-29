@@ -30,6 +30,7 @@ import time
 from gateway import notification_wording as wording, phone_push, project_requests
 from gateway.agent_identity import agent_name
 from gateway.session_persistence import authority_persistence
+from hermes_cli import project_pull_request
 from persistence.core.errors import AuthorityRefusal
 from tui_gateway.transport import send_to_all
 
@@ -199,26 +200,6 @@ async def open_notification(authority, key, kind, name, body, *, session_id=None
         return _phones(authority, held, partial(phone_push.send_notification, authority.profile_id, dict(wire)))
 
 
-# --- questions the main agent decided to ask ---------------------------------------------------------
-
-async def open_question(authority, question_id, *, session_id, name, ask, values=None):
-    """Put an escalated question to the person, once per *question_id*. *values* is what Yes and No send."""
-    body = wording.whole(ask) if len(ask) <= wording.BODY_MAX else ''
-    body = body or await asyncio.to_thread(wording.shorten_ask, ask)
-    return await open_notification(authority, f'question:{question_id}', 'needs_you', name, body, session_id=session_id,
-                                   target={'type': 'question', 'question_id': question_id, 'values': values},
-                                   answers=bool(values))
-
-
-async def settle_question(authority, question_id, reason):
-    """Clear an escalated question everywhere: ``answered`` or ``resolved``."""
-    held = gate(authority)
-    async with held.lock:
-        record = held.records.get(_identity(f'question:{question_id}'))
-        if record is not None and _clear(authority, held, [record], reason):
-            await _save(authority, held)
-
-
 # --- prompts on a running turn ----------------------------------------------------------------------
 
 def _facing(store, sid):
@@ -374,11 +355,17 @@ async def _judge(authority, sid, key, turn):
 
 # --- finished assignments ---------------------------------------------------------------------------
 
+def _vouched(row):
+    """Whether more than its last turn says the card's work is finished: a declaration, or a merged pull request."""
+    return bool(row['completed_by'] or (row['pr'] and project_pull_request.stored_state(json.loads(row['pr'])) == 'MERGED'))
+
+
 def cards_seen(authority, project, cards, rows):
     """The board observer's current cards of one project (``rows``: their stored rows)."""
     saved = {row['id']: row for row in rows}
     authority.__dict__.setdefault('_notification_cards', {})[project.id] = [
-        dict(card, by_user=saved[card['id']]['completed_by'] == 'user', project_name=project.name,
+        dict(card, by_user=saved[card['id']]['completed_by'] == 'user', finished=_vouched(saved[card['id']]),
+             project_name=project.name,
              request=project_requests.key(saved[card['id']])) for card in cards]
 
 
@@ -425,6 +412,14 @@ def _card_result(authority, card):
     return _assignment(authority, sid), reply or detail
 
 
+def _stopped(authority, card):
+    """Whether a Done card only came to rest: its last turn was stopped or broke, and nothing else finished it."""
+    if card['finished'] or not card['session_id']:
+        return False
+    _, reported = _standing(authority, card['session_id'])
+    return reported is not None and reported.status == 'terminal' and reported.outcome != 'completed'
+
+
 async def _look_at_cards(authority, held):
     for card in _cards(authority):
         moved = card.get('moved_at') or card.get('created_at') or 0
@@ -460,7 +455,7 @@ def _finished_requests(authority, held):
             if held.looked.get(group[0]['request']) == looked:
                 continue
             held.looked[group[0]['request']] = looked
-            results = [(card, *_card_result(authority, card)) for card in group]
+            results = [(card, *_card_result(authority, card)) for card in group if not _stopped(authority, card)]
             if last['by_user']:
                 his += [turn for _, turn, _ in results]
                 continue

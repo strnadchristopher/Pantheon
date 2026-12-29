@@ -147,7 +147,8 @@ def request_cards(world, *statuses):
     cards = [{'id': f'c{i}', 'title': f'Part {i}', 'status': status, 'session_id': None, 'detail': f'Result {i}.',
               'moved_at': now} for i, status in enumerate(statuses)]
     notifications.cards_seen(world.authority, SimpleNamespace(id='p', name='Sample'), cards,
-                             [{'id': card['id'], 'completed_by': 'agent', 'request': 'turn-1'} for card in cards])
+                             [{'id': card['id'], 'completed_by': 'agent', 'request': 'turn-1', 'pr': None}
+                              for card in cards])
 
 
 @pytest.mark.parametrize('words, bodies', [
@@ -183,16 +184,24 @@ def test_a_request_is_told_once_when_its_last_thread_is_done(world, monkeypatch,
     run(go(), world.env)
 
 
-def test_an_escalated_question_is_asked_once_and_cleared(world):
-    async def go():
-        sid = await create(world.env)
-        for _ in range(2):
-            await notifications.open_question(world.authority, 'q1', session_id=sid, name='Sample', ask='Ship it today?')
-        wire, = opened(world)
-        assert (wire['kind'], wire['body'], wire['answers']) == ('needs_you', 'Ship it today?', [])
-        await notifications.settle_question(world.authority, 'q1', 'answered')
-        assert (world.told[-1]['id'], world.told[-1]['cleared_reason']) == (wire['id'], 'answered')
-    run(go(), world.env)
+@pytest.mark.parametrize('outcome, declared, pr, told', [
+    ('completed', None, None, True),
+    ('interrupted', None, None, False),
+    ('failed', None, None, False),
+    ('interrupted', 'agent', None, True),
+    ('interrupted', None, 'merged', True),
+    ('interrupted', None, 'closed', False),
+])
+def test_a_stopped_thread_is_not_announced_as_done(world, monkeypatch, outcome, declared, pr, told):
+    turn = SimpleNamespace(admission_id='a1', status='terminal', outcome=outcome)
+    monkeypatch.setattr(notifications, '_standing', lambda authority, sid: (turn, turn))
+    monkeypatch.setattr(notifications, '_card_result', lambda authority, card: ('done:s:a1', 'Result.'))
+    card = {'id': 'c', 'title': 'Part', 'status': 'done', 'session_id': 's', 'moved_at': int(time.time()) + 1}
+    row = {'id': 'c', 'completed_by': declared, 'request': 'turn-1', 'pr': pr and json.dumps({'detail': pr})}
+    held = notifications.gate(world.authority)
+    notifications.cards_seen(world.authority, SimpleNamespace(id='p', name='Sample'), [card], [row])
+    found, _ = notifications._finished_requests(world.authority, held)
+    assert bool(found) is told
 
 
 def test_a_card_he_marks_done_himself_is_silent(world):
