@@ -1,11 +1,13 @@
 """Chats that link to other chats, by id or by an agent's name (`PARITY_SESSION_REF=1`)."""
 import base64
+import json
 import struct
 import time
 import zlib
 
 SESSION_LINKS = "fixture-session-links"
 AGENT_NAMES = "fixture-agent-names"
+TOLD = "Line 12 was mine and it is fixed. Run the changelog check again."
 PETS = {f"pet-{at:02}": (at * 47 % 200 + 40, at * 91 % 200 + 40, at * 23 % 200 + 40) for at in range(60)}
 BROKEN = "pet-03"
 
@@ -70,5 +72,11 @@ def seed_session_links(sessions):
         sent("Hope", "synthetic-080", "All 14 toolbar icons use the new set. Only the **shapes** changed, not the names."),
         {"role": "assistant", "content": "Thanks to Hope's note, the icon section is final."},
         sent("Iris", "synthetic-082", "The changelog check fails on `docs/release.md`, line 12. Is that yours?"),
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "tell-iris", "function": {
+            "name": "desktop_project", "arguments": json.dumps({"action": "message", "name": "Iris", "text": TOLD})}}]},
+        {"role": "tool", "name": "desktop_project", "tool_call_id": "tell-iris", "content": "",
+         "display_metadata": {"agent_messages_sent": [
+             {"call": 0, "agent_name": "Iris", "session_id": "synthetic-082", "status": "queued",
+              "role": "thread", "project": "Elsewhere"}]}},
         {"role": "assistant", "content": "It is mine. I fixed the line and told Iris."},
         {"role": "user", "content": "Good. Open the pull request."}]

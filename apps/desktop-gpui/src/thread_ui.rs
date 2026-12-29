@@ -266,7 +266,7 @@ impl Workspace {
                     let came = came_through(item, msg_ix, palette, probe);
                     let running = self.turn_shown(tile);
                     return self.thread_row(self.agent_message_row(
-                        msg_ix, sender, &text, bubble, came, running, palette, cx,
+                        tile.key, msg_ix, sender, &text, bubble, came, running, palette, cx,
                     ));
                 }
                 // Thinking reads as its own row (open per the Expand thinking

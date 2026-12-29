@@ -2,6 +2,7 @@
 //! behind the one working row.
 use crate::{
     activity_state::{pretty, result_failed},
+    agent_messages::SENT,
     praxis,
     wire::Message,
 };
@@ -44,6 +45,9 @@ pub fn tool_row(row: Option<Message>, id: &str, kind: &str, payload: &Value) -> 
         }
         .into(),
     );
+    if let Some(sent) = payload.get(SENT) {
+        message.display_metadata = serde_json::json!({ SENT: sent });
+    }
     if kind == "tool.complete" {
         message.text = Some(
             payload["result_text"]

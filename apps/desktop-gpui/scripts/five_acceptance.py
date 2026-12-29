@@ -161,7 +161,7 @@ def journey(window, out, log):
     # ── 2. Recovery checkpoints ───────────────────────────────────────────────────────────────
     open_row("stored:five-unanswered")
     need(lambda f: f["state"].get("session") == "five-unanswered", "unanswered chat not open")
-    frame = need(lambda f: checkpoint(f).get("shown") == "Your last message has no reply",
+    frame = need(lambda f: checkpoint(f).get("shown") == "The last message has no reply",
                         "an unanswered message raised no checkpoint")
     require(not frame["state"]["running"], "a checkpoint must never start work by itself")
     shot("checkpoint-unanswered")

@@ -1698,13 +1698,134 @@ def agent_messages(j, check):
             return [a["text"] for name, a in frame["anchors"].items()
                     if name.startswith("agent-message/") and a.get("text")]
 
-        frame = soft_wait(w, lambda f: {"text": text, "sender": sender["agent_name"]} in shown(f))
+        frame = soft_wait(w, lambda f: {"text": text, "sender": sender["agent_name"], "project": None} in shown(f))
         check(f"{to['title']} shows it under the sender's name", frame is not None, shown(w.read()))
         shot(w, j.out, f"agent-message-to-{to['title'].lower()}", settle=1)
 
     tell(voice, screen, "ask about the port", "Which port does the screen use?")
     tell(screen, voice, "answer about the port", "The screen uses port 9.")
     b.set_control("model.json", {})
+
+
+@step
+def agent_messages_across(j, check):
+    """Agents in two projects message and answer, the recipient idle and then mid-turn. Both threads show
+    both sides, live and after the gateway and the app restart, and nothing asks for the user."""
+    from parity_driver import apply_rect
+    b = j.backend
+    cards = {}
+    for name, task in (("Alpha", "Build the alpha parser"), ("Beta", "Build the beta importer")):
+        folder = Path(os.environ["HOME"]) / "GitHub" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        pid = gw("projects.create", name=name, folders=[str(folder)])["project"]["id"]
+        card = gw("projects.board.save", project_id=pid, id=name, body=task)["card"]
+        gw("projects.board.act", project_id=pid, id=name, action="triage", revision=card["revision"])
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            card, = gw("projects.board.list", project_id=pid)["cards"]
+            if card["session_id"] and card["status"] not in ("todo", "triage", "running"):
+                break
+            time.sleep(0.5)
+        cards[name] = card
+    alpha, beta = (cards[name]["session_id"] for name in ("Alpha", "Beta"))
+    names = {alpha: cards["Alpha"]["agent_name"], beta: cards["Beta"]["agent_name"]}
+    homes = {alpha: "Alpha", beta: "Beta"}
+    check("each project has a thread with a named agent", all(names) and all(names.values()), cards)
+    w = j.restart()
+
+    def say(to, text):
+        return [["desktop_project", {"action": "message", "name": to, "text": text}]]
+
+    def texts(frame, prefix):
+        return [a["text"] for name, a in frame["anchors"].items() if name.startswith(prefix) and a.get("text")]
+
+    def shows(sid, other, text, sent):
+        """The row in *sid*'s open thread for *text*, named after the other agent and its project."""
+        prefix = f"agent-message-sent/{other}" if sent else "agent-message/"
+        who = {"to" if sent else "sender": names[other], "project": homes[other], "text": text}
+        match = lambda f: any(who.items() <= row.items() for row in texts(f, prefix))
+        side = "sent" if sent else "received"
+        found = soft_wait(w, match, 5)
+        for _ in range(12):  # only rows in view are painted, and the thread opens at its end
+            if found:
+                break
+            left, top, right, bottom = apply_rect(w.read()["anchors"]["transcript-viewport"])
+            w.ids.move_in_client(w.window, round((left + right) / 2), round((top + bottom) / 2))
+            for pressed in (True, False):
+                w.ids.xtest.XTestFakeButtonEvent(w.ids.display, 4, pressed, 0)
+            w.ids.lib.XFlush(w.ids.display)
+            found = soft_wait(w, match, 0.5)
+        check(f"{homes[sid]} shows what it {side}: {text}", found is not None, texts(w.read(), "agent-message"))
+
+    def alone(sid):
+        """*sid* in the only pane, so every row read is its own."""
+        new_chat(w)
+        open_chat(w, sid)
+
+    def said(sid, text):
+        rows = gw("session.resume", session_id=sid)["messages"]
+        return any(row.get("role") == "assistant" and text in _row_text(row) for row in rows)
+
+    def until(sid, text, seconds=60):
+        deadline = time.monotonic() + seconds
+        while not (done := said(sid, text)) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        return done
+
+    b.set_control("model.json", [
+        {"when": "START-IDLE", "calls": say(beta, "QUESTION-IDLE which schema?"), "reply": "Asked Beta."},
+        {"when": "QUESTION-IDLE", "calls": say(alpha, "ANSWER-IDLE version two"), "reply": "Answered Alpha."},
+        {"when": "ANSWER-IDLE", "reply": "Alpha has it, idle."}])
+    alone(alpha)
+    type_into_draft(w, "START-IDLE")
+    press_send(w, "START-IDLE")
+    check("the answer reached an idle recipient's sender", until(alpha, "Alpha has it, idle."))
+    shows(alpha, beta, "ANSWER-IDLE version two", False)
+    shows(alpha, beta, "QUESTION-IDLE which schema?", True)
+    shot(w, j.out, "across-idle-alpha", settle=1)
+    alone(beta)
+    shows(beta, alpha, "ANSWER-IDLE version two", True)
+    shows(beta, alpha, "QUESTION-IDLE which schema?", False)
+    shot(w, j.out, "across-idle-beta", settle=1)
+
+    b.set_control("model.json", [
+        {"when": "BUSY", "delay": 14, "reply": "Beta finished its long turn."},
+        {"when": "START-MID", "calls": say(beta, "QUESTION-MID which port?"), "reply": "Asked Beta again."},
+        {"when": "QUESTION-MID", "calls": say(alpha, "ANSWER-MID port nine"), "reply": "Answered Alpha again."},
+        {"when": "ANSWER-MID", "reply": "Alpha has it, mid-turn."}])
+    type_into_draft(w, "BUSY")
+    press_send(w, "BUSY")
+    wait(w, lambda f: f["state"]["running"], "Beta's long turn did not start")
+    gw("prompt.submit", session_id=alpha, input_id=str(uuid.uuid4()), text="START-MID")
+    waiting = soft_wait(w, lambda f: f["state"]["running"] and "queued-preview/0" in f["anchors"], 10)
+    check("a message to a busy agent waits above its composer", waiting is not None,
+          sorted(k for k in w.read()["anchors"] if "queued" in k))
+    shot(w, j.out, "across-mid-queued", settle=0.3)
+    check("the answer came after the busy turn", until(alpha, "Alpha has it, mid-turn."))
+    order = [_row_text(row) for row in gw("session.resume", session_id=beta)["messages"]]
+    at = [next((i for i, text in enumerate(order) if part in text), -1)
+          for part in ("Beta finished its long turn.", "QUESTION-MID")]
+    check("the message did not cut into the running turn", 0 <= at[0] < at[1], at)
+    shows(beta, alpha, "ANSWER-MID port nine", True)
+    shows(beta, alpha, "QUESTION-MID which port?", False)
+    check("nothing is left waiting", soft_wait(w, lambda f: "queued-preview/0" not in f["anchors"], 5) is not None)
+    shot(w, j.out, "across-mid-beta", settle=1)
+
+    notices = w.read()["state"]["notices"]
+    check("no notification was shown", not notices["toasts"] and not notices["system"], notices)
+    groups = {group["key"]: group["count"] for group in gw("home.attention")["groups"]}
+    check("nothing needs the user", groups.get("needs_you") == 0, groups)
+
+    b.set_control("model.json", {})
+    b.stop()
+    b.start()
+    w = j.restart()
+    for sid, other, asked, answered in ((alpha, beta, True, False), (beta, alpha, False, True)):
+        alone(sid)
+        for text, sent in (("ANSWER-MID port nine", answered), ("QUESTION-MID which port?", asked),
+                           ("ANSWER-IDLE version two", answered), ("QUESTION-IDLE which schema?", asked)):
+            shows(sid, other, text, sent)
+        shot(w, j.out, f"across-reloaded-{homes[sid].lower()}", settle=1)
 
 
 @step
