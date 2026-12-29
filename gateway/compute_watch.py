@@ -19,7 +19,7 @@ from gateway.session_operator import is_viewer_input
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import is_project_manager, resolve as resolve_manager
 from gateway.session_project_manager_tools import SEND_REQUEST_PREFIX, THREAD_REQUEST_PREFIX
-from persistence.authority.vocabulary import HOME_SESSION_KEY
+from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, HOME_SESSION_KEY
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,9 @@ PRODUCER = 'compute'
 TICK_SECONDS = 30
 CLIMB_SECONDS = 20 * 60
 _LEVELS = ('owner', 'manager', 'main')
+# "Not right now": the chat is there, so the notice waits for it instead of climbing past it.
+# storage_unavailable is not one: it is also how a deleted chat refuses.
+_TRANSIENT = frozenset({'runtime_draining', 'stale_epoch', 'session_busy', 'queue_full'})
 # Text an agent submitted with the owner's identity: a manager's brief or follow-up, the main agent's handoff.
 _AGENT_REQUESTS = (AGENT_PREFIX, THREAD_REQUEST_PREFIX, SEND_REQUEST_PREFIX, 'home-project:', 'home-task:')
 
@@ -83,7 +86,9 @@ def _words(notice, job):
 
 
 async def _send(authority, notice, job):
-    """Deliver at the notice's level or the first one above it that has a chat. The level reached, or None."""
+    """Deliver at the notice's level or the first one above it that has a chat. The level reached, or None.
+
+    A refusal that will pass is raised: nothing was sent, and the next pass tries the same chat again."""
     tried = {job['owner']} if notice['level'] else set()
     for level in range(notice['level'], len(_LEVELS)):
         try:
@@ -94,7 +99,12 @@ async def _send(authority, notice, job):
             if await _admit_local_delivery(authority, chat, _words({**notice, 'level': level}, job), {},
                                            request_id=f'{notice["id"]}:{level}', producer=PRODUCER):
                 return level
-        except (AuthorityRefusal, KeyError):  # a deleted chat, or an archived project
+        except (AuthorityRefusal, KeyError) as exc:  # a deleted chat, or an archived project
+            reason, field = getattr(exc, 'reason', None), getattr(exc, 'field', None)
+            if reason in _TRANSIENT:
+                raise
+            if reason == 'admission_conflict' and field == ADMITTED_REQUEST_CONFLICT['field']:
+                return level  # an earlier pass sent it and stopped before recording that
             logger.info('Compute notice for job %s had no %s to go to', job['id'], _LEVELS[level], exc_info=True)
         if not notice['problem']:
             return level  # news for a chat that is gone is nobody else's
@@ -110,13 +120,18 @@ async def deliver(authority, now):
                 'SELECT * FROM notices WHERE settled=0 AND due<=? ORDER BY due', (now,))]
 
     def sent(notice, level):
-        # ``level`` is the next one to go to. After the main agent there is nobody left to tell.
-        last = level is None or not notice['problem'] or level + 1 >= len(_LEVELS)
+        # The next level is the one to go to. After the main agent there is nobody left to tell. A problem nobody
+        # could be told keeps its level and is tried again.
+        last = not notice['problem'] or (level is not None and level + 1 >= len(_LEVELS))
         with store.opened() as db:
             db.execute('UPDATE notices SET level=?, due=?, settled=? WHERE id=?',
-                       (len(_LEVELS) if level is None else level + 1, now + CLIMB_SECONDS, int(last), notice['id']))
+                       (notice['level'] if level is None else level + 1, now + CLIMB_SECONDS, int(last), notice['id']))
     for notice, job in await asyncio.to_thread(due):
-        level = await _send(authority, notice, job)
+        try:
+            level = await _send(authority, notice, job)
+        except AuthorityRefusal as exc:
+            logger.info('Compute notice for job %s waits: %s', job['id'], exc.reason)
+            continue
         if level is None:
             logger.warning('Compute job %s: nobody could be told: %s', job['id'], notice['text'])
         await asyncio.to_thread(sent, notice, level)
