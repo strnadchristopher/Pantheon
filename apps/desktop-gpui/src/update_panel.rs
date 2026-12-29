@@ -250,7 +250,7 @@ impl View {
             View::Installing(build) => format!("Installing {lower} update: {build}"),
             View::Ready(build) => format!("{subject} update ready: {build}"),
             View::Waiting => "Waiting for active work to finish".into(),
-            View::Holding => "Waiting for a step that must not be cut".into(),
+            View::Holding => "Waiting for a task to finish first".into(),
             View::Updating => format!("Updating {lower}…"),
             View::Failed { summary, .. } => summary.clone(),
         }
