@@ -1925,11 +1925,7 @@ def main():
             fixture.notices.tick()
             fixture.approvals.tick()
             fixture.usage_hold.tick()
-            for request, lost in fixture.slow.due():
-                if lost:
-                    write({"jsonrpc": "2.0", "id": request["id"], "error": {"code": 4001, "message": "answer lost"}})
-                else:
-                    dispatch(fixture, request)
+            fixture.slow.deliver(write, lambda request: dispatch(fixture, request))
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)

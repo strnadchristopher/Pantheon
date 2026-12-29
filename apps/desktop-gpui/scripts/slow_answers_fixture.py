@@ -15,7 +15,7 @@ class SlowAnswers:
         self.log, self.waiting, self.sent = log, [], []
 
     def held(self, request):
-        """True when this answer waits; it comes back from `due` later."""
+        """True when this answer waits; `deliver` finishes it later."""
         if not self.log or request.get("method") not in SLOW_ANSWERS or request.pop("released", False):
             return False
         self.sent.append(request["method"])
@@ -25,12 +25,16 @@ class SlowAnswers:
         self.waiting.append(request)
         return True
 
-    def due(self):
-        """The answers let go: (request, whether it was lost)."""
+    def deliver(self, write, dispatch):
+        """Once let go, each waiting answer is taken or lost."""
         if not self.waiting or self.log.with_name("answers-hold").exists():
-            return []
+            return
         lost = self.log.with_name("answers-lost")
         gone = lost.exists()
         lost.unlink(missing_ok=True)
         out, self.waiting = self.waiting, []
-        return [({**request, "released": True}, gone) for request in out]
+        for request in out:
+            if gone:
+                write({"jsonrpc": "2.0", "id": request["id"], "error": {"code": 4001, "message": "answer lost"}})
+            else:
+                dispatch({**request, "released": True})
