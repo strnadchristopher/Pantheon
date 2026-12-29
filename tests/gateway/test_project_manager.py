@@ -99,7 +99,7 @@ def tool_call(env, event, name=None, args=None):
         if name is None:
             assert not names.intersection({'project_thread', 'project_send', 'project_board', 'project_notes'})
             if event.turn_origin() == 'project_manager_update':
-                assert ctx.disabled_toolsets == ['all']
+                assert names == {'desktop_project'}
             return
         assert name in names
         return json.loads(registry.dispatch(name, args, session_id=sid))
@@ -270,7 +270,7 @@ async def test_agents_know_their_names_and_the_manager_knows_its_agents(tmp_path
             ctx = SimpleNamespace(session_id=parent, enabled_toolsets=[], disabled_toolsets=[])
             owner = (env.authority, parent, env.authority.executing[parent])
             with tools.tool_scope(ctx, owner, policy_for_source(env.runner, event.source)):
-                return tools.guidance(env.authority, parent)
+                return tools.guidance(env.authority, parent, ctx)
 
         async def model(event):
             sid = event.source.chat_id
@@ -566,7 +566,7 @@ async def test_manager_guidance_holds_its_caps_with_hostile_project_data(tmp_pat
                 with write_txn(db):
                     project_board.update(db, project_board.get(db, env.pid, f'card-{i}'), title='T' * 5000,
                                          detail='D\n' * 2500, status='needs_you')
-        monkeypatch.setattr(registry, 'get_entry', lambda name: object())  # as inside the manager's tool turn
+        monkeypatch.setattr(tools, 'turn_tools', lambda agent: {'project_thread'})  # as inside the manager's tool turn
         text = await asyncio.to_thread(tools.guidance, env.authority, parent)
         head, data = text.split('Live board data: ')
         snapshot = json.loads(data)
@@ -585,7 +585,7 @@ async def test_manager_sends_the_full_board_once_per_context_then_only_changes(t
             project_board.project_notes(db, env.pid, 'Prefer small PRs.')
             for i in range(30):
                 project_board.save(db, env.owner, env.pid, f'card-{i}', None, f'Work item {i}. ' * 20)
-        monkeypatch.setattr(registry, 'get_entry', lambda name: object())  # as inside the manager's tool turn
+        monkeypatch.setattr(tools, 'turn_tools', lambda agent: {'project_thread'})  # as inside the manager's tool turn
 
         async def turn(text):
             # The turn's guidance rides its user message, which the next turn replays.

@@ -137,7 +137,7 @@ async def test_prompts_and_notifications_use_the_main_agents_name(tmp_path, monk
         monkeypatch.setattr(dispatch, 'host_owner_subject', lambda: env.owner.subject)
         home = (await _resume(env.viewer))['session_id']
         manager = (await resolve(env))['session_id']
-        monkeypatch.setattr(registry, 'get_entry', lambda tool: object())  # as inside the manager's tool turn
+        monkeypatch.setattr(manager_tools, 'turn_tools', lambda agent: {'project_thread'})  # as inside the manager's tool turn
         spoken = await asyncio.to_thread(dispatch.guidance, env.authority, home)
         told = await asyncio.to_thread(manager_tools.guidance, env.authority, manager)
         assert spoken.startswith(f'You are {name}, ')
