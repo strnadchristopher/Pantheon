@@ -166,11 +166,19 @@ def agent_messages(window, out):
         return (frame["anchors"].get(f"agent-message/{ix}") or {}).get("text")
 
     window.state(session="synthetic-081", refreshing=False)
-    frame = window.wait(lambda f: sender(f, 4) and "transcript-message/8" in f["anchors"],
-                        "the agent's message did not paint")
-    require(sender(frame, 4)["sender"] == "Iris", f"wrong sender: {sender(frame, 4)}")
+    try:
+        frame = window.wait(lambda f: "transcript-message/8" in f["anchors"], "the last message did not paint")
+    except Exception:
+        shot(window, out, "agent-messages-missing")
+        print("painted:", sorted(n for n in window.read()["anchors"] if "message" in n), flush=True)
+        raise
     require(sender(frame, 8) is None, "the person's own message was given to an agent")
-    told = (frame["anchors"].get("agent-message-sent/synthetic-082") or {}).get("text")
+    # The pane is short and paints only the rows in view, so each message is scrolled to.
+    reveal_in_transcript(window, "agent-message/4")
+    require(sender(window.read(), 4)["sender"] == "Iris", f"wrong sender: {sender(window.read(), 4)}")
+    shot(window, out, "agent-messages-received")
+    reveal_in_transcript(window, "agent-message-sent/synthetic-082", unpainted_wheel=5)
+    told = (window.read()["anchors"].get("agent-message-sent/synthetic-082") or {}).get("text")
     require(told and (told["to"], told["project"]) == ("Iris", "Elsewhere") and told["text"].startswith("Line 12 was mine"),
             f"the message this agent sent does not name its recipient: {told}")
     shot(window, out, "agent-messages")
