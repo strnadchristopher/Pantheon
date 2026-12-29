@@ -19,7 +19,7 @@ _SENTENCE = re.compile(r'(?<=[.!?])["”’)]*\s+')
 # A question that asks leave or a decision, or is addressed to him, counts wherever it sits. Any other
 # question counts only in the closing paragraph: earlier in a reply it is usually rhetorical.
 _REQUEST = re.compile(
-    r'(?:^|[:,]\s+)(?:(?:do|would) you (?:want|like|prefer|mind)|want me to|(?:should|shall|may|can|could) (?:i|we)|'
+    r'(?:^|[:,]\s+)(?:(?:(?:how|where|what|when) )?(?:do|would) you (?:want|like|prefer|mind)|want me to|(?:should|shall|may|can|could) (?:i|we)|'
     r'ok(?:ay)? (?:to|if)|is it ok(?:ay)?|which (?:one |option )?(?:do|would|should) )|^(?:one |my )?question for\b|^(?:\w+, )?(?:can|could|would|will) you\b',
     re.IGNORECASE)
 # Work that is ready to look at is a result, not an ask: "needs your review" is left out on purpose.
@@ -32,6 +32,8 @@ _CLAIM = re.compile(
     r"\bnext step is yours\b|\bplease (?:do this|save|unlock|restart|run|order|sign|open)\b|\bdo this now\b|\btry this\b|"
     r"\byou need to\b|\bready (?:for you )?to try\b|\b(?:ask|decision|approval) for \w+:", re.IGNORECASE)
 _ADDRESSED = re.compile(r'^(\w+)[,:] (?:can|could|would|will|may) (?:you|i|we)\b', re.IGNORECASE)
+# A report written for another agent names the person instead of saying "you".
+_NAMED = re.compile(r'\b(?:(?:approval|decision|answer|input) needed from|steps? for) (\w+)\b[^.?!]*:', re.IGNORECASE)
 _NEGATED = re.compile(r"\b(?:no|not|nothing|never|none|without|isn't|don't|doesn't|won't)\b", re.IGNORECASE)
 
 
@@ -47,6 +49,14 @@ def _to_an_agent(text):
     """"Flora, can you ...?" is one agent asking another: it reaches the person only once an agent rewords it."""
     addressed = _ADDRESSED.match(text)
     return bool(addressed) and addressed[1] in agent_names.names()
+
+
+def _claims(sentence):
+    """Whether *sentence* says the person has something to do. Only a "no" before the claim denies it."""
+    named = _NAMED.search(sentence)
+    if named and named[1][0].isupper() and named[1] not in agent_names.names():
+        return True
+    return any(not _NEGATED.search(sentence[:claim.start()]) for claim in _CLAIM.finditer(sentence))
 
 
 def closing_ask(reply):
@@ -65,7 +75,6 @@ def closing_ask(reply):
                     break
                 why = f'{why} {sentence}'.strip()
             return 'question', text, why, not _to_an_agent(text)
-    if any(_CLAIM.search(sentence) and not _NEGATED.search(sentence)
-           for sentences in paragraphs for sentence in sentences):
+    if any(_claims(sentence) for sentences in paragraphs for sentence in sentences):
         return 'task', UNWORDED, '', False
     return None

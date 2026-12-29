@@ -60,6 +60,24 @@ def test_a_need_it_cannot_quote_whole_is_left_for_an_agent_to_word(reply):
     assert closing_ask(reply) == ('task', UNWORDED, '', False)
 
 
+@pytest.mark.parametrize('question', ['How do you want to run it?', 'Where would you like to start?'])
+def test_an_open_choice_is_read_when_its_options_follow_it(question):
+    reply = f'{LONG}\n\n{question}\n\n1. **Slowly:** one at a time.\n2. **Quickly:** all at once.\n\nBoth are safe.'
+    assert closing_ask(reply)[:2] == ('question', question)
+
+
+@pytest.mark.parametrize('line, asks', [
+    ('**Approval needed from Christopher:** publish the sample build.', True),
+    ('**Steps for Christopher on Monday, at the laptop**: open the sample app.', True),
+    ('**Approval needed from Flora:** publish the sample build.', False),
+    ('**Steps for the installer:** unpack, then copy.', False),
+    ('Try this now, no restart needed: press the button.', True),
+    ('There is no reason to try this now.', False),
+])
+def test_a_task_for_the_person_is_seen_when_a_report_names_him_or_a_no_follows(line, asks):
+    assert closing_ask(line + '\n\n' + LONG) == (('task', UNWORDED, '', False) if asks else None)
+
+
 def test_a_late_ask_survives_a_long_report_and_a_block_tag():
     report = '::blocks{id="0a1b2c3d"}\n\n' + ' '.join(f'Check {n} passed on the sample.' for n in range(70))
     ask = 'May I rent a test machine for an hour, at about $1?'

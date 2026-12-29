@@ -480,6 +480,26 @@ def test_agent_completion_is_done_survives_refresh_and_a_new_user_turn_clears_it
     run(go(), env)
 
 
+@pytest.mark.parametrize('reply, asked', [
+    ('Both samples are built.\n\nWhich one should I keep?', 'Which one should I keep?'),
+    ('I was still building the second sample.', None),
+])
+def test_a_stopped_turn_keeps_only_the_question_its_own_reply_got_out(env, reply, asked):
+    async def go():
+        pid, sid = await board_chat(env)
+        turn(env, sid, 'Build one', 'Built.\n\nShould I build another?')
+        await listed(env, pid)
+        turn(env, sid, 'Yes', 'Building the second sample.')
+        assert (await listed(env, pid))['status'] == 'done'
+        claimed = start(env, sid, 'Go on')
+        write(env, sid, {'role': 'user', 'content': 'Go on'}, {'role': 'assistant', 'content': reply})
+        finish(env, claimed, reply, outcome='interrupted')
+        card = await listed(env, pid)
+        ask = asks.open_for(authority_persistence(env['authority']), sid)
+        assert (card['status'], ask and ask['text']) == ('running' if asked else 'done', asked)
+    run(go(), env)
+
+
 def test_a_stopped_turn_gives_back_the_ask_its_input_cleared(env):
     """He writes while a question is open, then presses Stop: the question is still his."""
     async def go():
