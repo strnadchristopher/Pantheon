@@ -131,7 +131,6 @@ impl Notices {
         }
     }
 
-    /// Off the screen, here and in the system.
     /// An answered one is off the screen while its answer travels, and back if that fails.
     fn waiting(&self) -> impl Iterator<Item = &Shown> {
         self.toasts
@@ -139,6 +138,7 @@ impl Notices {
             .filter(|shown| !self.sending.contains_key(&shown.notification.id))
     }
 
+    /// Off the screen, here and in the system.
     fn take_down(&mut self, id: &str) {
         self.toasts.retain(|shown| shown.notification.id != id);
         if self.raised.remove(id).is_some()
