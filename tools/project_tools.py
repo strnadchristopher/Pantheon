@@ -215,10 +215,10 @@ def _complete_action(args, task_id):
 
 
 def _message_action(args, task_id):
-    """Hand another agent of this project a message; it runs as that agent's own turn."""
+    """Hand another agent a message; it runs as that agent's own turn."""
     turn = project_turn(task_id)
     if turn is None or is_delegated_child_context():
-        return json.dumps({'success': False, 'error': 'Only a project thread can message another agent'})
+        return json.dumps({'success': False, 'error': 'Only a project thread, Project Manager or main agent can message another agent'})
     try:
         return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text')))
     except (OSError, ValueError) as exc:
@@ -260,7 +260,8 @@ registry.register(
             "link_pr: bind an opened pull request number to this chat. complete: this board task is "
             "finished and verified and the user has nothing left to decide or review, including after "
             "you carry out their closing instruction (file it, send it, drop it). "
-            "message: send text to another agent in this project, only when their work needs it; "
+            "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
+            "project), only when their work needs it; "
             "any answer arrives later as its own turn, so do not wait."
         ),
         "parameters": {

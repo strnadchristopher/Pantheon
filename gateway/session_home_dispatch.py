@@ -56,7 +56,8 @@ class Task(BaseModel):
 class Steer(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
 
-    session_id: str = Field(min_length=1, max_length=160, description='An active assignment ID or its @session: link.')
+    session_id: str = Field(min_length=1, max_length=160, description=(
+        'An active assignment or project thread: its ID or @session: link.'))
     text: str = Field(min_length=1, max_length=24000, description='The user’s course correction for this assignment.')
 
 
@@ -82,7 +83,8 @@ _SCHEMA = {
 
 _STEER_SCHEMA = {
     'name': STEER_TOOL,
-    'description': 'Send the user’s course correction to an active Home assignment as a mid-turn user message.',
+    'description': (
+        'Send the user’s course correction to an active Home assignment, or their words to any project thread.'),
     'parameters': Steer.model_json_schema(),
 }
 
@@ -102,7 +104,8 @@ If a Home tool is deferred, use tool_describe and tool_call with its exact name.
 For handoff and reporting conventions, use the project-board skill's Main agent section."""
 _STEER_GUIDANCE = ("When the user asks to change how an active assignment is proceeding, use home_steer with its "
                    "session ID and the user's correction. A queued response means the running turn accepted the "
-                   "message for delivery. If refused, tell the user briefly and link the session.")
+                   "message for delivery. If refused, tell the user briefly and link the session. When the user addresses "
+                   "one project thread directly, home_steer reaches it too, running or idle.")
 _ATTENTION_GUIDANCE = ("The user's attention list (approvals, questions, ready pull requests, finished work) is in "
                        "home_attention. When the user asks you to approve, answer, merge or clear rows, list them, "
                        "then act on exactly the rows they named; never merge a pull request whose checks are not passing.")
@@ -314,7 +317,9 @@ async def steer(authority, parent, row, generation, request):
         sid = request.session_id.removeprefix('@session:')
         active = await asyncio.to_thread(_active, store)
         task = active.get(sid)
-        if sid == parent.session_id or task is None or not same_owner(principal, task['principal']):
+        if task is None and sid != parent.session_id:
+            return await _steer_project_thread(authority, parent, row, generation, principal, sid, request.text)
+        if sid == parent.session_id or not same_owner(principal, task['principal']):
             raise AuthorityRefusal('not_found', detail='Choose an active assignment from Home.')
         target, _ = await asyncio.to_thread(_read_task, store, sid, task)
         _check_claim(authority, parent, row, generation)
@@ -325,6 +330,25 @@ async def steer(authority, parent, row, generation, request):
         actor = SessionActor(principal, authority.profile_id, frozenset({'session:control'}), 'home-steer')
         authority.authorize(actor, ref, 'session:control')
         return await correct_running(authority, ref, target.generation, request.text)
+
+
+async def _steer_project_thread(authority, parent, row, generation, principal, sid, text):
+    """A project's threads are its manager's, so they are never in Home's own ledger."""
+    from gateway import project_board_rpc as board_rpc
+    from gateway.session_project_manager_tools import send_to_thread
+    pid = await asyncio.to_thread(board_rpc._read, authority, _thread_project, sid)
+    if pid is None:
+        raise AuthorityRefusal('not_found', detail='Choose an active assignment from Home or a project thread.')
+    actor = SessionActor(principal, authority.profile_id, _CAPABILITIES | {'session:control'}, STEER_TOOL)
+    name = await asyncio.to_thread(main_agent_name, authority_persistence(authority))
+    return await send_to_thread(authority, parent, row, generation, actor, pid, sid,
+                                f"From {name}, on the user's behalf:\n\n{text}",
+                                'home-steer:' + assignment_digest(row['admission_id'], sid, text))
+
+
+def _thread_project(db, sid):
+    row = db.execute('SELECT project_id FROM project_cards WHERE session_id=? AND dismissed_at IS NULL', (sid,)).fetchone()
+    return row['project_id'] if row else None
 
 
 async def dispatch(authority, parent, row, generation, task):
