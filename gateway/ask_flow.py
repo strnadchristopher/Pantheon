@@ -64,11 +64,13 @@ async def _act(authority, session_id, args):
     store = authority_persistence(authority)
     async with async_owner_scope(authority):
         turn, _, _, me, check = await calling(authority, session_id)
+        session_id = me.session_id  # a scheduled run asks and settles from the chat of the agent it acts for
         action, text = args['action'], str(args.get('text') or '').strip()
         if action == 'ask':
             work = partial(asks.create, store, session_id=session_id, seq=turn.seq, project_id=me.project_id,
                            kind='task' if args.get('kind') == 'task' else 'question', text=text,
-                           why=args.get('why'), choices=args.get('choices'), level=_LEVEL[me.role])
+                           why=args.get('why'), choices=args.get('choices'), level=_LEVEL[me.role],
+                           replace=not me.schedule)  # a fresh run was never told what its chat has open
             check()
             ask = await tracked_write(authority, work)
             holder = {'manager': 'your Project Manager', 'main': 'the main agent', 'person': 'the user'}[ask['level']]

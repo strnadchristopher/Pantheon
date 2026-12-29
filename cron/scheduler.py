@@ -2334,6 +2334,11 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     return setup
 
 
+def _with_agent_toolset(job: dict, toolsets):
+    """*toolsets*, plus the agent tool when the run is an agent's own check-in (gateway/session_checkin.py)."""
+    return [*toolsets, job["_agent_toolset"]] if job.get("_agent_toolset") else toolsets
+
+
 def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
     runtime = setup.runtime
     pr = _cfg.get("provider_routing") or {}
@@ -2357,7 +2362,7 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         providers_order=pr.get("order"),
         provider_sort=pr.get("sort"),
         openrouter_min_coding_score=(_cfg.get("openrouter") or {}).get("min_coding_score"),
-        enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
+        enabled_toolsets=_with_agent_toolset(job, _resolve_cron_enabled_toolsets(job, _cfg)),
         disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg),
         quiet_mode=True,
         # Project context files only with a configured workdir; SOUL.md always.

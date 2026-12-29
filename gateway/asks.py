@@ -90,10 +90,12 @@ def raised_since(store, session_id, seq):
                for ask in _load(store.state_meta.get(KEY)).values())
 
 
-def create(store, *, session_id, seq, kind, text, why, level, project_id=None, choices=None, worded=True, now=None):
+def create(store, *, session_id, seq, kind, text, why, level, project_id=None, choices=None, worded=True, replace=True,
+           now=None):
     """Record what *session_id* needs, replacing its previous open ask. Repeating the same ask keeps the
     first record and the level it reached. *seq* is the turn that asked. An ask that is not *worded* only says
-    that something is missing: it stays with the agents until one of them states it (:func:`climb`)."""
+    that something is missing: it stays with the agents until one of them states it (:func:`climb`).
+    Without *replace*, another open ask of that chat stands and this one is refused."""
     text, why = _line(text), _line(why)
     if kind not in KINDS or level not in LEVELS:
         _refuse('An ask is a question or a task.')
@@ -119,6 +121,9 @@ def create(store, *, session_id, seq, kind, text, why, level, project_id=None, c
                 if (ask['kind'], ask['text']) == (kind, text):
                     ask['seq'] = max(ask['seq'], seq)
                     return dict(ask)
+                if not replace:
+                    _refuse(f'This chat already has an open ask, {ask["id"]}: "{ask["message"] or ask["text"]}" '
+                            'Settle it if it is done, or leave it open. Yours was not recorded.')
                 _settle(ask, 'cleared', now, reason='replaced')
         asks[ask_id] = {
             'id': ask_id, 'session_id': session_id, 'project_id': project_id, 'seq': seq, 'kind': kind,

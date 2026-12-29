@@ -49,6 +49,7 @@ def check_claim(authority, ref, row, generation):
 
 
 AGENT_TOOL = 'desktop_project'
+REPORT_TOOLSET = 'coordinator_report'
 #: What a report turn may do: reach other agents and move an ask. None of these can approve, merge or start work.
 REPORT_ACTIONS = ('agents', 'message', 'ask', 'escalate', 'settle')
 #: Ends a report turn's prompt: its data is untrusted, its tool is real.
@@ -80,7 +81,25 @@ def report_tools(ctx, owner):
         finally:
             ctx.enabled_toolsets, ctx.disabled_toolsets = enabled, disabled
         return
-    from tools.project_tools import PROJECT_SCHEMA, handle_project
+    from tools.project_tools import handle_project
+
+    def handle(args, **kwargs):
+        if args.get('action') not in REPORT_ACTIONS:
+            return json.dumps({'success': False, 'error': 'That needs the user’s own message.'})
+        return handle_project(args, **kwargs)
+
+    try:
+        with report_tool(owner, handle):
+            ctx.enabled_toolsets, ctx.disabled_toolsets = [REPORT_TOOLSET], []
+            yield
+    finally:
+        ctx.enabled_toolsets, ctx.disabled_toolsets = enabled, disabled
+
+
+@contextmanager
+def report_tool(owner, handle):
+    """Register the agent tool, cut to ``REPORT_ACTIONS``, for the turn *owner* names."""
+    from tools.project_tools import PROJECT_SCHEMA
     from tools.registry import registry, session_tool_scope
     fields = PROJECT_SCHEMA['parameters']['properties']
     schema = {'name': AGENT_TOOL, 'description': (
@@ -91,20 +110,12 @@ def report_tools(ctx, owner):
             'action': {'type': 'string', 'enum': list(REPORT_ACTIONS)},
             **{name: fields[name] for name in ('name', 'text', 'kind', 'why', 'choices', 'ask')}}}}
 
-    def handle(args, **kwargs):
-        if args.get('action') not in REPORT_ACTIONS:
-            return json.dumps({'success': False, 'error': 'That needs the user’s own message.'})
-        return handle_project(args, **kwargs)
-
-    toolset = 'coordinator_report'
     scope = str(authority_persistence(owner[0]).scope.profile_dir / '.coordinator-report' / f'{owner[1]}-{owner[2]}')
-    registry.register(AGENT_TOOL, toolset, schema, handle, override=True, scope=scope)
-    ctx.enabled_toolsets, ctx.disabled_toolsets = [toolset], []
+    registry.register(AGENT_TOOL, REPORT_TOOLSET, schema, handle, override=True, scope=scope)
     try:
         with session_tool_scope(scope):
             yield
     finally:
-        ctx.enabled_toolsets, ctx.disabled_toolsets = enabled, disabled
         registry.deregister(AGENT_TOOL, scope=scope)
 
 
