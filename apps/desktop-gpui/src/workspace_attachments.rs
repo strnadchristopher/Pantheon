@@ -140,20 +140,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        tile.next_image += 1;
-        tile.images.push(PastedImage {
-            id: tile.next_image,
-            name,
-            ext: "",
-            bytes: Vec::new(),
-            staged: None,
-            reference: Some(reference),
-            error: None,
-            uploading: false,
-            source: None,
-            preview: None,
-            duration_s: None,
-        });
+        tile.push_reference(name, reference);
         cx.notify();
     }
 

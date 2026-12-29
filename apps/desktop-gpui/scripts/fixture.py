@@ -1515,7 +1515,8 @@ class Fixture:
                 "execution_generation": row["generation"], "target_session_id": f"{sid}-reset-{self.resets}"}
 
     def mutate_fixture_session(self, sid, p):
-        if sid == "transcript-polish" and p.get("operation") in ("rewind", "branch"):
+        if (sid == "transcript-polish" and p.get("operation") in ("rewind", "branch")) or (
+                sid.startswith("synthetic-") and p.get("operation") == "rewind"):
             return self.transcript_mutation(sid, p)
         if p.get("operation") == "reset":
             return self.reset_fixture_session(sid, p)

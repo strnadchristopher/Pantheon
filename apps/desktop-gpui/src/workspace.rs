@@ -242,6 +242,9 @@ pub enum Theme {
     Dark,
 }
 
+/// The text of a message that is only attachments.
+const ATTACHED_ONLY: &str = "[User attached files]";
+
 /// A clipboard image attached to the composer; uploaded with the prompt.
 pub struct PastedImage {
     pub id: u64,
@@ -2621,7 +2624,7 @@ The quick brown fox jumps over the lazy dog.
             return;
         }
         let text = if draft.text.trim().is_empty() {
-            "[User attached files]".to_owned()
+            ATTACHED_ONLY.to_owned()
         } else {
             draft.text.clone()
         };
@@ -2696,15 +2699,17 @@ The quick brown fox jumps over the lazy dog.
         let references = tile
             .images
             .iter()
-            .filter_map(|image| image.reference.as_deref());
-        let shown_text = std::iter::once(text.as_str())
-            .chain(references.clone())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let submitted_text = std::iter::once(expanded.as_deref().unwrap_or(&text))
-            .chain(references)
-            .collect::<Vec<_>>()
-            .join("\n\n");
+            .filter_map(|image| image.reference.as_deref())
+            .collect::<Vec<_>>();
+        let shown_text = hermes_desktop_gpui::session_ref::append(&text, &references);
+        // A retried message is back on the composer as its words and chips.
+        let on_composer =
+            hermes_desktop_gpui::session_ref::append(&tile.draft.read(cx).text, &references)
+                == shown_text;
+        let submitted_text = hermes_desktop_gpui::session_ref::append(
+            expanded.as_deref().unwrap_or(&text),
+            &references,
+        );
         let typed = typed && expanded.is_none();
         let mut attachments: Vec<Attachment> = tile
             .images
@@ -2750,7 +2755,7 @@ The quick brown fox jumps over the lazy dog.
         {
             tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
-                if editor.text == text && !editor.is_composing() {
+                if on_composer && !editor.is_composing() {
                     editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
@@ -2775,14 +2780,7 @@ The quick brown fox jumps over the lazy dog.
         let tile = self.tile_mut(key).expect("active tile");
         tile.optimistic = None;
         if let Some(recovery) = tile.take_recovery() {
-            tile.draft.update(cx, |editor, cx| {
-                let mut text = recovery.text;
-                if !editor.text.is_empty() {
-                    text.push_str("\n\n");
-                    text.push_str(&editor.text);
-                }
-                editor.set_text(text, cx);
-            });
+            tile.restore_message(&recovery.text, cx);
         }
         cx.notify();
     }

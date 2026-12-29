@@ -103,6 +103,7 @@ impl Workspace {
             return;
         };
         let text = msg.text();
+        let text = tile.take_references(&text, cx);
         tile.editing_message = Some(row);
         tile.draft
             .update(cx, |editor, cx| editor.set_text(text, cx));
@@ -197,7 +198,16 @@ impl Workspace {
         {
             return false;
         }
-        if operation == "rewind" && !tile.images.is_empty() {
+        // An edited message is sent again with the chats it refers to; uploads cannot follow it.
+        let edits = matches!(pending, Pending::Rewind { .. })
+            && tile
+                .editing_message
+                .is_some_and(|row| payload["target_message_id"].as_u64() == Some(row));
+        let blocked = tile
+            .images
+            .iter()
+            .any(|image| !edits || image.reference.is_none() || image.source.is_some());
+        if operation == "rewind" && blocked {
             if let Some(tile) = self.tile_mut(key) {
                 tile.notice =
                     Some("Remove the attachments before editing or retrying a message".into());
@@ -253,11 +263,9 @@ impl Workspace {
                             cx.notify();
                         });
                         // A submit failure still leaves the intended ask recoverable.
-                        tile.draft.update(cx, |editor, cx| {
-                            if editor.text.is_empty() {
-                                editor.set_text(text.clone(), cx);
-                            }
-                        });
+                        if tile.draft.read(cx).text.is_empty() {
+                            tile.restore_message(&text, cx);
+                        }
                     }
                     let Some(session_id) = self
                         .tabs
@@ -316,11 +324,9 @@ impl Workspace {
             Err(reason) => {
                 if let Some(tile) = self.tile_mut(key) {
                     if let Pending::Rewind { text, .. } | Pending::Reset { text, .. } = &pending {
-                        tile.draft.update(cx, |editor, cx| {
-                            if editor.text.is_empty() {
-                                editor.set_text(text.clone(), cx);
-                            }
-                        });
+                        if tile.draft.read(cx).text.is_empty() {
+                            tile.restore_message(text, cx);
+                        }
                     }
                     tile.notice = Some(if matches!(pending, Pending::Reset { .. }) {
                         format!(
@@ -351,7 +357,16 @@ impl Workspace {
         self.snapshot(key, result, false, cx);
         let submitted = ok && self.submit_text(key, text.clone(), typed, cx);
         if !submitted && let Some(tile) = self.tile_mut(key) {
-            if tile.draft.read(cx).text != text && tile.submission == Submission::Idle {
+            // The ask may already be back on the composer as its words and chips.
+            let references = tile
+                .images
+                .iter()
+                .filter_map(|image| image.reference.as_deref())
+                .collect::<Vec<_>>();
+            let on_composer =
+                hermes_desktop_gpui::session_ref::append(&tile.draft.read(cx).text, &references)
+                    == hermes_desktop_gpui::session_ref::append(&text, &references);
+            if !on_composer && tile.submission == Submission::Idle {
                 tile.transition_submission(Submission::Recovery(Recovery {
                     text,
                     uncertain: false,

@@ -19,6 +19,7 @@ import time
 from frame_capture import CaptureError
 from oracle_attention_acceptance import oracle, rect, thread_open
 from parity_driver import Unavailable, require
+from session_ref_acceptance import drop_sidebar_row
 
 HOME = "fixture-shared-home"
 PROJECT = "Gimme"
@@ -304,6 +305,7 @@ def journey(window, out, log):
     window.wait = Diagnosed(window, out)
     open_oracle(window, out)
     check_quiet_notes(window, out)
+    drop_sidebar_row(window, out, "oracle")
     check_refresh(window, log)
     check_threads(window, out)
     check_pane(window, out)

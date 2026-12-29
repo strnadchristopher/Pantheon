@@ -24,7 +24,7 @@ impl Workspace {
         tile.outbox.push(OutboxPrompt {
             id: Uuid::new_v4().to_string(),
             text: if editor.text.trim().is_empty() {
-                "[User attached files]".into()
+                super::ATTACHED_ONLY.into()
             } else {
                 editor.text.clone()
             },
@@ -412,15 +412,8 @@ impl Workspace {
         tile.take_recovery();
         tile.notice = None;
         restore_images(tile, &send.attachments);
-        tile.draft.update(cx, |editor, cx| {
-            let text = if editor.text.is_empty() {
-                send.text
-            } else {
-                format!("{}\n\n{}", send.text, editor.text)
-            };
-            editor.set_text(text, cx);
-            editor.focus.focus(window);
-        });
+        tile.restore_message(&send.text, cx);
+        tile.draft.read(cx).focus.focus(window);
         tile.sync_list_tail();
         self.schedule_save(cx);
         cx.notify();
@@ -448,15 +441,8 @@ impl Workspace {
         let entry = tile.outbox.remove(index);
         tile.drop_sending_bubble(&entry);
         restore_images(tile, &entry.attachments);
-        tile.draft.update(cx, |editor, cx| {
-            let text = if editor.text.is_empty() {
-                entry.text
-            } else {
-                format!("{}\n\n{}", entry.text, editor.text)
-            };
-            editor.set_text(text, cx);
-            editor.focus.focus(window);
-        });
+        tile.restore_message(&entry.text, cx);
+        tile.draft.read(cx).focus.focus(window);
         tile.sync_list_tail();
         self.schedule_save(cx);
         cx.notify();

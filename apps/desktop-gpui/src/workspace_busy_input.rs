@@ -490,14 +490,7 @@ impl Tile {
                     self.parsed_messages.remove(index);
                     self.reset_list();
                 }
-                self.draft.update(cx, |editor, cx| {
-                    let recovered = if editor.text.is_empty() {
-                        text
-                    } else {
-                        format!("{text}\n\n{}", editor.text)
-                    };
-                    editor.set_text(recovered, cx);
-                });
+                self.restore_message(&text, cx);
                 // Nothing was queued: the images go back on the composer with the text.
                 super::outbox::restore_images(self, attachments);
                 self.notice = Some(reason);

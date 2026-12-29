@@ -108,10 +108,80 @@ def journey(window, out, _log):
             f"the header chip did not show {source_title}: {frame['state']['composerAttachments']}")
     window.state(session=target, draft=prefix + suffix, draftFocused=True)
     shot(window, out, "dropped-header")
+    send_and_edit(window, out, prefix + suffix, row)
     transcript_links(window, out)
     agent_names(window, out)
     agent_messages(window, out)
     print("Session reference drag acceptance passed", flush=True)
+
+
+def remove_chip(window, chip):
+    window.click(f"composer-attachment-remove/{chip['tile']}-{chip['id']}")
+    return window.wait(lambda f: all(c["id"] != chip["id"] for c in f["state"]["composerAttachments"]),
+                       "the removed chip is still on the composer")
+
+
+def drop_sidebar_row(window, out, name):
+    """In Oracle and the Project Manager too, a chat dropped on the composer is a named chip."""
+    def ordinary(frame):
+        _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
+        head = frame["anchors"].get("sidebar-search")
+        top = apply_rect(head)[3] if head else top
+        return [n for n, a in frame["anchors"].items() if n.startswith("stored:")
+                and top <= apply_rect(a)[1] and apply_rect(a)[3] <= bottom]
+
+    frame = window.wait(ordinary, "no stored chat is visible in the sidebar")
+    before = frame["state"]
+    require(not before["composerAttachments"], "the composer already holds a chip")
+    row = ordinary(frame)[0]
+    left, top, _, bottom = apply_rect(frame["anchors"][row])
+    drag(window, out, (left + 40, (top + bottom) / 2), centre(frame["anchors"]["draft"]), name)
+    frame = window.wait(lambda f: len(f["state"]["composerAttachments"]) == 1, f"{name}: the drop made no chip")
+    chip = frame["state"]["composerAttachments"][0]
+    require(chip["ready"] and chip["name"].strip() and "@session:" not in chip["name"]
+            and row.removeprefix("stored:") not in chip["name"], f"{name}: the chip is not a name: {chip}")
+    require(frame["state"]["draft"] == before["draft"] and frame["state"]["session"] == before["session"],
+            f"{name}: the drop changed the draft or the chat")
+    shot(window, out, f"dropped-{name}")
+    remove_chip(window, chip)
+
+
+def send_and_edit(window, out, text, kept):
+    """A deleted chip is not sent, a kept one is sent as its exact reference, and editing the
+    sent message shows the chip again instead of the reference."""
+    frame = remove_chip(window, window.read()["state"]["composerAttachments"][-1])
+    require(frame["state"]["draft"] == text, "deleting a chip changed the text")
+    title = frame["state"]["composerAttachments"][0]["name"]
+
+    def asked(frame):
+        return [(ix, said) for ix, (role, said) in enumerate(frame["state"]["messages"]) if role == "user"]
+
+    def settled(frame, said):
+        state = frame["state"]
+        return (not state["running"] and not state["refreshing"] and not state["draft"]
+                and not state["composerAttachments"] and state["messages"][-1][0] == "assistant"
+                and asked(frame)[-1][1] in said)
+
+    def sent(words):
+        return [f"{words}\n\n@session:{at}{kept}" for at in ("", "default/")]
+
+    window.click("draft")
+    window.ids.key("Return")
+    frame = window.wait(lambda f: settled(f, sent(text)), "the message did not carry the exact reference")
+    count = len(asked(frame))
+    window.click(f"message-edit/{asked(frame)[-1][0]}")
+    frame = window.wait(lambda f: f["state"]["draft"] == text and len(f["state"]["composerAttachments"]) == 1,
+                        "editing the message did not bring its words and chip back")
+    require(frame["state"]["composerAttachments"][0]["name"] == title,
+            f"the edited chip lost its name: {frame['state']['composerAttachments']}")
+    shot(window, out, "edited-message")
+    window.ids.key("End")
+    window.ids.type_ascii(" again")
+    window.state(draft=text + " again")
+    window.ids.key("Return")
+    frame = window.wait(lambda f: settled(f, sent(text + " again")), "the edited message lost its reference")
+    require(len(asked(frame)) == count, "the edit was added instead of replacing the message")
+    print("Session reference send and edit ok", flush=True)
 
 
 LINKS = "fixture-session-links"
