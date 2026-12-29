@@ -299,11 +299,18 @@ def _thread_card(db, pid, sid):
 
 
 async def send(authority, parent, row, generation, request):
-    from gateway.session_busy_controls import correct_running
     async with async_owner_scope(authority):
         pid, actor = await _authorize(authority, parent, row, generation)
         sid = request.session_id.removeprefix('@session:')
         request_id = SEND_REQUEST_PREFIX + assignment_digest(row['admission_id'], sid, request.text)
+        return await send_to_thread(authority, parent, row, generation, actor, pid, sid, request.text, request_id)
+
+
+async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id):
+    """Hand a project thread the user's words from a coordinator's own viewer turn, which the caller has
+    authorized: into the running turn, or as the next one."""
+    from gateway.session_busy_controls import correct_running
+    async with async_owner_scope(authority):
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
         if not card or not rpc._own(actor, card) or sid == parent.session_id:
             raise AuthorityRefusal('not_found', detail='Choose a thread from this project.')
@@ -324,7 +331,7 @@ async def send(authority, parent, row, generation, request):
                 if authority.sessions[sid].controls.first_waiting(target_generation):
                     raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
                 try:
-                    result = await correct_running(authority, ref, target_generation, request.text)
+                    result = await correct_running(authority, ref, target_generation, text)
                 except AuthorityRefusal as exc:
                     if exc.reason != 'stale_generation':
                         raise
@@ -333,7 +340,7 @@ async def send(authority, parent, row, generation, request):
                         return result
             if current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
-            receipt = await authority.submit(actor, Submission(request_id, ref, {'text': request.text}, 'queue'),
+            receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
                                              resumes_hold=True)
             if receipt.status in {'queued', 'started'}:
                 await asyncio.to_thread(rpc._read, authority, rpc._change, current,

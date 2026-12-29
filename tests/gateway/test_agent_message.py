@@ -1,4 +1,4 @@
-"""Project threads messaging each other through the real tool, owner FIFO and isolated stores."""
+"""Threads, Project Managers and the main agent messaging each other through the real tool, owner FIFO and isolated stores."""
 import asyncio
 import json
 from types import SimpleNamespace
@@ -6,18 +6,19 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import project_board_sessions as sessions
-from gateway import session_agent_message as messages
+from gateway import session_agent_message as messages, session_home_dispatch as dispatch
 from gateway.agent_identity import agent_name, assign_agent
 from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
 from gateway.session_authority import SessionAuthority
 from gateway.session_cli_turn import cli_turn
+from gateway.session_local import create_local_session
 from gateway.session_operator import is_viewer_input
 from gateway.session_results import execution_result
-from hermes_cli import project_board
+from hermes_cli import project_board, projects_db
 from hermes_cli.sqlite_util import write_txn
-from tests.gateway.test_home_dispatch import rpc
-from tests.gateway.test_project_manager import board_thread, project_gateway
-from tests.gateway.test_shared_home import synthetic_owner
+from tests.gateway.test_home_dispatch import _tool, rpc
+from tests.gateway.test_project_manager import board_thread, project_gateway, resolve
+from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.waiting import async_wait_until
 from tools import project_tools
 from tui_gateway.user_echo import admission_user_echo
@@ -117,7 +118,7 @@ async def test_agents_cannot_keep_each_other_awake(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_only_a_running_project_thread_reaches_its_own_projects_agents(tmp_path, monkeypatch):
+async def test_an_idle_sender_and_an_unknown_recipient_are_refused(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         use_owner(env, monkeypatch)
         (first, ada), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
@@ -151,3 +152,119 @@ async def test_a_client_cannot_claim_to_be_an_agent(tmp_path, monkeypatch):
                 'session_id': sid, 'input_id': 'fake', 'text': 'Hi', **extra}})
             assert 'error' in response
         assert admissions(env, sid) == []
+
+
+@pytest.mark.asyncio
+async def test_every_agent_reaches_every_other_in_any_project(tmp_path, monkeypatch):
+    """Thread, manager and main agent, across projects; a manager nobody opened gets its chat on the way."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        home = (await _resume(env.viewer))['session_id']
+        near, ada = agent_thread(env, 'voice')
+        boss = (await resolve(env))['session_id']
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db:
+            other = projects_db.create_project(db, name='Other project')
+        far, bo = agent_thread(SimpleNamespace(**{**vars(env), 'pid': other}), 'screen')
+        with sessions.database(env.authority) as db:
+            chief, other_chief = (projects_db.get_project(db, pid).manager_name for pid in (env.pid, other))
+            with write_txn(db):  # a finished thread still takes a message
+                project_board.update(db, project_board.get(db, other, 'screen'), status='done')
+        plan = {near: [chief, bo, far, other_chief], boss: [ada, other_chief, bo], home: [ada, boss, far]}
+        sent, seen = {}, []
+
+        async def model(event):
+            sid = event.source.chat_id
+            if event.text == 'Start':
+                sent[sid] = [await message(sid, name, f'Hello {index}') for index, name in enumerate(plan[sid])]
+            else:
+                seen.append((sid, persisted_user_metadata_for_event(event)['agent_message']['session_id'],
+                             cli_turn(event.message_id)['api_text']))
+            execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
+            return 'Done.'
+
+        env.runner._handle_message = model
+        for sid in plan:
+            await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='go', text='Start')
+        await async_wait_until(lambda: len(seen) == 10, what='every message to run as its recipient\'s turn')
+        assert all(item['success'] for items in sent.values() for item in items), sent
+        assert [item['to'] for item in sent[near]] == [chief, bo, bo, other_chief]
+        far_boss = sent[near][3]['session_ref'].removeprefix('@session:')
+        assert sorted((to, by) for to, by, _ in seen) == sorted([
+            (boss, near), (far, near), (far, near), (far_boss, near), (near, boss), (far_boss, boss), (far, boss),
+            (near, home), (boss, home), (far, home)])
+        said = {(to, by): text for to, by, text in seen}
+        assert "this project's manager" in said[near, boss]
+        assert "the user's main agent" in said[near, home]
+        assert 'in the project "Sample project"' in said[far, near]
+
+
+@pytest.mark.asyncio
+async def test_a_message_to_a_busy_agent_waits_for_its_turn_to_end(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        (first, _), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        release, order, sent = asyncio.Event(), [], []
+
+        async def model(event):
+            sid = event.source.chat_id
+            order.append((sid, 'start'))
+            if sid == first:
+                sent.append(await message(sid, bo, 'When you are free'))
+            elif event.text == 'Work':
+                await release.wait()
+            order.append((sid, 'end'))
+            execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
+            return 'Done.'
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=second, input_id='work', text='Work')
+        await async_wait_until(lambda: order == [(second, 'start')], what='the recipient is busy')
+        await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Ask')
+        await async_wait_until(lambda: (first, 'end') in order, what='the sender finished without waiting')
+        assert sent[0]['success'] and sent[0]['status'] == 'queued'
+        assert order.count((second, 'start')) == 1
+        release.set()
+        await async_wait_until(lambda: order.count((second, 'end')) == 2, what='the message ran next')
+        assert order[-3:] == [(second, 'end'), (second, 'start'), (second, 'end')]
+
+
+def test_a_name_two_projects_share_asks_for_the_session_id():
+    def agent(name, sid, pid, finished=False):
+        return messages.Agent(name, sid, 'thread', pid, f'Project {pid}', finished)
+
+    me = agent('Ada', 's1', 'a')
+    agents = [me, agent('Bo', 's2', 'b'), agent('Bo', 's3', 'c'), agent('Cy', 's4', 'a'), agent('Cy', 's5', 'b'),
+              agent('Di', 's6', 'b', True), agent('Di', 's7', 'c')]
+    with pytest.raises(messages.AuthorityRefusal) as refused:
+        messages._recipient(agents, me, 'bo')
+    assert 's2 (Project b), s3 (Project c)' in refused.value.detail
+    assert [messages._recipient(agents, me, to).session_id for to in ('s3', 'cy', 'Di')] == ['s3', 's4', 's7']
+
+
+@pytest.mark.asyncio
+async def test_the_main_agent_steers_a_project_thread_it_did_not_start(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        monkeypatch.setattr(dispatch, 'host_owner_subject', lambda: env.owner.subject)
+        home = (await _resume(env.viewer))['session_id']
+        stranger = create_local_session(env.authority, env.owner, dict(source='gui', model='fixture', request_id='chat'))
+        thread, _ = agent_thread(env, 'voice')
+        results, seen = [], []
+
+        async def model(event):
+            if event.source.chat_id == home:
+                for sid in (f'@session:{thread}', stranger.session_id):
+                    results.append(await asyncio.to_thread(_tool, env.authority, env.runner, event,
+                                                           {'session_id': sid, 'text': 'Use port 9'}, name='home_steer'))
+            else:
+                seen.append((event.source.chat_id, event.text))
+            execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
+            return 'Done.'
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=home, input_id='go', text='Tell the voice thread port 9')
+        await async_wait_until(lambda: len(results) == 2 and seen, what='the thread took the words')
+        assert 'error' not in results[0], results
+        assert 'project thread' in results[1]['error'], 'an ordinary chat is not an assignment'
+        (sid, text), = seen
+        assert sid == thread and text.startswith('From ') and text.endswith('Use port 9')
