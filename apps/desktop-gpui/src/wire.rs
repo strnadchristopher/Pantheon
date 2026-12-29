@@ -143,8 +143,7 @@ pub struct EngineAccess {
     pub auth: String,
     #[serde(default)]
     pub credentials: AccessCredentials,
-    /// `subscription` | `api_key` | `nous` (GPT-Live only): what the next native call bills;
-    /// `None` when none can start.
+    /// `subscription` | `api_key`: what the next native call bills; `None` when none can start.
     #[serde(default)]
     pub next: Option<String>,
 }
@@ -155,10 +154,6 @@ pub struct AccessCredentials {
     pub subscription: bool,
     #[serde(default)]
     pub api_key: bool,
-    /// GPT-Live only: a Nous account with paid access on the gateway profile. `None` from a
-    /// gateway or engine without a Nous route.
-    #[serde(default)]
-    pub nous: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -48,15 +48,6 @@ def nous_logged_in() -> bool:
         return False
 
 
-def fetch_nous_account(timeout: float):
-    """Wall-clock-bounded fresh portal account fetch. Raises on failure/timeout.
-
-    Shares the one bounded implementation so a stalled portal releases the
-    balance display at ``timeout`` too (see ``_fetch_portal_account``)."""
-    from agent.account_usage_nous import _fetch_portal_account
-    return _fetch_portal_account(timeout)
-
-
 def format_renews(value: Optional[str]) -> Optional[str]:
     """ISO date/timestamp -> ``Jul 24, 2026``; unparseable input is returned unchanged."""
     from datetime import datetime
@@ -184,20 +175,6 @@ def usage_model_from_wire(value: Any) -> Optional[UsageModel]:
     known = {f.name for f in fields(UsageModel)}
     bars = {key: UsageBar(**bar) if isinstance(bar := value.get(key), dict) else None for key in ("plan_bar", "topup_bar")}
     return UsageModel(**{**{k: v for k, v in value.items() if k in known}, **bars})
-
-
-def build_usage_model(*, timeout: float = 10.0) -> UsageModel:
-    """Fetch account-info and build the usage model; fail-open. ``HERMES_DEV_CREDITS_FIXTURE`` short-circuits to a fixture."""
-    fixture = _dev_fixture_usage_model()
-    if fixture is not None:
-        return fixture
-    if not nous_logged_in():
-        return UsageModel(available=False)
-    try:
-        return usage_model_from_account(fetch_nous_account(timeout))
-    except Exception:
-        logger.debug("usage ▸ portal fetch failed (fail-open)", exc_info=True)
-        return UsageModel(available=False)
 
 
 def _plan_bar(remaining: float, spent: float) -> UsageBar:

@@ -21,9 +21,8 @@ Each set carries the ``baseUrl`` it was issued by: a set read for an entry that 
 reads as signed out, and a registry write that removes an entry or changes its ``url``/``authMode``
 drops that entry's set.
 
-The fields only the Cloud machine sync writes (:data:`SERVER_FIELDS`) never come from a client: a
-save drops them from the payload and an edit keeps the stored row's. :func:`mutate_registry` is the
-sync's own writer.
+The machine-link fields of rows an earlier release saved (:data:`SERVER_FIELDS`) never come from a
+client: a save drops them from the payload and an edit keeps the stored row's.
 """
 
 from __future__ import annotations
@@ -67,7 +66,6 @@ __all__ = [
     "dial_snapshot",
     "drop_tokens",
     "find_connection",
-    "mutate_registry",
     "public_registry",
     "read_registry",
     "read_tokens",
@@ -95,7 +93,7 @@ _REGISTRY_KEYS = (
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
-#: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
+#: Rows saved by the retired Cloud machine sync carry these: never taken from a client's save.
 SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
 
 
@@ -301,12 +299,6 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
 
     registry, entry = _mutate(change)
     return _public_connection(entry), registry
-
-
-def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
-    """Apply *change* (registry -> ``(registry, extra)``) to EVERY row under the store lock: the
-    Cloud machine sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
-    return _mutate(change)[0]
 
 
 def remove_connection(connection_id: str) -> dict:
