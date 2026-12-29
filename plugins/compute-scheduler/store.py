@@ -1,0 +1,122 @@
+"""The queue, the free hours and the watcher's notices: one SQLite file per profile."""
+from contextlib import contextmanager
+import json
+import time
+from uuid import uuid4
+
+from hermes_cli.sqlite_util import open_db
+from hermes_constants import get_hermes_home
+
+OPEN = ('queued', 'running')
+RESOURCES = ('gpu', 'cpu', 'desktop')
+FALLBACKS = ('wait', 'other_host', 'split', 'tell')
+# The user's computer has free hours. The others have none set, so they are always open to a job sent there.
+HOSTS = (('archie', 'archie', 'America/Chicago', 'Sun-Fri 02:00-16:00'),
+         ('sonnet', 'm1', 'America/Chicago', 'always'),
+         ('haiku', 'ideapad', 'America/Chicago', 'always'))
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hosts (name TEXT PRIMARY KEY, ssh TEXT NOT NULL, tz TEXT NOT NULL, hours TEXT NOT NULL,
+  seen TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, title TEXT NOT NULL, host TEXT NOT NULL, command TEXT NOT NULL,
+  steps TEXT, from_here INTEGER NOT NULL DEFAULT 0, resources TEXT NOT NULL, exclusive INTEGER NOT NULL DEFAULT 0,
+  seconds INTEGER NOT NULL, checkpoint INTEGER NOT NULL DEFAULT 0, deadline REAL, fallback TEXT NOT NULL,
+  other_host TEXT, after TEXT, owner TEXT, asked TEXT, state TEXT NOT NULL DEFAULT 'queued', note TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL, not_before REAL NOT NULL DEFAULT 0, blocked_since REAL, runs INTEGER NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 2, started REAL, ended REAL, stop_at REAL,
+  unseen_since REAL, quiet_told INTEGER NOT NULL DEFAULT 0, missed_told INTEGER NOT NULL DEFAULT 0,
+  cancel INTEGER NOT NULL DEFAULT 0, tail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, at REAL NOT NULL, what TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orphans (run TEXT PRIMARY KEY, host TEXT NOT NULL, here INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, job TEXT NOT NULL, text TEXT NOT NULL, problem INTEGER NOT NULL,
+  level INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL, settled INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+def path():
+    return get_hermes_home() / 'plugin-data' / 'compute-scheduler' / 'queue.db'
+
+
+def _initialize(db):
+    db.executescript(_SCHEMA)
+    db.executemany('INSERT OR IGNORE INTO hosts (name, ssh, tz, hours) VALUES (?,?,?,?)', HOSTS)
+    db.commit()
+
+
+@contextmanager
+def opened():
+    db = open_db(path(), db_label='compute queue', initialize=_initialize)
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def host(db, name):
+    row = db.execute('SELECT * FROM hosts WHERE name=? OR ssh=?', (name, name)).fetchone()
+    if row is None:
+        known = ', '.join(r['name'] for r in db.execute('SELECT name FROM hosts ORDER BY name'))
+        raise ValueError(f'No host named "{name}". Hosts: {known}')
+    return row
+
+
+def job(db, job_id):
+    row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+    if row is None:
+        raise ValueError(f'No job {job_id}')
+    return row
+
+
+def jobs(db, *states):
+    return db.execute(f'SELECT * FROM jobs WHERE state IN ({",".join("?" * len(states))}) '
+                      'ORDER BY asked IS NULL, created, rowid', states).fetchall()
+
+
+def add(db, now=None, **fields):
+    fields = {'id': uuid4().hex[:8], 'created': time.time() if now is None else now, **fields}
+    db.execute(f'INSERT INTO jobs ({",".join(fields)}) VALUES ({",".join("?" * len(fields))})', tuple(fields.values()))
+    record(db, fields['id'], fields['created'], 'queued' + (f'; the user asked for it now: "{fields["asked"]}"'
+                                                            if fields.get('asked') else ''))
+    return fields['id']
+
+
+def change(db, job_id, expected=None, **fields):
+    """Write *fields*; with *expected*, only while the job is still in that state. True when it was written."""
+    sql, values = f'UPDATE jobs SET {",".join(f"{key}=?" for key in fields)} WHERE id=?', [*fields.values(), job_id]
+    if expected is not None:
+        sql, values = sql + ' AND state=?', [*values, expected]
+    return db.execute(sql, values).rowcount == 1
+
+
+def record(db, job_id, at, what):
+    db.execute('INSERT INTO events (job, at, what) VALUES (?,?,?)', (job_id, at, what))
+
+
+def notify(db, row, now, text, *, problem=True):
+    db.execute('INSERT INTO notices (id, job, text, problem, due) VALUES (?,?,?,?,?)',
+               (uuid4().hex, row['id'], text, int(problem), now))
+
+
+def settle(db, job_id):
+    """Someone who can act has looked at the job: its open problems climb no further."""
+    db.execute('UPDATE notices SET settled=1 WHERE job=? AND level>0', (job_id,))
+
+
+def cancel(db, job_id, now, who):
+    row = job(db, job_id)
+    if row['state'] not in OPEN:
+        raise ValueError(f'Job {job_id} is already {row["state"]}')
+    if not change(db, job_id, 'queued', state='cancelled', ended=now, note=f'cancelled by {who}'):
+        change(db, job_id, cancel=1, note=f'stopping: cancelled by {who}')
+    record(db, job_id, now, f'cancelled by {who}')
+
+
+def ask_now(db, job_id, now, words):
+    """The user's own request, recorded with his words: the free hours no longer hold this job."""
+    if not change(db, job_id, 'queued', asked=words, not_before=0):
+        raise ValueError(f'Job {job_id} is not waiting')
+    record(db, job_id, now, f'the user asked for it now: "{words}"')
+
+
+def seen(host_row):
+    return json.loads(host_row['seen'])

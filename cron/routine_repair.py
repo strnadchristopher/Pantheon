@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 DEFAULTS = {"enabled": True, "max_turns": 40, "per_day": 8, "per_routine_per_day": 2,
             "retry_after_hours": 24, "notify_fixed": False}
 ASK_KEY = "repair"
+NEVER_STARTED = "Restart-safe cron worker dispatch failed"
+RETRY_SOON_HOURS = 1
 ACTIVE = frozenset({"investigating", "verifying"})
 _VERDICT = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 _EXIT = re.compile(r"^Script exited with code (-?\d+)")
@@ -186,6 +188,19 @@ def observe(job: dict, *, success: bool, error: str | None, delivery_error: str 
         logger.warning("Routine repair could not observe a run of %s", job.get("id"), exc_info=True)
 
 
+def never_started(error: str | None) -> bool:
+    """Whether the run's worker died before it took the job, so nothing of the routine ran."""
+    return str(error or "").startswith(NEVER_STARTED)
+
+
+def retries_soon(job: dict) -> bool:
+    """A first run that never started, with the next one due soon: the schedule fixes it. A second in a
+    row, or a long wait for the next run, is a failure like any other."""
+    due = outcomes.instant(job.get("next_run_at"))
+    return (never_started(job.get("last_error")) and int(job.get("failure_streak") or 0) < 2
+            and _within(outcomes.utc_now(), due, RETRY_SOON_HOURS))
+
+
 def _skip_failure(job: dict, error: str | None) -> bool:
     from cron import routine_usage
     from cron.quota_hold import hold_active
@@ -198,6 +213,8 @@ def _skip_failure(job: dict, error: str | None) -> bool:
     current = get_job(job["id"])
     if current is None or current.get("state") in ("paused", "completed") or current.get("paused_at"):
         return True  # it stopped itself (or was stopped): nothing will run to repair
+    if retries_soon(current):
+        return True
     return bool(job.get("_model_unreachable") or job.get("_session_storage_busy") or hold_active(job)
                 or is_retry_run(job))
 
