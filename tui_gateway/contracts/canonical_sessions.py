@@ -122,6 +122,8 @@ class CanonicalPendingAdmission(AdmissionStatus):
     #: ``agent_message``: another project agent wrote it (server-side only).
     #: ``oracle_handoff``: Oracle sent it to a Project Manager on the user's behalf (server-side only).
     display_kind: Literal['hidden', 'oracle_handoff', 'agent_message'] | None = None
+    # Which of the main agent's two views the input belongs to. Absent from an owner that predates it.
+    audience: Literal['main', 'conclave'] | None = None
 
 
 class CanonicalPendingPrompt(Result):

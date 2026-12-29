@@ -81,14 +81,18 @@ pub fn echoed_message(payload: &Value, own: &OwnInputs, awaiting_own: bool) -> O
 /// A turn is announced before its prompt is stored (a new Home thread says `transcript_changed` in
 /// between), so a transcript read then would otherwise take the person's message off the screen.
 /// `held` are the rows kept above `rows`; `in_flight` is a send this window still paints itself.
+/// `view` is the main agent's view on screen: a prompt of its other view stays out of this one.
 pub fn keep_opening_prompts(
     held: &[Message],
     rows: &mut Vec<Message>,
     pending: &[PendingAdmission],
     in_flight: Option<&str>,
+    view: Option<crate::conclave::View>,
 ) -> usize {
     let stored = rows.len();
-    for prompt in pending.iter().filter(|prompt| prompt.is_opening_prompt()) {
+    for prompt in pending.iter().filter(|prompt| {
+        prompt.is_opening_prompt() && view.is_none_or(|view| view == prompt.audience)
+    }) {
         let shown = || held.iter().chain(rows.iter()).rev();
         let by_id = shown().any(|row| {
             row.role == "user"
@@ -102,6 +106,7 @@ pub fn keep_opening_prompts(
             continue;
         }
         let mut row = Message::plain("user", prompt.text.clone());
+        row.audience = prompt.audience;
         row.display_metadata = serde_json::json!({ "submission_id": prompt.input_id });
         rows.push(row);
     }
@@ -139,17 +144,17 @@ mod tests {
             stored("old", "hello"),
             Message::plain("assistant", "hi".into()),
         ];
-        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None), 1);
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None, None), 1);
         assert_eq!(texts(&rows), ["hello", "hi", "handle restarts"]);
         // The turn stored it (the receipt is still listed) and has answered in part.
         let mut rows = vec![
             stored("new", "handle restarts\n\n@image:/a.png"),
             Message::plain("assistant", "looking".into()),
         ];
-        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None), 0);
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None, None), 0);
         // The same words said before are another message.
         let mut rows = vec![stored("old", "handle restarts")];
-        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None), 1);
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None, None), 1);
     }
 
     #[test]
@@ -157,11 +162,20 @@ mod tests {
         let prompt = [pending("new", "handle restarts", json!({}))];
         let mut tail = vec![Message::plain("assistant", "looking".into())];
         let held = [stored("new", "handle restarts")];
-        assert_eq!(keep_opening_prompts(&held, &mut tail, &prompt, None), 0);
+        assert_eq!(
+            keep_opening_prompts(&held, &mut tail, &prompt, None, None),
+            0
+        );
         let held = [Message::plain("user", "handle restarts".into())];
-        assert_eq!(keep_opening_prompts(&held, &mut tail, &prompt, None), 0);
+        assert_eq!(
+            keep_opening_prompts(&held, &mut tail, &prompt, None, None),
+            0
+        );
         let sending = Some("handle restarts");
-        assert_eq!(keep_opening_prompts(&[], &mut tail, &prompt, sending), 0);
+        assert_eq!(
+            keep_opening_prompts(&[], &mut tail, &prompt, sending, None),
+            0
+        );
     }
 
     #[test]
@@ -174,7 +188,10 @@ mod tests {
             json!({"text": " "}),
         ] {
             let item = [pending("new", "words", extra)];
-            assert_eq!(keep_opening_prompts(&[], &mut Vec::new(), &item, None), 0);
+            assert_eq!(
+                keep_opening_prompts(&[], &mut Vec::new(), &item, None, None),
+                0
+            );
         }
     }
 
@@ -236,6 +253,25 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn an_unstored_prompt_shows_only_in_the_view_it_was_typed_in() {
+        use crate::conclave::View;
+        let prompt = [pending(
+            "c",
+            "ask the courier",
+            json!({"audience": "conclave"}),
+        )];
+        let mut rows = Vec::new();
+        let main = Some(View::Main);
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None, main), 0);
+        let conclave = Some(View::Conclave);
+        assert_eq!(
+            keep_opening_prompts(&[], &mut rows, &prompt, None, conclave),
+            1
+        );
+        assert_eq!(View::of(&rows[0]), View::Conclave);
     }
 
     #[test]

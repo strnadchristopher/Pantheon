@@ -330,6 +330,7 @@ impl Tile {
                 &mut messages,
                 &snapshot.pending,
                 self.submission.pending().map(|sent| sent.text.as_str()),
+                self.transcript_view(),
             );
             retain_elapsed(&live_tail, &mut messages);
             busy_input::retain_busy_inputs(&live_tail, &mut messages);
@@ -355,6 +356,7 @@ impl Tile {
                 &mut messages,
                 &snapshot.pending,
                 self.submission.pending().map(|sent| sent.text.as_str()),
+                self.transcript_view(),
             );
             if same_session {
                 retain_elapsed(&self.messages, &mut messages);
