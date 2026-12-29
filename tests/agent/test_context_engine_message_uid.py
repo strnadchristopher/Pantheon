@@ -507,3 +507,17 @@ def test_an_assistant_merge_rewrite_persists_the_unioned_tool_call_uids(db):
     assert [tc["id"] for tc in stored["tool_calls"]] == ["call_2"]
     assert stored["_tool_call_uids"] == uids
     assert next(m for m in again if m["role"] == "tool")["_tool_call_uid"] == uids["call_2"]
+
+
+def test_a_home_result_note_is_its_own_paragraph_when_folded_into_a_reply():
+    from session_rules.turns import _merge_consecutive_assistants
+
+    def folded(**note):
+        reply = {"role": "assistant", "content": "The build is running."}
+        [merged], _ = _merge_consecutive_assistants(
+            [reply, {"role": "assistant", "content": "Office TV: Volume buttons are merged.", **note}])
+        return merged["content"]
+
+    assert folded(display_metadata={"completion_note": ["n1"]}) == (
+        "The build is running.\n\nOffice TV: Volume buttons are merged.")
+    assert folded() == "The build is running.\nOffice TV: Volume buttons are merged."

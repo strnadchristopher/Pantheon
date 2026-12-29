@@ -32,7 +32,7 @@ Times are epoch seconds (float).
 | `routine_id` | string, null | Set for a routine. Open the routine when `session_id` is null. |
 | `session_name` | string | At most 60 characters. |
 | `title` | string | `Needs You: {session_name}` or `Done: {session_name}`. |
-| `body` | string | At most 140 characters, always whole sentences. A Needs You body is the ask itself. |
+| `body` | string | Always whole sentences. A Done body is at most 140 characters. A Needs You body is the ask itself, complete, up to 600 characters: let it wrap. |
 | `answers` | list | Empty, or exactly `[{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]`. |
 | `created_at` | float | |
 | `state` | `open` \| `cleared` | A cleared notification never opens again. |

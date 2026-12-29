@@ -349,7 +349,7 @@ async def _look_at_asks(authority, held):
         if row is None:
             continue
         text = ask['message'] or ask['text']
-        body = wording.whole(text) or await asyncio.to_thread(wording.shorten_ask, text)
+        body = await asyncio.to_thread(wording.asked, text)
         yes_no = [choice['id'] for choice in ask['choices']] == ['yes', 'no']
         await open_notification(
             authority, key, 'needs_you', await asyncio.to_thread(_name, store, sid, row), body, session_id=sid,
@@ -379,7 +379,11 @@ async def _judge(authority, sid, key, turn):
 
 def _vouched(row):
     """Whether more than its last turn says the card's work is finished: a declaration, or a merged pull request."""
-    return bool(row['completed_by'] or (row['pr'] and project_pull_request.stored_state(json.loads(row['pr'])) == 'MERGED'))
+    return bool(row['completed_by'] or _merged(json.loads(row['pr'] or 'null')))
+
+
+def _merged(pr):
+    return bool(pr) and project_pull_request.stored_state(pr) == 'MERGED'
 
 
 def cards_seen(authority, project, cards, rows):
@@ -480,7 +484,8 @@ def _finished_requests(authority, held):
                 'project': last['project_name'], 'name': (one['title'] if one else last['project_name']) or 'Task',
                 'session_id': one['session_id'] if one else manager or last['session_id'],
                 'turns': turns,
-                'results': [{'title': card['title'], 'result': wording.tail(reply, 6000 // len(results))}
+                'results': [{'title': card['title'], 'result': wording.tail(reply, 6000 // len(results)),
+                             **({'pull_request': 'merged'} if _merged(card['pr']) else {})}
                             for card, _, reply in results]}
     return found, his
 
@@ -504,8 +509,9 @@ async def _tell_request(authority, key, facts):
     try:
         said = await _main_agent_words(authority, key, facts)
         if said is None:  # no main agent, or its turn failed: a finished request is never dropped
-            results = facts['results']
-            said = results[0]['result'] if len(results) == 1 else '\n'.join(
+            # A thread's last words may predate its merge ("ready to merge"), so a merge speaks for itself.
+            results = [dict(item, result='Merged.') if item.get('pull_request') else item for item in facts['results']]
+            said = results[0]['result'] if len(results) == 1 and not results[0].get('pull_request') else '\n'.join(
                 f"{item['title']}: {item['result']}" for item in results)
         if said:
             await open_notification(authority, key, 'done', facts['name'],
@@ -558,7 +564,7 @@ async def open_routine(authority, told, row, subject, body, *, phones=True):
     need = row['needs_you']
     if need['kind'] in {'approval', 'question'}:
         return await asyncio.to_thread(phone_push.registered, authority.profile_id)
-    text = wording.whole(body) or wording.whole(subject) or 'It needs your help. Open the routine to see why.'
+    text = wording.whole(body, wording.ASK_MAX) or wording.whole(subject) or 'It needs your help. Open the routine to see why.'
     # ``routine_attention`` remembers what it told; the same need coming back later is a new notification.
     push = await open_notification(authority, f'routine:{told}:{time.time()}', 'needs_you', row['name'], text,
                                    session_id=need.get('session_id'), routine_id=row['id'], phones=phones,

@@ -73,7 +73,7 @@ class HomeProjectNote(Result):
     name: str = Field(max_length=200)
     manager_session: str = Field(max_length=160)
     kind: Literal['reply', 'needs_you', 'finished']
-    line: str = Field(max_length=280)
+    line: str = Field(max_length=2000)  # an ask for the person is noted whole
     # The thread the note is about, when there is one: its message links to this session.
     session: str | None = Field(default=None, max_length=160)
     title: str | None = Field(default=None, max_length=200)

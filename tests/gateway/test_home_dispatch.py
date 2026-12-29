@@ -438,3 +438,11 @@ def test_an_unrecorded_action_asks_once_and_keeps_supervising():
     phase, text, details = dispatch._notice(None, 'sid', task, row, {})
     assert phase == 'blocked' and details == {} and 'completed' not in text
     assert dispatch._notice(None, 'sid', task, row, {}) is None
+
+
+def test_a_long_result_never_loses_its_middle():
+    reply = ' '.join(f'Step {n} is finished and checked.' for n in range(60))
+    assert 1400 < len(reply) <= dispatch._RESULT_MAX
+    assert dispatch._result_text({'final_response': reply}) == reply
+    told = dispatch._result_text({'final_response': reply * 4})
+    assert len(told) <= dispatch._RESULT_MAX and told.endswith('checked.') and '…' not in told

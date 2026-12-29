@@ -34,6 +34,7 @@ from gateway.session_authorities import require_serving
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
 from gateway.session_waiting import missed, missed_rpc, subject
+from hermes_cli import project_board as board
 from persistence.core.errors import AuthorityRefusal
 from tui_gateway.transport import send_to_all
 
@@ -49,6 +50,8 @@ ROWS_MAX = 200
 DONE_MAX = 60
 TITLE_MAX = 120
 LINE_MAX = 240
+ASK_MAX = 4000
+CHOICE_MAX = 200
 CHOICES_MAX = 8
 _WATCH_EVERY = 1.0
 _SOURCES = ('cli', 'tui', 'gui', 'desktop', 'local')
@@ -61,6 +64,11 @@ _WRITE_TOOLS = ('write_file', 'patch', 'edit_file', 'str_replace_editor', 'creat
 def _line(text, limit=LINE_MAX):
     from gateway.session_latest import one_line
     return one_line(text or '', limit)
+
+
+def _ask(text):
+    """What the person is asked, all of it: only a prompt longer than any row can hold loses its end."""
+    return _line(board.whole_line(text), ASK_MAX)
 
 
 # --- the person's choices about the feed ------------------------------------------------------------
@@ -102,17 +110,17 @@ def prompt_ask(sid, prompt):
     base = {'session_id': sid, 'prompt_id': prompt['prompt_id'],
             'execution_generation': prompt['execution_generation']}
     if prompt['kind'] == 'approval':
-        command = _line(prompt.get('command'), 160)
-        description = _line(prompt.get('description'))
+        command = _ask(prompt.get('command'))
+        description = _ask(prompt.get('description'))
         text = description or (f'Wants to run {command}' if command else 'Wants your approval')
         if prompt.get('targets'):
-            text = _line('Wants to w' + subject(prompt, names=True)[1:])
+            text = _ask('Wants to w' + subject(prompt, names=True)[1:])
         choices = [{'id': choice, 'label': _APPROVAL_LABELS.get(choice, choice.capitalize())}
                    for choice in prompt.get('choices') or () if isinstance(choice, str)]
         return text, {**base, 'kind': 'approval', 'command': command, 'choices': choices,
                       'multi_select': False, 'free_text': False}
-    question = _line(prompt.get('question')) or 'Has a question for you'
-    choices = [{'id': choice, 'label': _line(choice, 80)} for choice in (prompt.get('choices') or ())[:CHOICES_MAX]
+    question = _ask(prompt.get('question')) or 'Has a question for you'
+    choices = [{'id': choice, 'label': _line(choice, CHOICE_MAX)} for choice in (prompt.get('choices') or ())[:CHOICES_MAX]
                if isinstance(choice, str) and choice.strip()]
     return question, {**base, 'kind': 'clarify', 'command': '', 'choices': choices,
                       'multi_select': bool(prompt.get('multi_select')), 'free_text': not choices}
@@ -121,15 +129,15 @@ def prompt_ask(sid, prompt):
 def missed_ask(sid, entry):
     """An approval nobody answered in time (``approval.missed`` asks again or lets it go). An older client
     reads ``answer``: it opens the chat."""
-    return _line(subject(entry, names=True)), {'kind': 'answer', 'session_id': sid, 'choices': [],
-                                   'prompt_id': entry['prompt_id'], 'command': _line(entry.get('command'), 160)}
+    return _ask(subject(entry, names=True)), {'kind': 'answer', 'session_id': sid, 'choices': [],
+                                   'prompt_id': entry['prompt_id'], 'command': _ask(entry.get('command'))}
 
 
 def person_ask(ask):
     """An agent's ask that reached the person (``gateway.asks``), in a question's shape: each answer is one
     tap, or he writes his own. A task he does himself is answered with Done."""
     labels = [choice['label'] for choice in ask['choices']] or ['Done']
-    return _line(ask['message'] or ask['text']), {
+    return _ask(ask['message'] or ask['text']), {
         'kind': 'clarify', 'session_id': ask['session_id'], 'prompt_id': 'ask:' + ask['id'],
         'execution_generation': 0, 'command': '', 'multi_select': False, 'free_text': True,
         'choices': [{'id': label, 'label': label} for label in labels]}
@@ -221,7 +229,8 @@ class _Reader:
 def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='status', ask=None,
          review=None, card=None, waiting=None):
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
-            'project_id': project, 'line': _line(line), 'line_kind': line_kind, 'since': float(since or 0),
+            'project_id': project, 'line': _line(line, ASK_MAX if state == 'needs_you' else LINE_MAX),
+            'line_kind': line_kind, 'since': float(since or 0),
             'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None}
 
 
@@ -251,7 +260,6 @@ def _written_file(reader, sid):
 
 def _card_rows(reader):
     from gateway import project_board_sessions as sessions
-    from hermes_cli import project_board as board
     if not (Path(reader.store.scope.profile_dir) / 'projects.db').is_file():
         return
     horizon = reader.now - DONE_WINDOW
@@ -310,7 +318,7 @@ def _card_row(reader, card):
                     review=review if review['target'] else None, **common)
     if status == 'needs_you' or asked:
         detail = card.get('detail') or ''
-        text = _line(detail)
+        text = _ask(detail)
         if not (text or asked):  # nothing to say means nothing to ask
             return _row(key, sid, title, 'task', 'done', _done_line(card), moved, line_kind='summary', **common)
         ask = {'kind': 'answer' if asked else 'review', 'session_id': sid, 'choices': []}
@@ -504,7 +512,8 @@ def summary(authority, principal, *, limit=24):
         for project in group['projects']:
             for row in project['rows']:
                 entry = {'key': row['key'], 'title': row['title'], 'state': group['label'],
-                         'project': project['name'], 'line': row['line'][:160]}
+                         'project': project['name'],
+                         'line': row['line'] if row['state'] == 'needs_you' else board.whole_line(row['line'], 160)}
                 ask = row.get('ask') or {}
                 if ask.get('kind') in {'approval', 'clarify'}:
                     entry['answers'] = [choice['id'] for choice in ask['choices']][:CHOICES_MAX]

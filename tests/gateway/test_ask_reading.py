@@ -58,3 +58,14 @@ def test_a_question_put_to_another_agent_is_not_worded_for_the_person():
 ])
 def test_a_need_it_cannot_quote_whole_is_left_for_an_agent_to_word(reply):
     assert closing_ask(reply) == ('task', UNWORDED, '', False)
+
+
+def test_a_late_ask_survives_a_long_report_and_a_block_tag():
+    report = '::blocks{id="0a1b2c3d"}\n\n' + ' '.join(f'Check {n} passed on the sample.' for n in range(70))
+    ask = 'May I rent a test machine for an hour, at about $1?'
+    kind, text, why, worded = closing_ask(f'{report}\n\n**{ask}** Without it the sample stays untested.')
+    assert (kind, text, why, worded) == ('question', ask, 'Without it the sample stays untested.', True)
+
+
+def test_a_report_that_says_nothing_is_needed_asks_nothing():
+    assert closing_ask(LONG + '\n\nThere is nothing for you to do. The other agent has the next step.') is None

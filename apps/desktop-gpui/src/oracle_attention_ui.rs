@@ -771,8 +771,8 @@ impl Workspace {
             .child(
                 div()
                     .min_w_0()
-                    .line_clamp(if needs { 2 } else { 1 })
-                    .text_ellipsis()
+                    // An ask is shown whole, however many lines it takes: the last one is often the question.
+                    .when(!needs, |text| text.line_clamp(1).text_ellipsis())
                     .pl(px(if running || done || shown.pending {
                         14.
                     } else {

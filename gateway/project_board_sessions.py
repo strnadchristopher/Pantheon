@@ -489,15 +489,23 @@ def _waiting_question(authority, sid, seq, reply=None):
 _SILENCE_PREFIX = re.compile(r'^\s*\[(?:SILENT|静默|沉默|审核)\]\s*[:\-–—]?\s*', re.IGNORECASE)
 
 
+DETAIL_MAX = 240
+
+
 def card_detail(text):
-    """The line a card shows under its title: the reply without silence markers. A reply that is
+    """The line a card shows under its title: the whole sentences of :func:`spoken` that fit."""
+    return board.whole_line(spoken(text), DETAIL_MAX) or None
+
+
+def spoken(text):
+    """A reply without its silence markers. A reply that is
     only a marker, or nothing, gives ``None``; the autonomous lane's ``[SILENT] nothing new`` prefix
     and a marker closing a real reply are control tokens, not something to read."""
     from gateway.response_filters import strip_trailing_silence_marker
     if not isinstance(text, str) or is_intentional_silence_response(text):
         return None
     cleaned = _SILENCE_PREFIX.sub('', strip_trailing_silence_marker(text) or '').strip()
-    return cleaned[:240] or None
+    return cleaned or None
 
 
 # What a card says for a turn that ended without a reply, instead of the bare ledger word.
