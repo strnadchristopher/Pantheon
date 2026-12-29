@@ -22,18 +22,15 @@ pub enum EngineChoice {
     #[default]
     Gpt,
     ChatGpt,
-    /// GPT-Live billed to the gateway profile's Nous credits through the Nous tool gateway.
-    Nous,
     ElevenLabs,
     Grok,
     Gemini,
 }
 
 impl EngineChoice {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Gpt,
         Self::ChatGpt,
-        Self::Nous,
         Self::ElevenLabs,
         Self::Grok,
         Self::Gemini,
@@ -47,7 +44,6 @@ impl EngineChoice {
         match self {
             Self::Gpt => "gpt-live",
             Self::ChatGpt => "chatgpt-live",
-            Self::Nous => "nous-live",
             Self::ElevenLabs => "elevenlabs-live",
             Self::Grok => "grok-live",
             Self::Gemini => "gemini-live",
@@ -58,7 +54,6 @@ impl EngineChoice {
         match self {
             Self::Gpt => "GPT-Live API",
             Self::ChatGpt => "ChatGPT plan",
-            Self::Nous => "Nous credits",
             Self::ElevenLabs => "ElevenLabs",
             Self::Grok => "Grok",
             Self::Gemini => "Gemini",
@@ -73,9 +68,6 @@ impl EngineChoice {
             Self::ChatGpt => {
                 "OpenAI receives the audio and text. This uses the gateway profile’s ChatGPT subscription allowance only."
             }
-            Self::Nous => {
-                "OpenAI receives the audio and text through the Nous tool gateway. Usage is billed per second to the gateway profile’s Nous credits."
-            }
             Self::ElevenLabs => {
                 "ElevenLabs receives the audio and text. This uses the gateway profile’s ElevenLabs account and its plan or usage billing."
             }
@@ -89,7 +81,7 @@ impl EngineChoice {
     }
 
     pub fn uses_gpt_live(self) -> bool {
-        matches!(self, Self::Gpt | Self::ChatGpt | Self::Nous)
+        matches!(self, Self::Gpt | Self::ChatGpt)
     }
 
     /// What the consent panel says this call bills. Grok can run on the SuperGrok plan when
@@ -109,8 +101,6 @@ impl EngineChoice {
 pub enum Billing {
     Subscription,
     ApiKey,
-    /// GPT-Live only: the Nous credits through the Nous tool gateway.
-    Nous,
 }
 
 impl Billing {
@@ -118,7 +108,6 @@ impl Billing {
         match self {
             Self::Subscription => "subscription",
             Self::ApiKey => "api_key",
-            Self::Nous => "nous",
         }
     }
 
@@ -126,7 +115,6 @@ impl Billing {
         match value? {
             "subscription" => Some(Self::Subscription),
             "api_key" => Some(Self::ApiKey),
-            "nous" => Some(Self::Nous),
             _ => None,
         }
     }
@@ -1105,7 +1093,7 @@ pub fn failure_notice(reason: &str, key: Option<&str>, engine: EngineChoice) -> 
         return failure_label(reason).to_owned();
     }
     let vendor = match engine {
-        EngineChoice::Gpt | EngineChoice::ChatGpt | EngineChoice::Nous => "OpenAI",
+        EngineChoice::Gpt | EngineChoice::ChatGpt => "OpenAI",
         EngineChoice::ElevenLabs => "ElevenLabs",
         EngineChoice::Grok => "xAI",
         EngineChoice::Gemini => "Gemini",
@@ -1132,18 +1120,6 @@ pub fn failure_label(reason: &str) -> &'static str {
             "Settings → Voice sets this provider to the other account. Change it there or pick the other provider."
         }
         "unsupported_engine" => "This gateway does not support the selected voice provider.",
-        // GPT-Live on Nous credits: why the Nous tool gateway refused, and the way out. Out of
-        // credits arrives as "allowance".
-        "nous_refused_403" => {
-            "Live voice on Nous credits needs a paid Nous subscription or purchased credits. Upgrade your Nous plan or pick another provider."
-        }
-        "nous_refused_429" => {
-            "Your Nous account has too many live calls open. Hang up another live call and try again."
-        }
-        "nous_refused_401" => {
-            "Nous refused the sign-in. Sign in to Nous again (hermes auth add nous)."
-        }
-        "nous_refused" => "The Nous tool gateway refused the live call. Try again in a moment.",
         "custom_origin" => "Native GPT-Live requires the OpenAI endpoint in the gateway profile.",
         "unauthorized" => "The gateway refused voice for this chat.",
         "disconnected" | "gateway_closed" => {

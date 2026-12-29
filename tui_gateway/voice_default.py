@@ -22,9 +22,9 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
-ORDER = ('chatgpt-live', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live', 'nous-live')
+ORDER = ('chatgpt-live', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live')
 LABELS = {'chatgpt-live': 'ChatGPT', 'gpt-live': 'GPT-Live', 'grok-live': 'Grok', 'gemini-live': 'Gemini',
-          'elevenlabs-live': 'ElevenLabs', 'nous-live': 'Nous credits'}
+          'elevenlabs-live': 'ElevenLabs'}
 _FILE = 'voice_live_last.json'
 
 

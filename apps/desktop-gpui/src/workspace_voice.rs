@@ -33,7 +33,6 @@ const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BUFFERED_FRAMES: usize = 600;
 const CAPABILITY: &str = "native-live-voice-v1";
 const ENGINE_CAPABILITY: &str = "native-live-voice-engines-v1";
-const NOUS_CAPABILITY: &str = "native-live-voice-nous-v1";
 
 #[derive(Default)]
 pub(super) struct Voice {
@@ -526,26 +525,21 @@ impl Workspace {
     }
 
     /// GPT-Live's default in the consent panel: what Settings → Voice says the next GPT-Live call
-    /// bills. The ChatGPT plan when it comes first and the profile is signed in; the Nous credits
-    /// when the profile is signed in to Nous and neither the plan nor a key comes before them (a
-    /// Nous sign-in makes live voice ready, upstream #169675); else the API engine. A provider the
-    /// user picks in the panel always wins (`choice_touched`).
+    /// bills. The ChatGPT plan when it comes first and the profile is signed in, else the API
+    /// engine. A provider the user picks in the panel always wins (`choice_touched`).
     fn preferred_engine(&self) -> EngineChoice {
         if !self.has_capability(ENGINE_CAPABILITY) {
             return EngineChoice::Gpt;
         }
         match self.voice_access.next("gpt-live") {
             Some(Billing::Subscription) => EngineChoice::ChatGpt,
-            Some(Billing::Nous) if self.has_capability(NOUS_CAPABILITY) => EngineChoice::Nous,
             _ => EngineChoice::Gpt,
         }
     }
 
-    /// Whether this gateway can run `choice` (GPT-Live on Nous needs its own capability).
+    /// Whether this gateway can run `choice`.
     fn engine_supported(&self, choice: EngineChoice) -> bool {
-        choice == EngineChoice::Gpt
-            || self.has_capability(ENGINE_CAPABILITY)
-                && (choice != EngineChoice::Nous || self.has_capability(NOUS_CAPABILITY))
+        choice == EngineChoice::Gpt || self.has_capability(ENGINE_CAPABILITY)
     }
 
     /// What a call on `choice` bills, when it can carry a disclosed source (Grok).

@@ -425,10 +425,9 @@ class Fixture:
                 {"role": "user", "content": title}, {"role": "assistant", "content": "Done."}],
                 "running": False, "seq": 0, "generation": 0, "prompts": []}
 
-    # Live voice accounts: no ChatGPT sign-in and a paid Nous sign-in (GPT-Live stays on its API
-    # key under auto, the journey's default: Nous credits come after the user's own key), a
-    # SuperGrok sign-in and no xAI key (Grok's next call is the plan).
-    VOICE_CREDENTIALS = {"gpt-live": {"subscription": False, "api_key": True, "nous": True},
+    # Live voice accounts: no ChatGPT sign-in (GPT-Live stays on its API key under auto, the
+    # journey's default), a SuperGrok sign-in and no xAI key (Grok's next call is the plan).
+    VOICE_CREDENTIALS = {"gpt-live": {"subscription": False, "api_key": True},
                          "grok-live": {"subscription": True, "api_key": False}}
 
     def voice_accounts(self, method, key, value):
@@ -441,13 +440,13 @@ class Fixture:
         if method == "config.get" and key == "voice.live_access":
             def access(engine):
                 has = self.VOICE_CREDENTIALS[engine]
-                order = {"auto": ("subscription", "api_key", "nous"), "subscription": ("subscription",),
-                         "api_key": ("api_key",), "nous": ("nous",)}[auth[engine]]
+                order = {"auto": ("subscription", "api_key"), "subscription": ("subscription",),
+                         "api_key": ("api_key",)}[auth[engine]]
                 return {"auth": auth[engine], "credentials": dict(has),
                         "next": next((kind for kind in order if has.get(kind)), None)}
             return {"engines": {engine: access(engine) for engine in auth}}
         if method == "config.set" and key in engines:
-            if value not in ("auto", "subscription", "api_key", *(("nous",) if key == "voice.gpt_live.auth" else ())):
+            if value not in ("auto", "subscription", "api_key"):
                 raise ValueError("invalid params")
             auth[engines[key]] = value
             voice.log.with_name("voice-auth.json").write_text(json.dumps(auth), encoding="utf-8")
@@ -1281,7 +1280,7 @@ class Fixture:
                     + self.oracle.capabilities()
                     + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
-                        "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
+                        "native-live-voice-accounts-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         plain = {"fork.subscriptions": self.subscription_summary, "results.days": self.results_days,

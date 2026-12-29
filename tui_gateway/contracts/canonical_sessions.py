@@ -827,7 +827,7 @@ class VoiceLiveDefaultParams(ProfileParams):
 
 
 class VoiceLiveDefaultResult(Result):
-    # The engine one click tries first (chatgpt-live, gpt-live, grok-live, gemini-live, elevenlabs-live, nous-live).
+    # The engine one click tries first (chatgpt-live, gpt-live, grok-live, gemini-live, elevenlabs-live).
     engine: str
     label: str
     # settings (voice.chat_mode pins it), last_used (the last call that started), or default.
