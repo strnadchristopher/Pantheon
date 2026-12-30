@@ -17,6 +17,7 @@ import time
 from typing import Any
 import uuid
 
+from agent.memory_provider import spawn_context_thread
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.sudo_askpass import fill_timeout_token
 
@@ -118,9 +119,8 @@ class _Job:
         self._cancelled = threading.Event()
         self.id = uuid.uuid4().hex  # made before anything is sent: the same start sent twice is one job
         read_fd, self._write_fd = os.pipe()
-        self.stdout = os.fdopen(read_fd, "r", encoding="utf-8", errors="replace")
-        threading.Thread(target=self._run, args=(script, login, stdin), name=f"fleet-job-{self.id[:8]}",
-                         daemon=True).start()
+        self.stdout = os.fdopen(read_fd, "r", encoding="utf-8", errors="replace")  # windows-footgun: ok -- a pipe, not a file
+        spawn_context_thread(self._run, args=(script, login, stdin), name=f"fleet-job-{self.id[:8]}").start()
 
     @property
     def returncode(self) -> int | None:
@@ -135,7 +135,7 @@ class _Job:
 
     def kill(self) -> None:
         self._cancelled.set()
-        threading.Thread(target=self._cancel, daemon=True).start()  # never hold up the caller for a machine that is away
+        spawn_context_thread(self._cancel, name=f"fleet-cancel-{self.id[:8]}").start()  # never hold up the caller for a machine that is away
 
     def _cancel(self) -> None:
         try:

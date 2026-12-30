@@ -36,6 +36,8 @@ from tools.code_execution_rpc import (
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
+from tools.terminal_tool import resolve_task_overrides
+from terminal_backends.backends import task_env_type
 
 logger = logging.getLogger(__name__)
 
@@ -790,8 +792,7 @@ def execute_code(
         from tools.code_execution_lifecycle import lifecycle_guard_rejection
         if (_rejection := lifecycle_guard_rejection(code)) is not None:
             return tool_error(_rejection)
-    from terminal_backends.backends import task_env_type
-    from tools.terminal_tool import _get_env_config, _docker_has_host_access, resolve_task_overrides
+    from tools.terminal_tool import _get_env_config, _docker_has_host_access
     _env_config = _get_env_config()
     env_type = task_env_type(_env_config, resolve_task_overrides(task_id))
     # Arbitrary Python never passes through terminal()/DANGEROUS_PATTERNS, so guard the whole

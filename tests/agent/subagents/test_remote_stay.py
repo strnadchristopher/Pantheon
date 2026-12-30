@@ -10,7 +10,7 @@ import pytest
 
 from agent.subagents import remote, remote_worktree
 from terminal_backends import fleet
-from tests.agent.test_subagent_remote_worktree import Tree, git, repo
+from tests.agent.test_subagent_remote_worktree import Tree, git, make_repo
 from tests.terminal_backends.test_fleet_environment import Machine
 from tests.waiting import wait_until
 
@@ -67,6 +67,11 @@ def local_git(monkeypatch):
         return made and Tree(made.repo_root, made.ssh, made.name, made.base)
     monkeypatch.setattr(remote_worktree, 'plan', plan)
     monkeypatch.setattr(remote, '_POLL_S', 0.01)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_repo(tmp_path)
 
 
 def stay(repo, scheduler, client, **given):

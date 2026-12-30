@@ -23,8 +23,7 @@ def git(cwd, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
-@pytest.fixture
-def repo(tmp_path):
+def make_repo(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     git(root, 'init', '-q', '-b', 'main')
@@ -32,6 +31,11 @@ def repo(tmp_path):
     git(root, 'add', '.')
     git(root, 'commit', '-qm', 'base')
     return root
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_repo(tmp_path)
 
 
 def machine(tmp_path, name):
