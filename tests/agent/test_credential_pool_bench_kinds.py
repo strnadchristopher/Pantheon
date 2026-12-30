@@ -56,7 +56,7 @@ _PAYLOADS = [
     ("openrouter free model, reset after 3s", "window", 429,
      {"error": {"message": "Rate limit exceeded: free-models-per-min (reset after 3s)", "code": 429}}, None, 3),
     ("openrouter metadata.headers X-RateLimit-Reset (ms)", "window", 429,
-     {"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+     lambda: {"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
                 "code": 429, "metadata": {"headers": {"X-RateLimit-Limit": "50", "X-RateLimit-Remaining": "0",
                                                       "X-RateLimit-Reset": str(int((time.time() + 5400) * 1000))}}}},
      None, 5400),
@@ -75,7 +75,7 @@ _PAYLOADS = [
                 "message": "You exceeded your current quota, please check your plan and billing details. Please retry in 33.5s."}},
      None, 33.5),
     ("usage limit resets at an instant", "window", 429,
-     {"error": {"message": f"Usage limit reached. Your limit resets at {_iso_in(3 * 3600)}"}}, None, 3 * 3600),
+     lambda: {"error": {"message": f"Usage limit reached. Your limit resets at {_iso_in(3 * 3600)}"}}, None, 3 * 3600),
     ("retry-after header (control)", "window", 429,
      {"error": {"message": "Rate limit exceeded"}}, {"retry-after": "120"}, 120),
     ("openai insufficient_quota, no time", "quota", 429,
@@ -118,11 +118,13 @@ def _bench(pool, error, token):
 def test_real_payload_gets_its_kind_and_bench(tmp_path, monkeypatch, label, kind, status, body, headers, seconds):
     pool = _pool(tmp_path, monkeypatch)
     now = time.time()
+    if callable(body):  # names an instant: render it now, not when a long pooled run imported this module
+        body = body()
     benched = _bench(pool, _ProviderError(status, body, headers), "sk-or-test-key-0000")
 
     assert benched.last_status == "exhausted", label
     assert benched.cooldown_kind == kind, label
-    # Module-level instants (ISO, epoch ms) were rendered at import, to whole seconds.
+    # Instants (ISO, epoch ms) are rendered to whole seconds.
     assert _exhausted_until(benched) - now == pytest.approx(seconds, abs=15), label
 
 

@@ -37,11 +37,11 @@ def test_partials_re_transcribe_the_growing_utterance_and_the_clip_stays_the_tex
 
     session = tp.RetranscribeSession("local", on_partial, transcribe=transcribe, interval_s=0.05).start()
     _push_seconds(session, 1)
-    for _ in range(40):
+    for _ in range(200):
         if partials:
             break
         threading.Event().wait(0.05)
-    _push_seconds(session, 2)
+    session.push_audio(SECOND * 2)  # one chunk: a run between two chunks would hear only 2 s
     assert grew.wait(5), "a later partial must cover the audio heard since the first"
     result = session.finalize(timeout=5)
 

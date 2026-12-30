@@ -9,6 +9,7 @@ Claude Code grant twice. Real ``AIAgent`` and real recovery seams; the refresh P
 from __future__ import annotations
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -155,7 +156,9 @@ def test_one_401_spends_the_claude_code_grant_at_most_once(home, monkeypatch, ex
     posts: list = []
 
     def _refresh(refresh_token, **_kwargs):
-        posts.append(refresh_token)
+        # The 401 is recovered on this thread; a probe thread still running from agent construction is not it.
+        if threading.current_thread() is threading.main_thread():
+            posts.append(refresh_token)
         raise ConnectionError("token endpoint unreachable")  # transient: the grant is not marked dead
 
     monkeypatch.setattr(AA, "refresh_anthropic_oauth_pure", _refresh)
