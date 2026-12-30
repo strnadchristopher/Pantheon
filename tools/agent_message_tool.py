@@ -35,8 +35,8 @@ registry.register(
     schema={
         "name": "agent_message",
         "description": (
-            "Talk to the other agents (project threads, Project Managers, the main agent, other subagents), signed as "
-            "a subagent of your parent's chat. agents: who is working, on what (name: one project). message: send "
+            "Talk to the user's other agents. They are project threads, Project Managers, the main agent and other "
+            "subagents; you are signed as a subagent of your parent's chat. agents: who is working, on what (name: one project). message: send "
             "text to one, only to ask about their work, flag a conflict or hand over a finding. read: messages sent "
             "to you, waiting up to `wait` seconds for one. A reply you have not read when you finish goes to your parent."
         ),

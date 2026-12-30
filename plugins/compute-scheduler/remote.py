@@ -49,7 +49,8 @@ def root():
 
 def output(*args):
     try:
-        return subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5, check=False).stdout.strip()
+        return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8',
+                              errors='replace', timeout=5, check=False).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ''
 
@@ -135,7 +136,8 @@ def probe():
     gate = Path.home() / '.config' / 'compute-scheduler' / 'gpu-free'
     if os.access(gate, os.X_OK):
         try:
-            found['gpu_held'] = subprocess.run([str(gate)], capture_output=True, timeout=8, check=False).returncode != 0
+            found['gpu_held'] = subprocess.run([str(gate)], stdin=subprocess.DEVNULL, capture_output=True,
+                                               timeout=8, check=False).returncode != 0
         except (OSError, subprocess.TimeoutExpired):
             found['gpu_held'] = True
     return found

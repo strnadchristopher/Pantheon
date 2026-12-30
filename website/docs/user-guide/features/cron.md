@@ -653,6 +653,36 @@ reminder cooldown) → `resolved` (the job ran OK afterwards; re-opens on a
 repeat) or `closed` (acknowledged; terminal for that signature). Stored error
 text is secret-redacted and truncated before it is written.
 
+### Self-repair and phone alerts for routines
+
+When a routine run fails, one agent repair run looks for the cause on the routine's own model
+route. The same failure is not investigated again until `retry_after_hours` has passed. To turn
+repair off for one routine, use the Routines view or set `routine_repair: false` on the job.
+
+A routine that newly needs you (it failed, wants a review, or waits on an approval or a question)
+can also alert your phone.
+
+```yaml
+cron:
+  routine_repair:
+    enabled: true               # false = no repair runs for any routine
+    max_turns: 40               # turn limit for one repair run
+    per_day: 8                  # repair runs per day across all routines
+    per_routine_per_day: 2      # repair runs per day for one routine
+    retry_after_hours: 24       # wait before investigating the same failure again
+    notify_fixed: false         # true = also list quiet fixes among the routine's updates
+  routine_ask_remind_hours: 24  # at most one reminder per this many hours for an open question; 0 = never
+  routine_phone_notify: true    # run the phone notifier when no Pantheon client is in the foreground;
+                                # false = desktop push only
+  routine_push_apns:            # Apple push to the Pantheon iPhone app; empty = off
+    key_path: ""                # path of an APNs auth key (.p8) on this host
+    key_id: ""
+    team_id: ""
+    topic: com.mapleavenuelabs.pantheon
+```
+
+With `routine_push_apns` set, the phone notifier is only the fallback.
+
 ### Fleet health check: `pantheon cron doctor`
 
 `pantheon cron doctor` is a read-only health check over every active job. It prints grouped, per-job issues and exits `1` while any finding stands, including historical late or catch-up dispatches (`0` when no findings remain).

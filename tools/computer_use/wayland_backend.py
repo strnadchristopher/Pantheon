@@ -170,7 +170,7 @@ class WaylandBackend(ComputerUseBackend):
     def _run(self, *argv: str) -> bytes:
         # Only what these tools need: the agent process holds credentials they have no use for.
         env = {"PATH": os.environ.get("PATH", os.defpath), **self._env}
-        done = subprocess.run(argv, capture_output=True, check=False, env=env, timeout=_COMMAND_TIMEOUT)
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, check=False, env=env, timeout=_COMMAND_TIMEOUT)
         if done.returncode:
             raise RuntimeError(f"{argv[0]} failed: {(done.stderr or done.stdout).decode(errors='replace').strip()}")
         return done.stdout
