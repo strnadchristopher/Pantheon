@@ -18,6 +18,7 @@ import threading
 import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
+from gateway.session_restart_resume import RESUMING_NOTICE
 from tests.waiting import async_wait_until
 
 FOLLOWERS = ('FOLLOWER_1', 'FOLLOWER_2', 'FOLLOWER_3')
@@ -176,15 +177,13 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             unknown = [r for r in resumed['pending'] if r['status'] == 'unknown']
             head = before['receipts'][before['compacting']['input_id']]
             if restart == 'crash':
-                # Started work that lost its owner is unknown and holds the FIFO; nothing ran yet.
-                assert [r['admission_id'] for r in unknown] == [head], resumed['pending']
-                assert [r['input_id'] for r in resumed['pending'] if r['status'] == 'queued'] == list(FOLLOWERS)
-                assert all(executed(name) == 0 for name in FOLLOWERS)
+                # The killed turn had no tool call pending: it resumes on its own, ahead of the followers.
+                assert before['stopped'][before['compacting']['input_id']] == ('started', None), before['stopped']
+                assert not unknown, resumed['pending']
                 retried = await call(ws, 'prompt.submit', **before['compacting'])
-                assert (retried['admission_id'], retried['status']) == (head, 'unknown')
+                assert (retried['admission_id'], retried['status']) == (head, 'terminal'), retried
                 fresh = await call(ws, 'prompt.submit', session_id=sid, input_id='after-restart',
                                    text='AFTER_RESTART')
-                # The admission of a fresh human input closes the interrupted row atomically.
                 interrupted = next(r for r in admissions() if r['admission_id'] == head)
                 assert (interrupted['status'], interrupted['outcome']) == ('terminal', 'interrupted')
                 assert fresh['admission_id'] != head
@@ -220,8 +219,15 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             tail_ids.append('after-restart')
             assert [r['text'] for r in peer.requests if r['text'] in (*FOLLOWERS, 'AFTER_RESTART')] == [
                 *FOLLOWERS, 'AFTER_RESTART']
-            assert any('This turn was interrupted when Hermes restarted.' in str(m['content'])
-                       for m in final['messages'])
+            assert any(RESUMING_NOTICE in str(m['content']) for m in final['messages'])
+        continuations = [r for r in settled if r['request_id'].startswith('restart-resume:')]
+        # A graceful stop (not a restart) continues nothing; a hard kill continues the turn once.
+        assert [(r['request_id'], r['outcome']) for r in continuations] == ([
+            ('restart-resume:' + before['receipts'][compacting['input_id']], 'completed')] if restart == 'crash' else []), settled
+        turns = [r['text'] for r in peer.requests if r['model'] == 'original']
+        resumed_at = [i for i, t in enumerate(turns) if t.startswith('[System note:')]
+        assert len(resumed_at) == (restart == 'crash') and all(i < turns.index(FOLLOWERS[0]) for i in resumed_at), turns
+        settled = [r for r in settled if r not in continuations]
         assert [r['request_id'] for r in settled][-len(tail_ids):] == tail_ids
         assert [r['outcome'] for r in settled][-len(tail_ids):] == ['completed'] * len(tail_ids), settled
         # Compaction state is the one committed before the restart: same single continuation, the root
