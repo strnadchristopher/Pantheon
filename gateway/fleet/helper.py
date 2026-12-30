@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import fcntl
+import fcntl  # windows-footgun: ok — runs on Linux and macOS only
 import json
 import logging
 import os
@@ -84,6 +84,7 @@ class Jobs:
             os.set_inheritable(handle.fileno(), True)
             self._children[run.name] = subprocess.Popen(
                 [sys.executable, '-I', '-S', supervisor.__file__, str(run)], stdin=subprocess.DEVNULL,
+                # detached-spawn: ok — a job outlives the helper that started it
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=[handle.fileno()], start_new_session=True)
 
     def start(self, frame):
@@ -131,11 +132,11 @@ class Jobs:
 
     def _lost(self, run, spec):
         """It began, nobody watches it, and it left no result: say so, and leave nothing of it running."""
-        begun = json.loads((run / 'begun').read_text(encoding='utf-8'))
+        begun = json.loads((run / 'begun').read_text(encoding='utf-8-sig'))
         rebooted = begun['boot'] != supervisor.boot_id()
         if not rebooted:
             with contextlib.suppress(OSError, ValueError):
-                leader = json.loads((run / 'leader').read_text(encoding='utf-8'))
+                leader = json.loads((run / 'leader').read_text(encoding='utf-8-sig'))
                 if leader['born'] and supervisor.born(leader['pid']) == leader['born']:
                     supervisor.end_all(run.name, leader['pid'])
         supervisor.finish(run, spec, 'lost', 'rebooted' if rebooted else 'vanished')
@@ -144,22 +145,22 @@ class Jobs:
         if job in self._ended:
             return self._ended[job]
         run = self.folder / job
-        spec = json.loads((run / 'spec.json').read_text(encoding='utf-8'))
+        spec = json.loads((run / 'spec.json').read_text(encoding='utf-8-sig'))
         alive = self._alive(run)  # before end.json: a supervisor writes that, then goes
         if not alive and (run / 'begun').exists() and not (run / 'end.json').exists():
             self._lost(run, spec)
         started = None
         with contextlib.suppress(OSError, ValueError):
-            started = json.loads((run / 'begun').read_text(encoding='utf-8'))['at']
+            started = json.loads((run / 'begun').read_text(encoding='utf-8-sig'))['at']
         found = {'job': job, 'repeat_safe': spec['repeat_safe'], 'label': spec['label'], 'started': started,
                  'reason': None, 'code': None, 'signal': None, 'ended': None}
         if (run / 'end.json').exists():
-            found.update(json.loads((run / 'end.json').read_text(encoding='utf-8')))
+            found.update(json.loads((run / 'end.json').read_text(encoding='utf-8-sig')))
             self._ended[job] = found
             return found
         state = 'running'
         with contextlib.suppress(OSError):
-            state = (run / 'state').read_text(encoding='utf-8')
+            state = (run / 'state').read_text(encoding='utf-8-sig')
         return {**found, 'state': state, **supervisor.sizes(run, spec)}
 
     def read(self, job, stream, offset, limit):
@@ -304,7 +305,7 @@ async def session(config, jobs, monitor, met):
 
 
 async def run(home):
-    config = json.loads((home / 'helper.json').read_text(encoding='utf-8'))
+    config = json.loads((home / 'helper.json').read_text(encoding='utf-8-sig'))
     jobs = Jobs(home, config['disk_min'], config['max_jobs'])
     monitor = metrics.Monitor()
     jobs.recover()

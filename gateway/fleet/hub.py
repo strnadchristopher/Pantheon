@@ -130,7 +130,7 @@ class Hub:
     # Records
 
     def config(self):
-        return json.loads((self.folder / 'hosts.json').read_text(encoding='utf-8'))
+        return json.loads((self.folder / 'hosts.json').read_text(encoding='utf-8-sig'))
 
     def row(self, job):
         row = self.db.execute('SELECT * FROM jobs WHERE id = ? AND NOT forgotten', (job,)).fetchone()
@@ -461,7 +461,7 @@ async def _bind(open_it, stop):
 
 
 async def serve_hub(home, stop):
-    config = json.loads((Path(home) / 'fleet' / 'hosts.json').read_text(encoding='utf-8'))
+    config = json.loads((Path(home) / 'fleet' / 'hosts.json').read_text(encoding='utf-8-sig'))
     if not allowed_address(config['bind']):
         logger.error('Fleet hub not started: it only listens on loopback or a tailnet address')
         return

@@ -33,7 +33,7 @@ def _output(*argv, seconds=5):
 
 def _number(path):
     try:
-        return int(Path(path).read_text(encoding='utf-8'))
+        return int(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return 0
 
@@ -52,7 +52,7 @@ def features():
 
 def _ram():
     if not MAC:
-        fields = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text(encoding='utf-8').splitlines())
+        fields = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text(encoding='utf-8-sig').splitlines())
         return tuple(int(fields[key].split()[0]) * 1024 for key in ('MemTotal', 'MemAvailable'))
     pages = {}
     for line in _output('/usr/bin/vm_stat').decode().splitlines()[1:]:
@@ -76,7 +76,7 @@ class _Hyprland:
         self.cursor, self.moved = None, time.monotonic() - IN_USE_SECONDS
 
     def _ask(self, question):
-        runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}') / 'hypr'
+        runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}') / 'hypr'  # windows-footgun: ok — runs on Linux and macOS only
         try:
             # The person's session is the oldest that still answers; a test compositor is started later.
             for folder in sorted(runtime.iterdir(), key=lambda item: item.stat().st_mtime):
@@ -118,7 +118,7 @@ class _Mac:
             users = plistlib.loads(_output('/usr/sbin/ioreg', '-n', 'Root', '-d1', '-a')).get('IOConsoleUsers', [])
         except (plistlib.InvalidFileException, ValueError):
             return None
-        here = [user for user in users if user.get('kCGSSessionUserIDKey') == os.getuid()
+        here = [user for user in users if user.get('kCGSSessionUserIDKey') == os.getuid()  # windows-footgun: ok — runs on Linux and macOS only
                 and user.get('kCGSSessionOnConsoleKey')]
         locked = not here or bool(here[0].get('CGSSessionScreenIsLocked'))
         return {'idle_seconds': int(self._idle(1, 0xFFFFFFFF)), 'fullscreen': False, 'locked': locked}

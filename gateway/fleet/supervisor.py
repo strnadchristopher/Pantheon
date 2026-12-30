@@ -41,15 +41,15 @@ def write(path, text, durable=False):
 
 def boot_id():
     try:
-        return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='utf-8').strip()
+        return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='utf-8-sig').strip()
     except OSError:
-        return subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], capture_output=True, text=True,
-                              encoding='utf-8', timeout=10, check=False).stdout.strip()
+        return subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                              timeout=10, check=False).stdout.strip()
 
 
 def born(pid):
     """When *pid* started: a reused pid has another answer. Empty when there is no such process."""
-    return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, encoding='utf-8',
+    return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           env={**os.environ, 'LC_ALL': 'C'}, timeout=10, check=False).stdout.strip()
 
 
@@ -70,8 +70,8 @@ def _marked(job):
 def members(job, leader):
     """Every live process of the job: the leader, its descendants, their process groups, and what carries the mark."""
     rows = []
-    for line in subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,pgid=,stat='], capture_output=True, text=True,
-                               encoding='utf-8', timeout=10, check=False).stdout.splitlines():
+    for line in subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,pgid=,stat='], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=10, check=False).stdout.splitlines():
         pid, parent, group, stat = line.split(None, 3)
         if not stat.startswith('Z'):
             rows.append((int(pid), int(parent), int(group)))
@@ -115,14 +115,14 @@ def end_all(job, leader, reap=lambda: None):
     while members(job, leader) and time.monotonic() < until:
         reap()
         time.sleep(0.1)
-    while signal_all(job, leader, signal.SIGKILL):
+    while signal_all(job, leader, signal.SIGKILL):  # windows-footgun: ok — runs on Linux and macOS only
         reap()
         time.sleep(0.05)
 
 
 def _group_gone(leader):
     try:
-        os.killpg(leader, 0)
+        os.killpg(leader, 0)  # windows-footgun: ok — runs on Linux and macOS only
     except ProcessLookupError:
         return True
     except PermissionError:  # macOS says this of a group that holds only zombies
@@ -133,12 +133,12 @@ def _group_gone(leader):
 def end_leftovers(leader):
     """The job is over when its first process is. What it left in its group gets a moment to finish writing, then ends.
     A daemon that left the group on purpose (a build cache) stays, and writes nothing more into the result."""
-    for number, seconds in ((0, LEFTOVER_GRACE), (signal.SIGTERM, 1), (signal.SIGKILL, 1)):
+    for number, seconds in ((0, LEFTOVER_GRACE), (signal.SIGTERM, 1), (signal.SIGKILL, 1)):  # windows-footgun: ok — runs on Linux and macOS only
         until = time.monotonic() + seconds
         if _group_gone(leader):
             return
         try:
-            os.killpg(leader, number)
+            os.killpg(leader, number)  # windows-footgun: ok — runs on Linux and macOS only
         except (ProcessLookupError, PermissionError):
             return
         while time.monotonic() < until and not _group_gone(leader):
@@ -172,7 +172,7 @@ def _over_limit(run, spec, ran):
 
 def _wanted(run):
     try:
-        return (run / 'want').read_text(encoding='utf-8')
+        return (run / 'want').read_text(encoding='utf-8-sig')
     except OSError:
         return 'run'
 
@@ -183,7 +183,7 @@ def _open_all(run, merge):
 
 
 def supervise(run):
-    spec = json.loads((run / 'spec.json').read_text(encoding='utf-8'))
+    spec = json.loads((run / 'spec.json').read_text(encoding='utf-8-sig'))
     job = spec['job']
     folder = Path(spec['cwd'] or '~').expanduser()
     # From here on the job may have had an effect, so it is never started again.
@@ -193,12 +193,13 @@ def supervise(run):
     waking, wake = os.pipe()
     os.set_blocking(wake, False)
     os.set_blocking(waking, False)
-    signal.signal(signal.SIGCHLD, lambda *_: None)  # the job ended: look at once
+    signal.signal(signal.SIGCHLD, lambda *_: None)  # the job ended: look at once  # windows-footgun: ok — runs on Linux and macOS only
     signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
     os.nice(spec['nice'])
     stdin, out, err = _open_all(run, spec['merge'])
     try:
         child = subprocess.Popen(spec['argv'], stdin=stdin, stdout=out, stderr=err, cwd=str(folder),
+                                 # detached-spawn: ok — the supervisor ends the whole group, and the helper does if the supervisor died
                                  env={**os.environ, **spec['env'], MARK: job}, start_new_session=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return finish(run, spec, 'failed', 'exec')

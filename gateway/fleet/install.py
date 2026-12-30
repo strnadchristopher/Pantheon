@@ -121,7 +121,7 @@ def register(home, host, bind, port):
     """The secret this gateway and that machine share, kept when there is one already."""
     path = Path(home) / 'fleet' / 'hosts.json'
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    config = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {'hosts': {}}
+    config = json.loads(path.read_text(encoding='utf-8-sig')) if path.is_file() else {'hosts': {}}
     config.update(bind=bind or config.get('bind'), port=port or config.get('port', wire.PORT))
     if not config['bind'] or not allowed_address(config['bind']):
         raise SystemExit('--bind must be a loopback or tailnet address')
@@ -133,7 +133,7 @@ def register(home, host, bind, port):
 
 def remove(home, host):
     path = Path(home) / 'fleet' / 'hosts.json'
-    config = json.loads(path.read_text(encoding='utf-8'))
+    config = json.loads(path.read_text(encoding='utf-8-sig'))
     config['hosts'].pop(host, None)
     atomic_json_write(path, config, mode=0o600)
 

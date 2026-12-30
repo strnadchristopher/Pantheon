@@ -188,7 +188,7 @@ def test_a_new_gateway_learns_what_ran_and_nothing_runs_twice(fleet, tmp_path):
     assert fleet.client.start('box', ['false'], job=job)['id'] == job
     found, data = fleet.result(job)
     assert (found['state'], found['repeat_safe'], data == COUNTED) == ('exited', True, True)
-    assert mark.read_text(encoding='utf-8') == 'once\n'
+    assert mark.read_text(encoding='utf-8-sig') == 'once\n'
 
 
 def test_a_job_recorded_while_the_machine_was_away_starts_once_it_is_back(fleet):
@@ -216,13 +216,13 @@ def test_a_job_whose_supervisor_died_is_reported_lost_and_leaves_nothing_running
     job = fleet.run('import os,time\nprint(os.getpid(), flush=True)\ntime.sleep(600)')
     some_output(fleet, job)
     pid = int(fleet.client.read(job))
-    parent = int(subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True, timeout=10,
+    parent = int(subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True, encoding='utf-8', timeout=10,
                                 check=True).stdout)
-    os.kill(parent, signal.SIGKILL)
+    os.kill(parent, signal.SIGKILL)  # windows-footgun: ok — the helper runs on Linux and macOS only
     found, data = fleet.result(job)
     assert (found['state'], found['reason'], int(data)) == ('lost', 'vanished', pid)
     with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+        os.kill(pid, 0)  # windows-footgun: ok — the helper runs on Linux and macOS only
 
 
 def test_pause_stops_the_clock_and_the_children_and_cancel_ends_them(fleet):
@@ -269,7 +269,7 @@ def test_an_abandoned_job_is_killed_when_its_machine_returns(fleet):
     fleet.wire.open = True
     wait_until(lambda: not (fleet.machine / 'jobs' / job).exists(), timeout=40)
     with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+        os.kill(pid, 0)  # windows-footgun: ok — the helper runs on Linux and macOS only
 
 
 @pytest.mark.parametrize('host', ['box', 'stranger'])
