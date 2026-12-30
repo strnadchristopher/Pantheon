@@ -2799,8 +2799,7 @@ class ContextCompressor(
         the overflow handler compacts reactively in every case."""
         if rough_tokens < self.threshold_tokens:
             return False
-        # Before the cap: right after a compaction the estimate can be opaque ciphertext, not prompt size.
-        if self.awaiting_real_usage_after_compression:
+        if self.awaiting_real_usage_after_compression:  # before the cap: the estimate may be opaque ciphertext
             return True
         if self.max_prompt_tokens and rough_tokens >= self.max_prompt_tokens:
             return False
