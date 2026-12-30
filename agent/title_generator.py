@@ -55,7 +55,7 @@ _CONTEXT_FOOTER_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context) -
 # Cap on the instant derived title; a raw fragment reads worse the longer it runs.
 MAX_DERIVED_TITLE_CHARS = 48
 # Answer-shaped guard: a tiny model sometimes answers instead of titling; longer is rejected, not truncated.
-# Upper bound on accepted title word count. Titling is a 3-7 word task; a small tiny-model sometimes ignores
+# Upper bound on accepted title word count. Titling is a 2-4 word task; a small tiny-model sometimes ignores
 # the task and answers the user's message instead — that answer must never become the session title (see the
 # answer-shaped output guard in generate_title; port of can1357/oh-my-pi#7306). 12 leaves headroom for
 # legitimate wordy titles while excluding full-sentence answers.
@@ -95,8 +95,8 @@ TITLE_MAX_TOKENS = 512
 # rendered from these constants so the guard set and the prompt cannot drift
 # apart. Port of QwenLM/qwen-code#9709.
 _PROMPT_GOOD_EXAMPLES = (
-    "Fix login button on mobile",
-    "Postgres connection pool exhaustion",
+    "Mobile login button works",
+    "Postgres pool exhaustion",
     "Friendly greeting",
 )
 _PROMPT_VAGUE_EXAMPLE = "Code changes"
@@ -122,8 +122,9 @@ _TITLE_PROMPT_TEMPLATE = (
     "You name chat sessions. Given the user's opening message, write a title "
     "that lets them find this conversation again in a list.\n\n"
     "Rules:\n"
-    "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns).\n"
-    "- Name what the user wants DONE, not that they asked a question.\n"
+    "- 2 to 4 words, about 28 characters at most, sentence case (capitalize only the first word and proper nouns).\n"
+    "- Name the end goal: what the user has when it is done, not the steps and not that they asked a question.\n"
+    "- Leave out words like fix, build, implement or investigate unless the title is unclear without them.\n"
     "- Keep technical terms, filenames, numbers, and error codes exact.\n"
     "- Drop filler words: the, this, my, a, an.\n"
     "- No trailing punctuation, no quotes, no tool names, no 'Title:' prefix.\n"
@@ -642,7 +643,7 @@ def _cjk_char_count(text: str) -> int:
 def _is_answer_shaped(title: str) -> bool:
     """True when the model answered the user instead of titling the session.
 
-    Titling is a 3-7 word task with a short result; a reply is a full sentence. The word count covers
+    Titling is a 2-4 word task with a short result; a reply is a full sentence. The word count covers
     space-delimited text and the character budget covers CJK, where ``str.split()`` sees no boundaries.
     NFKC first, for the judgement only (the stored title keeps its bytes): decomposed Hangul is the
     same text as precomposed, and fullwidth punctuation the same as ASCII. The character count reads
@@ -729,7 +730,7 @@ def generate_title(
             # e.g. thinking spent the output budget, or the cut left only text cleanup drops ("...");
             # without this the derived title just stays, unlogged.
             logger.warning("Title generation ended with finish_reason=length before returning a usable title")
-        # Answer-shaped output guard: titling is a 3-7 word task, so a title with many words is a model that
+        # Answer-shaped output guard: titling is a 2-4 word task, so a title with many words is a model that
         # ignored the task and answered the user's message instead ("I don't have context on X — that's not
         # something I recognize..."). Truncating would store half an assistant blob as the session title,
         # which is still an assistant blob — reject instead so the caller retries on the next exchange

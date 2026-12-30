@@ -5069,6 +5069,7 @@ export interface AttentionRow {
   review: AttentionReview | null
   card: AttentionCard | null
   dismissible: boolean
+  goal?: string | null
   waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface AttentionAsk {
@@ -5205,6 +5206,8 @@ export interface ProjectCard {
   project_id: string
   session_id: string | null
   title: string
+  title_source?: 'derived' | 'llm' | 'agent' | 'user' | null
+  goal?: string | null
   agent_name?: string | null
   body: string
   status: 'todo' | 'triage' | 'running' | 'needs_you' | 'pr_open' | 'done'

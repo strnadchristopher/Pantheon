@@ -7468,6 +7468,19 @@
             "title": "Dismissible",
             "type": "boolean"
           },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
+          },
           "waiting_on": {
             "anyOf": [
               {
@@ -37830,6 +37843,36 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "title_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "derived",
+                  "llm",
+                  "agent",
+                  "user"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title Source"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
           },
           "agent_name": {
             "anyOf": [

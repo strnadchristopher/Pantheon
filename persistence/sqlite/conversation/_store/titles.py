@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 from persistence.sqlite._schema import (
-    TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _TITLE_SOURCE_RANK, _title_rank,
+    TITLE_SOURCE_AGENT, TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _TITLE_SOURCE_RANK, _title_rank,
     next_title_in_lineage,
 )
 from persistence.sqlite._holder import StoreHolder
@@ -72,7 +72,8 @@ def _set_session_title(holder: StoreHolder, session_id: str, title: Optional[str
     """Write a title, enforcing provenance precedence. A ``user`` write always lands;
     ``derived``/``llm`` land only when the row is untitled or holds strictly lower
     authority (derived upgrades to llm exactly once, nothing overwrites a user name,
-    re-running the titler on an llm row is a no-op). No writer may move a hidden
+    re-running the titler on an llm row is a no-op). ``agent`` sits between them and
+    may also replace an agent's own title. No writer may move a hidden
     canonical Bot Chat off its title. Read and write are one compare-and-swap
     transaction, so a manual ``/title`` racing an in-flight generation is not clobbered."""
     return bool(holder._execute_write(
@@ -103,8 +104,10 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
                              "identity, and renaming it would orphan the conversation. "
                              "To start fresh, create a new bot instead.")
         return []
-    if new_rank is not None and current["title"] is not None and _title_rank(current["title_source"]) >= new_rank:
-        return []
+    if new_rank is not None and current["title"] is not None:
+        held = _title_rank(current["title_source"])
+        if held > new_rank or held == new_rank and source != TITLE_SOURCE_AGENT:
+            return []
     if title:
         cleared = _resolve_title_conflict(holder, conn, session_id, title)
         if cleared:
@@ -164,7 +167,7 @@ def set_session_title(holder: StoreHolder, session_id: str, title: Optional[str]
 
 def set_auto_title(holder: StoreHolder, session_id: str, title: str, *, source: str) -> bool:
     """Set an automatic title; False (untouched) when a higher-authority title holds the row."""
-    if source not in (TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM):
+    if source not in (TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_AGENT):
         raise ValueError(f"invalid automatic title source: {source!r}")
     return _set_session_title(holder, session_id, title, source=source)
 

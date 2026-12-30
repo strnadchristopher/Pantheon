@@ -70,9 +70,11 @@ def named_card(authority, card, *, agent=True):
     if agent and card['session_id'] and (name := agent_name(authority, card['session_id'])):
         card = dict(card, agent_name=name)
     if card['session_id'] and card['status'] != 'todo':
-        title = authority_persistence(authority).sessions.get_title(card['session_id'])
+        store = authority_persistence(authority).sessions
+        title = store.get_title(card['session_id'])
         if title and title.strip():
-            card = dict(card, title=title)
+            source = store.get_title_source(card['session_id'])
+            card = dict(card, title=title, title_source=source.value if source else None)
     if card['session_id'] and card['status'] == 'running':
         try:
             activity = latest_action(authority, card['session_id'])
@@ -559,13 +561,29 @@ def _broke(store, sid, admission, summary, reply):
     return None
 
 
+def _still_going(authority, row, link, seq, summary, old):
+    """The projection of work a clean turn did not end, None when it did: background work will wake it, or
+    a manager handed it out and its agent has not called it complete."""
+    sid = row['session_id']
+    if will_wake(authority, sid):
+        return dict(status='running', detail=None)
+    if link or not row['id'].startswith(board.ASSIGNED_CARD):
+        return None
+    unsaid = ('task', f'It ended a turn without calling its work complete. Its last words: {summary or "none"} '
+                      'If that is the finished result, mark its card done. If not, get it going again.', '', False)
+    return _held(authority_persistence(authority), row, sid, seq, unsaid,
+                 'The thread ended its turn without finishing.', old=old)
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
     Needs You takes a parked prompt, a missed approval, or an ask that climbed to the person
     (``gateway.asks``). A turn that ended on a question, or broke, asks the thread's Project Manager
     first and stays In Progress meanwhile, as does a session that is running or that background work
-    will wake (``will_wake``). Any other finished turn is Done, unless its pull request says otherwise."""
+    will wake (``will_wake``). So does work a manager handed out whose agent has not called it complete:
+    a progress report is a finished turn too. Any other finished turn is Done, unless its pull request
+    says otherwise."""
     sid = row['session_id']
     store = authority_persistence(authority)
     if sid is None or row['status'] in {'triage', 'todo'}:
@@ -636,8 +654,8 @@ def session_projection(authority, row, link=None):
         held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
         return dict(held, **cleared)
-    if successful and not finished and will_wake(authority, sid):
-        return dict(status='running', detail=None, **cleared)
+    if successful and not finished and (going := _still_going(authority, row, link, admission.seq, summary, old)):
+        return dict(going, **cleared)
     return dict(status='done', detail=summary, **cleared)  # an open pull request decides (``_project_pr``)
 
 

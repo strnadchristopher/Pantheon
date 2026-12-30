@@ -279,7 +279,7 @@ def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
             'project_id': project, 'line': _line(line, ASK_MAX if state == 'needs_you' else LINE_MAX),
             'line_kind': line_kind, 'since': float(since or 0),
-            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None}
+            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None, 'goal': None}
 
 
 def _written_file(reader, sid):
@@ -327,6 +327,7 @@ def _card_rows(reader):
             continue
         row = _card_row(reader, card)
         if row is not None:
+            row['goal'] = card['goal']
             reader.add(row)
 
 

@@ -35,7 +35,7 @@ MARKER_BY_KIND = {
 }
 
 # A title without provenance ranks as the user's.
-_TITLE_RANK = {None: 2, TitleSource.DERIVED: 0, TitleSource.LLM: 1, TitleSource.USER: 2}
+_TITLE_RANK = {None: 3, TitleSource.DERIVED: 0, TitleSource.LLM: 1, TitleSource.AGENT: 2, TitleSource.USER: 3}
 _NUMBERED_TITLE_RE = re.compile(r"^(.*?) #(\d+)$")
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 

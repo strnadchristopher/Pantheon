@@ -25,6 +25,7 @@ from hermes_cli.sqlite_util import write_txn
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
+from session_rules.titles import GOAL_RULE, TITLE_RULE, short_title
 from tui_gateway.contracts.project_board import BoardActParams
 
 _TOOLSET = 'project_manager'
@@ -65,8 +66,9 @@ class ToolInput(BaseModel):
 
 
 class Thread(ToolInput):
-    title: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=80, description=TITLE_RULE)
     brief: str = Field(min_length=1, max_length=24000)
+    goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE)
     model: str | None = Field(default=None, max_length=200, description='Optional model ID or provider:model.')
 
 
@@ -76,9 +78,10 @@ class Send(ToolInput):
 
 
 class Board(ToolInput):
-    action: Literal['list', 'add', 'start', 'done', 'reopen', 'shelve', 'dismiss']
+    action: Literal['list', 'add', 'start', 'done', 'reopen', 'shelve', 'dismiss', 'goal']
     card: str = Field(default='', max_length=160)
-    title: str = Field(default='', max_length=80)
+    title: str = Field(default='', max_length=80, description=TITLE_RULE)
+    goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE + ' For add and goal.')
     body: str = Field(default='', max_length=24000)
 
 
@@ -247,10 +250,10 @@ async def _authorize(authority, parent, row, generation):
 def _stage_card(authority, actor, pid, cid, sid, request_id, task, turn):
     with sessions.database(authority) as db, write_txn(db):
         db.execute("""INSERT INTO project_cards
-                      (project_id,id,owner,session_id,title,body,status,attempt,created_at,moved_at,request)
-                      VALUES(?,?,?,?,?,?,'triage',?,?,?,?) ON CONFLICT(project_id,id) DO NOTHING""",
-                   (pid, cid, actor.subject, sid, ' '.join(task.title.split()), task.brief,
-                    request_id, board.now(), board.now(), turn))
+                      (project_id,id,owner,session_id,title,body,status,attempt,created_at,moved_at,request,goal)
+                      VALUES(?,?,?,?,?,?,'triage',?,?,?,?,?) ON CONFLICT(project_id,id) DO NOTHING""",
+                   (pid, cid, actor.subject, sid, short_title(task.title), task.brief,
+                    request_id, board.now(), board.now(), turn, board.goal(task.goal)))
         row = board.get(db, pid, cid)
         if row['session_id'] != sid or row['attempt'] != request_id or not rpc._own(actor, row):
             raise AuthorityRefusal('admission_conflict')
@@ -271,8 +274,8 @@ async def thread(authority, parent, row, generation, task):
         digest = assignment_digest(row['admission_id'], pid, task.brief)
         request_id = THREAD_REQUEST_PREFIX + digest
         sid = local_session_id(authority.profile_id, actor.subject, request_id)
-        cid = 'thread-' + digest
-        title = validate_title(' '.join(task.title.split()))
+        cid = board.ASSIGNED_CARD + digest
+        title = validate_title(short_title(task.title))
         async with rpc._lock(authority, (pid, cid)):
             existing = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                                session_id=sid, request_id=request_id)
@@ -282,7 +285,8 @@ async def thread(authority, parent, row, generation, task):
             child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model)
             if not (await asyncio.to_thread(store.sessions.get, sid)).title:
                 available_title = await asyncio.to_thread(store.sessions.next_title_in_lineage, title)
-                await tracked_write(authority, partial(title_new_session, authority, child, available_title))
+                await tracked_write(authority, partial(title_new_session, authority, child, available_title,
+                                                       by_agent=True))
             notes = await asyncio.to_thread(rpc._read, authority, board.project_notes, pid)
             project_data = project.to_dict()
             project_data['instructions'] = project_data['instructions'][:16000]
@@ -383,10 +387,15 @@ async def manage_board(authority, parent, row, generation, request):
             return {'cards': board_snapshot(await rpc._list(caller, pid))}
         if request.action == 'add':
             body = request.body or request.title
-            card = await asyncio.to_thread(rpc._read, authority, partial(board.save, name=request.title),
+            card = await asyncio.to_thread(rpc._read, authority, partial(board.save, name=short_title(request.title),
+                                                                       goal=board.goal(request.goal)),
                                            actor, pid, request.card or uuid.uuid4().hex, None, body)
             return {'card': card}
         card = await asyncio.to_thread(rpc._read, authority, board.get, pid, request.card)
+        if request.action == 'goal':
+            check_claim(authority, parent, row, generation)
+            return {'card': board.card(await tracked_write(authority, partial(
+                rpc._read, authority, rpc._change, card, dict(goal=board.goal(request.goal)))))}
         action = {'start': 'retry' if card['status'] == 'needs_you' else 'triage',
                   'done': 'complete'}.get(request.action, request.action)
         check_claim(authority, parent, row, generation)
