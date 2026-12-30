@@ -121,6 +121,25 @@ impl TokenStore for OsTokenStore {
     }
 }
 
+/// Send, and once more when a kept-alive connection turned out to be closed. The gateway closes idle
+/// connections on its own clock, and over a slow link that close can still be on its way when the
+/// connection is reused. Only a request that is safe to repeat goes again, never after a timeout.
+async fn send(request: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    let again = request.try_clone();
+    match request.send().await {
+        Err(error) if !error.is_timeout() && !error.is_connect() => {
+            let Some((client, Ok(again))) = again.map(reqwest::RequestBuilder::build_split) else {
+                return Err(error);
+            };
+            if !again.method().is_idempotent() {
+                return Err(error);
+            }
+            client.execute(again).await
+        }
+        result => result,
+    }
+}
+
 #[derive(Default)]
 pub struct AuthBackoff {
     refused_until: Option<Instant>,
@@ -225,7 +244,7 @@ impl Session {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let result = response_json(request.send().await.map_err(|_| Failure::Network)?).await;
+        let result = response_json(send(request).await.map_err(|_| Failure::Network)?).await;
         // A file-route 403 can come from the filesystem policy after authentication.
         if image_read && result == Err(Failure::Http(403)) {
             return Err(Failure::ImageAccessDenied);
@@ -285,7 +304,7 @@ impl Session {
             if let Some(body) = body {
                 request = request.json(body);
             }
-            let result = response_json(request.send().await.map_err(|_| Failure::Network)?).await;
+            let result = response_json(send(request).await.map_err(|_| Failure::Network)?).await;
             if result != Err(Failure::Http(401)) || force {
                 return result;
             }
@@ -323,7 +342,7 @@ impl Session {
             if let Some(body) = body {
                 request = request.json(body);
             }
-            let response = request.send().await.map_err(|_| (Failure::Network, None))?;
+            let response = send(request).await.map_err(|_| (Failure::Network, None))?;
             let status = response.status().as_u16();
             if matches!(status, 400 | 413 | 422) {
                 let detail = response
@@ -628,6 +647,47 @@ pub mod tests {
         );
         assert!(store.load(&base).unwrap().is_some());
         peer.await.unwrap();
+    }
+    /// The gateway drops a connection after 5 s idle and boards are read every 5 s, so over a slow
+    /// link a read lands on a connection whose close is still on its way, and is never answered.
+    #[tokio::test]
+    async fn a_read_on_a_connection_the_gateway_just_closed_is_sent_again() {
+        async fn head(socket: &mut tokio::net::TcpStream) -> String {
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                bytes.push(socket.read_u8().await.unwrap());
+            }
+            String::from_utf8(bytes).unwrap()
+        }
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            // Each request after the first on a connection finds it closed.
+            let mut heads = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                heads.push(head(&mut socket).await);
+                socket.write_all(reply).await.unwrap();
+                heads.push(head(&mut socket).await);
+            }
+            heads
+        });
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(false)).unwrap();
+        let session = Arc::new(Mutex::new(Session::new(base, store).unwrap()));
+        let read = |method| Session::plugin_request(session.clone(), method, "/board", None);
+        assert!(read(reqwest::Method::GET).await.is_ok());
+        assert_eq!(read(reqwest::Method::GET).await, Ok(json!({})));
+        // A POST may have been acted on, so it is never sent twice.
+        assert_eq!(read(reqwest::Method::POST).await, Err(Failure::Network));
+        let methods: Vec<_> = peer
+            .await
+            .unwrap()
+            .iter()
+            .map(|h| h[..4].to_owned())
+            .collect();
+        assert_eq!(methods, ["GET ", "GET ", "GET ", "POST"]);
     }
     #[tokio::test]
     async fn slow_plugin_http_does_not_hold_another_plugins_auth_lock() {

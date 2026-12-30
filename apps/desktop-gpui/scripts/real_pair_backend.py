@@ -297,6 +297,30 @@ def hold_turn_store() -> None:
     turn_context._persist_turn_start = held
 
 
+def stall_boards() -> None:
+    """While ``boards.json`` holds "stall", GenUI board reads are accepted and never answered; "refuse"
+    answers 500. The gateway serves everything else. Only for a home whose ``genui.json`` asks for it."""
+    if not control("genui.json", False):
+        return
+    from starlette.responses import JSONResponse
+    from hermes_cli.web_server import app
+
+    class Boards:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and "/hermes-genui/blocks/" in scope["path"]:
+                record("board-reads.jsonl", {"path": scope["path"], "mode": control("boards.json", None)})
+                while control("boards.json", None) == "stall":
+                    await asyncio.sleep(0.2)
+                if control("boards.json", None) == "refuse":
+                    return await JSONResponse({"error": "refused"}, status_code=500)(scope, receive, send)
+            await self.inner(scope, receive, send)
+
+    app.add_middleware(Boards)
+
+
 def write_home(port: int) -> None:
     import yaml
     from hermes_cli import fork_subscriptions as subscriptions
@@ -337,6 +361,7 @@ def main() -> int:
     write_home(port)
     install_fakes(port)
     hold_turn_store()
+    stall_boards()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
     ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))

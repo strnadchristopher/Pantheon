@@ -9,7 +9,7 @@ fn scope() -> Scope {
 }
 fn host() -> Host {
     let mut h = Host::default();
-    h.bind(scope());
+    h.bind(scope(), "local".into());
     h.inventory(serde_json::from_value(json!({"plugins":registry().iter().map(|p|json!({"name":p.id(),"status":"enabled"})).collect::<Vec<_>>()})).unwrap());
     h
 }
@@ -60,10 +60,10 @@ fn old_scope_and_disabled_request_cannot_commit() {
     assert!(h.admits(&request));
     let mut next = scope();
     next.epoch += 1;
-    h.bind(next);
+    h.bind(next, "local".into());
     assert!(!h.admits(&request));
     h.finish(&key, &scope(), "data", Ok(json!({"providers":{}})));
-    assert!(h.views.is_empty());
+    assert!(h.views[&key].view.data.is_null());
 }
 #[test]
 fn every_catalog_block_has_a_native_tree() {
@@ -411,7 +411,7 @@ fn response_revision_preserves_newer_refresh_intent() {
 #[test]
 fn desktop_only_local_enable_cannot_override_gateway_disable() {
     let mut h = Host::default();
-    h.bind(scope());
+    h.bind(scope(), "local".into());
     h.inventory(Inventory::default());
     h.storage
         .entry("better-session-appearance".into())
@@ -744,7 +744,7 @@ fn live_row(name: &str, key: &str, dir: &str, status: &str) -> Value {
 #[test]
 fn inventory_joins_a_port_by_install_folder_like_electron() {
     let mut h = Host::default();
-    h.bind(scope());
+    h.bind(scope(), "local".into());
     // A hand-installed package whose manifest name differs from its folder.
     h.inventory(
         serde_json::from_value(json!({"plugins":[
@@ -904,7 +904,8 @@ fn genui_retry_reissues_requests_keeps_content_and_reports_missing_backend_hones
         Ok(json!({"blocks":[{"type":"heading","text":"Observatory"}]})),
     );
     h.finish(&key, &scope(), "data", Err("plugin_load_failed".into()));
-    assert!(h.render(&key).walk().any(|n| n.key == "retry-plugin"));
+    // The board is still there, so a failed refresh has nothing to say.
+    assert!(!h.render(&key).walk().any(|n| n.key == "error"));
     let effects = h.act(&key, &Action::new("refresh", Value::Null)).unwrap();
     assert_eq!(effects.len(), 2);
     for e in effects {
@@ -1039,7 +1040,7 @@ fn python_plugin_disable_scope_fence_and_bad_effect_do_not_touch_other_plugins()
     assert!(!h.views.contains_key(&key));
     let mut next = scope();
     next.profile = "/other-home".into();
-    h.bind(next);
+    h.bind(next, "/other-home".into());
     assert!(h.storage.is_empty());
 }
 #[test]
@@ -1091,7 +1092,7 @@ fn python_optimistic_increments_use_current_state_before_any_network_reply() {
 #[test]
 fn known_genui_directive_names_missing_and_disabled_backends_without_a_retry() {
     let mut waiting = Host::default();
-    waiting.bind(scope());
+    waiting.bind(scope(), "local".into());
     assert!(
         waiting
             .unavailable_directive("blocks")
@@ -1491,4 +1492,142 @@ fn a_board_update_keeps_interaction_state_for_blocks_that_remain() {
     assert_eq!(local.get("1/tab"), Some(&json!(1)), "the open tab survives");
     // The first block changed kind, so its state no longer applies.
     assert_eq!(local.get("0/flip"), None);
+}
+
+fn board(h: &mut Host) -> ViewKey {
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    key
+}
+fn drawn(h: &Host, key: &ViewKey) -> Vec<String> {
+    h.render(key)
+        .walk()
+        .map(|n| format!("{}={}", n.key, n.text))
+        .collect()
+}
+/// Runs the poll loop for `seconds` with every read failing, and returns when each round was sent
+/// and every distinct frame drawn.
+fn failing_polls(h: &mut Host, key: &ViewKey, seconds: u64) -> (Vec<u64>, Vec<Vec<String>>) {
+    let plugin = h.plugin(&key.plugin).unwrap();
+    let rpc = h.handle(&key.plugin).unwrap();
+    let start = std::time::Instant::now();
+    let (mut last, mut sent, mut frames) = (Some(start), vec![], vec![drawn(h, key)]);
+    for second in 1..=seconds {
+        let now = start + std::time::Duration::from_secs(second);
+        let interval = plugin.poll_interval(&h.views[key].view).unwrap();
+        if !h.poll_due(key, last, now, interval) {
+            continue;
+        }
+        last = Some(now);
+        sent.push(second);
+        for effect in plugin.poll(&h.views[key].view, &rpc).unwrap() {
+            let Effect::Request { slot, request } = effect else {
+                continue;
+            };
+            let revision = h.start_background(key, &slot, &request).unwrap();
+            frames.push(drawn(h, key));
+            let failed = Err("plugin_load_failed".into());
+            h.finish_revision(key, &scope(), &slot, revision, failed);
+            frames.push(drawn(h, key));
+        }
+    }
+    frames.dedup();
+    (sent, frames)
+}
+
+/// "Could not load blocks" came and went every few seconds over boards that had loaded.
+#[test]
+fn failed_background_reads_leave_a_loaded_board_as_it_was_and_back_off() {
+    let mut h = host();
+    let key = board(&mut h);
+    let content = json!({"blocks":[{"type":"text","text":"Plan"}],"version":1});
+    h.finish(&key, &scope(), "data", Ok(content.clone()));
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    let (sent, frames) = failing_polls(&mut h, &key, 200);
+    assert_eq!(frames.len(), 1, "the board changed on screen: {frames:?}");
+    assert_eq!(sent, [5, 15, 35, 75, 135, 195]);
+    h.finish(&key, &scope(), "data", Ok(content));
+    assert_eq!(h.views[&key].failures, 0, "one answer restores the pace");
+    // An answer that asking again cannot change is still said.
+    h.finish(&key, &scope(), "data", Err("board_unavailable".into()));
+    assert!(h.views[&key].error.is_some());
+}
+
+#[test]
+fn a_failed_first_load_shows_one_steady_error_until_an_answer() {
+    let mut h = host();
+    let key = board(&mut h);
+    for slot in ["data", "saved"] {
+        h.finish(&key, &scope(), slot, Err("gateway_read_failed".into()));
+    }
+    let (_, frames) = failing_polls(&mut h, &key, 200);
+    assert_eq!(frames.len(), 1, "the error blinked: {frames:?}");
+    assert!(
+        frames[0]
+            .iter()
+            .any(|n| n.starts_with("error=Could not load blocks"))
+    );
+    assert!(frames[0].iter().any(|n| n.starts_with("retry-plugin=")));
+    // The saved ticks alone are not the board.
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    assert!(h.views[&key].error.is_some());
+    let content = json!({"blocks":[{"type":"text","text":"Plan"}],"version":1});
+    h.finish(&key, &scope(), "data", Ok(content));
+    assert!(h.views[&key].error.is_none());
+}
+
+/// Ticks stay locked until the saved state loads, so its quiet retry must ask for it too.
+#[test]
+fn a_board_whose_saved_state_failed_recovers_without_a_manual_retry() {
+    let mut h = host();
+    let key = board(&mut h);
+    let content = json!({"blocks":[{"type":"text","text":"Plan"}],"version":1});
+    h.finish(&key, &scope(), "data", Ok(content));
+    h.finish(&key, &scope(), "saved", Err("plugin_load_failed".into()));
+    assert!(h.views[&key].error.is_none());
+    let slots = |h: &Host| -> Vec<String> {
+        let rpc = h.handle("hermes-genui").unwrap();
+        let effects = h
+            .plugin("hermes-genui")
+            .unwrap()
+            .poll(&h.views[&key].view, &rpc);
+        effects
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Request { slot, .. } => Some(slot),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(slots(&h), ["data", "saved"]);
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    assert_eq!(slots(&h), ["data"]);
+}
+
+#[test]
+fn a_gateway_restart_keeps_loaded_boards_and_another_machine_or_profile_does_not() {
+    let mut h = host();
+    let key = board(&mut h);
+    let content = json!({"blocks":[{"type":"text","text":"Plan"}],"version":1});
+    h.finish(&key, &scope(), "data", Ok(content));
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    let before = drawn(&h, &key);
+    h.disconnect();
+    assert_eq!(drawn(&h, &key), before, "offline");
+    assert!(h.handle("hermes-genui").is_err());
+    // A gateway takes a new instance id every time it starts.
+    let next = Scope {
+        connection: "restarted".into(),
+        epoch: 2,
+        ..scope()
+    };
+    assert!(h.bind(next.clone(), "local".into()));
+    assert_eq!(drawn(&h, &key), before, "reconnected");
+    // A reply from before the drop no longer counts.
+    h.finish(&key, &scope(), "data", Ok(json!({"blocks":[]})));
+    assert_eq!(drawn(&h, &key), before);
+    h.disconnect();
+    assert!(!h.bind(next, "https://elsewhere\n/home".into()));
+    assert!(h.views.is_empty());
 }
