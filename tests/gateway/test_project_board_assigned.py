@@ -57,6 +57,21 @@ def test_the_card_and_its_attention_row_carry_the_stored_goal(env, monkeypatch):
     run(go(), env)
 
 
+def test_renaming_a_goal_keeps_its_cards_together(env):
+    async def go():
+        pid, _sid = await assigned(env)
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            for name, goal in (('Notes', 'Release 1.1.0'), ('Other', 'iPhone app')):
+                project_board.save(db, env['owner'].actor, pid, name.lower(), None, name, name=name, goal=goal)
+            card = project_board.get(db, pid, CARD)
+            with write_txn(db):
+                card = project_board.update(db, card, goal='Release 1.1.0')
+            project_board.rename_goal(db, card, 'Release 1.2.0')
+            goals = {key: project_board.get(db, pid, key)['goal'] for key in (CARD, 'notes', 'other')}
+            assert goals == {CARD: 'Release 1.2.0', 'notes': 'Release 1.2.0', 'other': 'iPhone app'}
+    run(go(), env)
+
+
 def test_idle_assigned_work_can_be_marked_done_for_its_agent(env):
     async def go():
         pid, sid = await assigned(env)

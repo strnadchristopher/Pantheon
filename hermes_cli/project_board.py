@@ -137,6 +137,18 @@ def goal(text):
     return ' '.join(text.split()) or None
 
 
+def rename_goal(db, row, name):
+    """Give every card that shares *row*'s goal the new *name* in one write, so its group never splits."""
+    with write_txn(db):
+        row = get(db, row['project_id'], row['id'])
+        if not row['goal'] or not name:
+            raise AuthorityRefusal('invalid_params', field='goal')
+        for held in db.execute('SELECT * FROM project_cards WHERE project_id=? AND goal=?',
+                               (row['project_id'], row['goal'])).fetchall():
+            update(db, held, goal=name)
+        return get(db, row['project_id'], row['id'])
+
+
 def needs_title(body):
     """A To Do written as a request rather than a name: a heading or a short single line already names it."""
     lines = [line.strip() for line in body.strip().splitlines() if line.strip()]

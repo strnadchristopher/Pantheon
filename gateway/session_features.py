@@ -26,6 +26,8 @@ FEATURES = (
     'media_input_modes',
     # Oracle's attention list: home.attention (+ .dismiss/.fold/.answer) and the home.attention.changed push.
     'home_attention',
+    # home.attention rows and project cards carry goal: text, or null for work that stands alone.
+    'thread_goals',
     # The one gate for Needs You / Done (docs/notifications-contract.md): notification.changed, notifications.*.
     'notifications',
     # G8: a seat that cannot run the chat's model is moved (receipt / session.updated route_notice).

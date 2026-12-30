@@ -78,10 +78,10 @@ class Send(ToolInput):
 
 
 class Board(ToolInput):
-    action: Literal['list', 'add', 'start', 'done', 'reopen', 'shelve', 'dismiss', 'goal']
+    action: Literal['list', 'add', 'start', 'done', 'reopen', 'shelve', 'dismiss', 'goal', 'rename_goal']
     card: str = Field(default='', max_length=160)
     title: str = Field(default='', max_length=80, description=TITLE_RULE)
-    goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE + ' For add and goal.')
+    goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE + ' For add and goal; rename_goal renames it on every card that shares it.')
     body: str = Field(default='', max_length=24000)
 
 
@@ -396,6 +396,10 @@ async def manage_board(authority, parent, row, generation, request):
             check_claim(authority, parent, row, generation)
             return {'card': board.card(await tracked_write(authority, partial(
                 rpc._read, authority, rpc._change, card, dict(goal=board.goal(request.goal)))))}
+        if request.action == 'rename_goal':
+            check_claim(authority, parent, row, generation)
+            return {'card': board.card(await tracked_write(authority, partial(
+                rpc._read, authority, board.rename_goal, card, board.goal(request.goal))))}
         action = {'start': 'retry' if card['status'] == 'needs_you' else 'triage',
                   'done': 'complete'}.get(request.action, request.action)
         check_claim(authority, parent, row, generation)
