@@ -150,6 +150,11 @@ def test_latest_admission_is_the_newest_row_carrying_the_marker(backend, scope_a
     assert store.admissions.latest_admission(session_id="other", payload_marker="text") is None
     assert store.admissions.latest_admission(session_id="absent", payload_marker="native_text_v1") is None
     assert settled.seq < started.seq < queued.seq
+    # CONTRACT: the batched read answers each session as the single read does, and leaves out the rest.
+    for marker in ("text", "native_text_v1"):
+        single = {sid: store.admissions.latest_admission(session_id=sid, payload_marker=marker) for sid in (SESSION, "other", "absent")}
+        assert store.admissions.latest_admissions(session_ids=[*single, SESSION], payload_marker=marker) == {
+            sid: row for sid, row in single.items() if row is not None}
 
 
 def test_admitting_finds_an_identity_or_a_batch_member_in_producer_rows_only(backend, scope_a):

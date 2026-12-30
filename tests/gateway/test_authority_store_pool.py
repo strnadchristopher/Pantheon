@@ -359,7 +359,11 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
         def reopen(self, session_id):
             threads.append(("reopen", threading.current_thread().name))
 
-    store = _store(admissions=_Admissions(), sessions=_Sessions())
+    class _StateMeta:
+        def get(self, key):
+            threads.append(("state_meta", threading.current_thread().name))  # no restart continuation waits
+
+    store = _store(admissions=_Admissions(), sessions=_Sessions(), state_meta=_StateMeta())
 
     async def no_classic_hold(_route):
         return False
@@ -386,7 +390,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
             asyncio.run(scenario())
     finally:
         store.executor.shutdown(wait=True)
-    assert [step for step, _ in threads] == ["list", "get", "reopen", "claim"], threads
+    assert [step for step, _ in threads] == ["list", "state_meta", "get", "reopen", "claim"], threads
     assert _on_store_pool([name for _, name in threads]), threads
 
 

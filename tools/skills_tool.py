@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
+from tools.kanban_toolset_context import kanban_toolset_requested
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -405,7 +406,9 @@ def _skill_catalog(
     (or *include_hidden*) is also True."""
     from agent.skill_utils import (
         TIER_PROJECT, is_disabled_entry, iter_project_skill_files, iter_skill_index_files, resolve_skill_catalog)
-    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden, include_hidden_revoked)
+    # A scoped kanban selection changes which skills are offered: its scan is its own entry.
+    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden, include_hidden_revoked,
+                 kanban_toolset_requested())
     disabled = set() if skip_disabled else _get_disabled_skill_names()
     roots, _ = skill_search_dirs()
     signature = _skills_scan_signature([d for _t, d in roots], disabled)

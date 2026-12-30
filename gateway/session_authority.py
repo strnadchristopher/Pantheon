@@ -1532,7 +1532,7 @@ class SessionAuthority:
             # queued behind it waits too (``watch_waiting`` re-admits it at the head and reschedules).
             from gateway.session_restart_resume import REQUEST_PREFIX, waits_for_backend
             live.backend_wait = bool(first) and not str(first['request_id']).startswith(REQUEST_PREFIX) \
-                and await asyncio.to_thread(waits_for_backend, store, ref.session_id)
+                and await store.aio.call(waits_for_backend, store, ref.session_id)
             if live.backend_wait:
                 return 'held', first
             from gateway.session_automation import withdraw_read_completions

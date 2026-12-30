@@ -55,7 +55,12 @@ async def _pick_model(authority, owner, live, payload, row):
         raise AuthorityRefusal('model_resolution_failed', detail=error)
     snapshot = {'target': owner.session_id, 'target_revision': row.revision}
     current = _Route(ctx.current_provider, ctx.current_model, ctx.current_base_url, ctx.current_api_key)
-    refusal = await _selection_guard_refusal(authority, live, payload, snapshot, current, result)
+    from gateway.session_policy import profile_config
+    # A chat has no frozen policy: the guards read the owning profile's current config.
+    refusal = await _selection_guard_refusal(
+        authority, live, payload, snapshot, current, result,
+        config=await asyncio.to_thread(profile_config, authority),
+        custom_providers=ctx.custom_provs, use_profile_config=False)
     if refusal is not None:
         return refusal
     # No in-place swap of the cached agent: a turn may be running on it. The override is what the

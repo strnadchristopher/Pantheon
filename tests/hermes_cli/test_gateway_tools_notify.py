@@ -155,7 +155,8 @@ def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_only_its_user_echo
     published = []
     stream = SessionEvents()
     stream.publish = lambda sid, payload, *, event_type: published.append((event_type, payload))
-    authority = SimpleNamespace(epoch=3, executing={}, _publish_pending=lambda ref: None)
+    authority = SimpleNamespace(epoch=3, executing={}, _publish_pending=lambda ref: None,
+                                persistence=None)  # no main-view claim reads storage for its audience
     live = SimpleNamespace(event_stream=stream)
     ref = SessionRef("p", SID)
     automation = {"text": MODEL_TEXT, "local_automation_v1": {

@@ -203,7 +203,7 @@ async def _publish(authority):
     payload = {**listing, 'profile_id': str(authority.profile_id), 'profile': _profile_name(store)}
     frame = {"jsonrpc": "2.0", "method": "event", "params": {"type": "active_chats.changed", "session_id": "",
                                                              "payload": payload}}
-    send_to_all(list(authority.events.values()), frame, logger)
+    send_to_all(list(authority.events.values()), frame, logger, wait=False)  # on the loop: never wait for a reader
 
 
 def _never_used(store, authority, session_id):

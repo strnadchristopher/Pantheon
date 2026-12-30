@@ -208,6 +208,8 @@ def _skip_failure(job: dict, error: str | None) -> bool:
 
     if routine_usage.is_admission_error(error) or "[blocked_config" in str(error or ""):
         return True  # refused before running: budgets and config checks say so themselves
+    if str(error or "").endswith(": runtime_draining"):
+        return True  # a restarting gateway admitted nothing: the routine is not broken, the next fire runs
     from cron.jobs import get_job
 
     current = get_job(job["id"])

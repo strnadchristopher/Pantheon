@@ -121,7 +121,11 @@ def timed_out(authority, sid, prompt):
 
 # --- the kind every list shows ----------------------------------------------------------------------
 
-def waiting_on(authority, sid):
+def _latest_text(authority, sid):
+    return authority_persistence(authority).admissions.latest_admission(session_id=sid, payload_marker='text')
+
+
+def waiting_on(authority, sid, latest_text=None):
     if not sid:
         return None
     live, generation = authority.sessions.get(sid), authority.executing.get(sid)
@@ -135,20 +139,31 @@ def waiting_on(authority, sid):
         return 'approval_timeout'
     if generation is not None:
         return None
-    latest = authority_persistence(authority).admissions.latest_admission(session_id=sid, payload_marker='text')
+    latest = latest_text(sid) if latest_text else _latest_text(authority, sid)
     if latest is None or latest.status not in {'terminal', 'unknown'}:
         return None
     return 'stopped' if latest.status == 'unknown' or latest.outcome not in {'completed', 'cancelled'} else None
 
 
-def attach(authority, row, sid):
+def attach(authority, row, sid, latest_text=None):
     """*row* with its ``waiting_on``; a failed read leaves the row as it was."""
     try:
-        kind = waiting_on(authority, sid)
+        kind = waiting_on(authority, sid, latest_text)
     except Exception:  # health: allow BLE001 -- a list never fails over one row's kind
         logger.debug('waiting_on read failed for %s', sid, exc_info=True)
         kind = None
     return dict(row, waiting_on=kind) if kind else row
+
+
+def attach_all(authority, rows):
+    """``attach`` for a whole list of rows (by ``id``): one admission read for all of them, not one per row."""
+    try:
+        latest = authority_persistence(authority).admissions.latest_admissions(
+            session_ids=[row['id'] for row in rows], payload_marker='text')
+    except Exception:  # health: allow BLE001 -- a list never fails over this read
+        logger.debug('waiting_on batch read failed', exc_info=True)
+        return rows
+    return [attach(authority, row, row['id'], latest.get) for row in rows]
 
 
 # --- the wire ---------------------------------------------------------------------------------------

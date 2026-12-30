@@ -27,7 +27,7 @@ assist_environment = assists.env
 def env(assist_environment, monkeypatch):
     monkeypatch.setattr(subscriptions, 'summary', lambda config, **kwargs: subscriptions.QuotaSummary(
         quota_snapshot(20, 40, max_used=10), subscriptions.bindings(config)))
-    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(verified_models=CATALOG))
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(models=CATALOG, verified_models=CATALOG))
     monkeypatch.setattr(title_generator, 'generate_title', lambda *args, **kwargs: None)
     return assist_environment
 
@@ -219,6 +219,7 @@ def test_board_uses_current_linked_session_name_without_rewriting_task(env, stat
 
 
 def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
+    from gateway import asks
     from gateway.session_persistence import authority_persistence
 
     async def go():
@@ -236,7 +237,8 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
         store = authority_persistence(env['authority'])
         await async_wait_until(lambda: not store.admissions.list(session_id=sid), what='failed turn settled')
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
-        assert card['status'] == 'needs_you', card
+        # A turn that broke is its Project Manager's to pick up, so the person is not flagged yet.
+        assert (card['status'], card['detail']) == ('running', 'Its Project Manager is working out what this still needs.'), card
         assert env['fake'].calls['route'] == 1
         snapshot = await rpc(env, 'session.resume', session_id=sid)
         assert snapshot['session_id'] == sid
@@ -254,7 +256,10 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
         await async_wait_until(lambda: not env['authority']._board_jobs and not store.admissions.list(session_id=sid),
                                what='same chat retried')
         assert len(store.admissions.list(session_id=sid, pending_only=False)) == 2
+        await rpc(env, 'projects.board.list', project_id=pid)  # the read raises the ask
+        asks.climb(store, asks.open_for(store, sid)['id'], 'person', 'This task keeps failing.')
         failed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert (failed['status'], failed['detail']) == ('needs_you', 'This task keeps failing.'), failed
         args = dict(**params, revision=failed['revision'], action='retry')
         retried = (await rpc(env, 'projects.board.act', **args))['card']
         assert (retried['title'], retried['body']) == ('Sample summary', body)
