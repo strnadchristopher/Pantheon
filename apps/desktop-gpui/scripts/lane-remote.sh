@@ -66,6 +66,9 @@ warm() { touch "$dir/.warm"; }
 # The lane's build: the app's own code unoptimized, so an edit rebuilds in seconds; what it depends
 # on optimized once, so the UI journeys drive it at close to release speed.
 quick=(--config 'profile.dev.package."*".opt-level=3')
+# macOS aborts a process that asks for the keyboard layout from two threads, as parallel GPUI tests do.
+# One at a time, the two editor tests that need the main thread fail by name and the rest still run.
+[ "$(uname -s)" != Darwin ] || export RUST_TEST_THREADS=1
 # The binary a journey drives is the optimized one (journeys are timed against it; an unoptimized
 # app loses the text a journey types). Only its rebuild is made incremental, so an edit costs
 # seconds, not a full optimized compile of the app.
