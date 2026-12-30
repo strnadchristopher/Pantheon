@@ -529,6 +529,8 @@ def _held(store, row, sid, seq, found, why, *, old):
     """The projection of a turn that ended needing something: Needs You once its ask reached the person,
     In Progress while an agent holds it, None when it is settled. An *old* turn raises nothing new."""
     ask = asks.open_for(store, sid)
+    if ask and not asks.climbs(ask):
+        ask = None  # only that the work is not called complete (``_still_going``): a real ask takes its place
     # A turn that stated its ask through the tool is not read for a second one, even once that is settled.
     if ask is None and found and not old and not asks.raised_since(store, sid, seq):
         kind, text, said, worded = found
@@ -561,18 +563,32 @@ def _broke(store, sid, admission, summary, reply):
     return None
 
 
-def _still_going(authority, row, link, seq, summary, old):
+_UNSAID = ('It ended a turn without calling its work complete. If its last words are the finished result, settle this '
+           'ask: that marks its card done. If not, message it to go on and leave this ask open.')
+
+
+def _instructed(store, sid, seq):
+    """The turn that last told *sid* what to do, up to *seq*: a person's or its manager's words, not a wake."""
+    return max((a.seq for a in store.admissions.list(session_id=sid, pending_only=False)
+                if a.seq <= seq and 'text' in a.payload and a.outcome != 'cancelled' and not _machinery(a)), default=seq)
+
+
+def _still_going(authority, row, link, seq, summary):
     """The projection of work a clean turn did not end, None when it did: background work will wake it, or
-    a manager handed it out and its agent has not called it complete."""
+    a manager handed it out and its agent has not called it complete. The manager is told of that once per
+    instruction, however many turns end so, and it goes no higher by itself: an idle card costs nothing."""
     sid = row['session_id']
     if will_wake(authority, sid):
         return dict(status='running', detail=None)
     if link or not row['id'].startswith(board.ASSIGNED_CARD):
         return None
-    unsaid = ('task', f'It ended a turn without calling its work complete. Its last words: {summary or "none"} '
-                      'If that is the finished result, mark its card done. If not, get it going again.', '', False)
-    return _held(authority_persistence(authority), row, sid, seq, unsaid,
-                 'The thread ended its turn without finishing.', old=old)
+    store = authority_persistence(authority)
+    ask = asks.open_for(store, sid) or asks.create(
+        store, session_id=sid, seq=_instructed(store, sid, seq), project_id=row['project_id'], kind='task',
+        text=_UNSAID, why=f'Its last words: {summary or "none"}', worded=False, level='manager', climbs=False)
+    if ask['state'] != 'open' and ask['reason'] != asks.REPLACED:
+        return None  # its manager read the result and settled it
+    return dict(status='running', detail='Not marked complete. ' + (summary or ''))
 
 
 def session_projection(authority, row, link=None):
@@ -654,7 +670,7 @@ def session_projection(authority, row, link=None):
         held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
         return dict(held, **cleared)
-    if successful and not finished and (going := _still_going(authority, row, link, admission.seq, summary, old)):
+    if successful and not finished and (going := _still_going(authority, row, link, admission.seq, summary)):
         return dict(going, **cleared)
     return dict(status='done', detail=summary, **cleared)  # an open pull request decides (``_project_pr``)
 
