@@ -17,17 +17,16 @@ def register(ctx):
 
 def snapshot(now):
     with store.opened() as db:
-        hosts = [_host(db, row, now) for row in db.execute('SELECT * FROM hosts ORDER BY name<>?, rowid', (HOST,))]
+        host = store.host(db, HOST)
+        free = windows.spans(host['hours'], host['tz'], now)
+        if free and free[0].start <= now:
+            state = f'Free for agents until {watcher.clock(free[0].end, host["tz"])}'
+        else:
+            state = f'Yours until {watcher.clock(free[0].start, host["tz"])}' if free else 'No free hours set'
         recent = db.execute("SELECT * FROM jobs WHERE state NOT IN ('queued','running') ORDER BY ended DESC LIMIT 5")
-        return {'hours': store.host(db, HOST)['hours'], 'hosts': hosts,
+        return {'hours': host['hours'], 'state': state,
                 'running': [_row(row) for row in store.jobs(db, 'running')],
                 'queued': [_row(row) for row in store.jobs(db, 'queued')], 'recent': [_row(row) for row in recent]}
-
-
-def _host(db, host, now):
-    said = store.override(db, host['name'], now)
-    return {'name': host['name'], 'state': watcher.availability(db, host, now),
-            'override': f'You said "{said["words"]}". Set by {said["who"]}, {watcher.clock(said["at"], host["tz"])}.' if said else None}
 
 
 def _row(row):
@@ -50,41 +49,19 @@ def _section(key, title, rows, *names):
                                               if not (name == 'now' and row['asked']))) for row in rows)] if rows else []
 
 
-def _computer(host, *rest):
-    name, said = host['name'], host['override']
-    return [heading(f'host/{name}', name.capitalize()), text(f'state/{name}', host['state']),
-            *([text(f'override/{name}', said), button(f'end/{name}', 'End, back to weekly hours', 'end', name)] if said else []),
-            *rest]
-
-
 def render(view):
     shown = view['data'] or snapshot(time.time())
     hours = view['local'].get('hours', shown['hours'])
     error = view['local'].get('error')
     empty = [] if shown['running'] or shown['queued'] else [text('empty', 'Nothing is queued.')]
-    first, *others = shown['hosts']
-    weekly = [node('hours', {'Input': {'value': hours, 'multiline': False}}, 'Free hours, like Sun-Fri 02:00-16:00',
-                   action={'name': 'hours', 'value': None}),
-              *([text('error', error)] if error else []),
-              *([button('save', 'Save hours', 'save')] if hours != shown['hours'] else [])]
-    return column('compute', *_computer(first, *weekly), *(part for host in others for part in _computer(host)),
+    return column('compute', heading('title', HOST.capitalize()), text('state', shown['state']),
+                  node('hours', {'Input': {'value': hours, 'multiline': False}}, 'Free hours, like Sun-Fri 02:00-16:00',
+                       action={'name': 'hours', 'value': None}),
+                  *([text('error', error)] if error else []),
+                  *([button('save', 'Save hours', 'save')] if hours != shown['hours'] else []),
                   *_section('running', 'Running', shown['running'], 'cancel'),
                   *_section('queued', 'Next', shown['queued'], 'now', 'cancel'), *empty,
                   *_section('recent', 'Recent', shown['recent']))
-
-
-def _save_hours(db, view, value, now):
-    hours = ' '.join(str(view['local'].get('hours') or '').split())
-    windows.parse(hours)
-    db.execute('UPDATE hosts SET hours=? WHERE name=?', (hours, HOST))
-
-
-_HANDLERS = {
-    'save': _save_hours,
-    'cancel': lambda db, view, value, now: store.cancel(db, value['payload'], now, 'the user'),
-    'end': lambda db, view, value, now: store.end_override(db, value['payload']),
-    'now': lambda db, view, value, now: store.ask_now(db, value['payload'], now, 'pressed Run now'),
-}
 
 
 def act(view, action):
@@ -93,10 +70,16 @@ def act(view, action):
         return [local('hours', value['value']), local('error', None)]
     try:
         with store.opened() as db:
-            handler = _HANDLERS.get(action['name'])
-            if handler is None:
+            if action['name'] == 'save':
+                hours = ' '.join(str(view['local'].get('hours') or '').split())
+                windows.parse(hours)
+                db.execute('UPDATE hosts SET hours=? WHERE name=?', (hours, HOST))
+            elif action['name'] == 'cancel':
+                store.cancel(db, value['payload'], now, 'the user')
+            elif action['name'] == 'now':
+                store.ask_now(db, value['payload'], now, 'pressed Run now')
+            else:
                 raise ValueError('Unknown action')
-            handler(db, view, value, now)
     except ValueError as exc:
         return [local('error', str(exc)), data(snapshot(now))]
     shown = snapshot(now)
