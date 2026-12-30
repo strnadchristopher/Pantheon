@@ -17,7 +17,7 @@ plugin-genui = ["dep:hermes-native-genui"]
 plugin-quota = ["dep:hermes-native-quota"]
 plugin-memory = ["dep:hermes-native-memory"]
 plugin-session-appearance = ["dep:hermes-native-session-appearance"]
-desktop = ["dep:cpal", "dep:gpui", "dep:image", "dep:objc", "dep:raw-window-handle", "dep:tray-icon", "dep:x11rb", "dep:uuid", "dep:zbus", "dep:windows"]
+desktop = ["dep:cpal", "dep:gpui", "dep:image", "dep:objc", "dep:raw-window-handle", "dep:tray-icon", "dep:x11rb", "dep:zbus", "dep:windows"]
 
 [[bin]]
 name = "hermes-desktop-gpui"
@@ -52,7 +52,7 @@ rand = "0.8.5"
 base64 = "0.22"
 webbrowser = "1.0"
 unicode-segmentation = "=1.13.3"
-uuid = { version = "=1.26.1", features = ["v4"], optional = true }
+uuid = { version = "=1.26.1", features = ["v4"] }
 
 image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }
 raw-window-handle = { version = "=0.6.2", optional = true }

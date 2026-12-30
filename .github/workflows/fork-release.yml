@@ -119,6 +119,10 @@ jobs:
             apps/desktop-gpui/target/debug
           key: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ github.sha }}
           restore-keys: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
+      # setup-pm needs Python 3.11+ (datetime.UTC); ubuntu-22.04 ships 3.10.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       # remote_gateway launches the real Python gateway with a clean child environment.
       - name: Set up locked gateway fixture dependencies
         id: gateway-pm
