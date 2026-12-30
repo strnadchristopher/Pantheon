@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shlex
 import threading
 import time
 from pathlib import Path
@@ -41,10 +40,7 @@ HOW_TO_RESTART = ('To restart the gateway, run exactly `pantheon gateway restart
 
 def is_restart_request(command: str) -> bool:
     """Whether ``command`` is the restart command and nothing else (no chaining, no other options)."""
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return False
+    words = command.split()  # no shell parsing: this runs before the guard has bounded the command's size
     if words[-1:] == ['2>&1']:
         words.pop()
     return (words[:1] in (['pantheon'], ['hermes']) and words[1:3] == ['gateway', 'restart']

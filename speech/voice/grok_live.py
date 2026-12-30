@@ -10,7 +10,7 @@ Division of labour:
 * this module resolves the profile's xAI credential, mints a short-lived client secret
   (``POST /v1/realtime/client_secrets``) and builds the ``session.update`` the renderer sends
   verbatim after the handshake, so the key and the persona stay on this host;
-* the renderer (``apps/desktop/src/lib/grok-live.ts``) holds the WebSocket, streams PCM16 both
+* the renderer (the desktop client) holds the WebSocket, streams PCM16 both
   ways, turns tool calls into Hermes turns and speaks Hermes' streamed reply with
   ``force_message`` (exact text, no extra model pass).
 

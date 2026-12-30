@@ -45,8 +45,8 @@ def configured_update(source_launch, tmp_path, monkeypatch):
     # Application source is unchanged; the toy manifest keeps PM resolution
     # offline while exercising the real selected-environment launch boundary.
     for path in repository.iterdir():
-        if (path.name in {"hermes_cli", "gateway", "agent", "tools", "browser", "plugins", "pm", "hermes_platform", "providers", "utils",
-                          "persistence", "session_rules", "speech", "approval", "bots", "terminal_backends"}
+        # Every package, so a new one cannot silently drop a platform from the child's registry.
+        if ((path / "__init__.py").exists() and path.name not in {"tests", "evals"}
                 or path.suffix == ".py"):
             if (root / path.name).exists():
                 # source_launch already stubs hermes_cli/source_completion.py; link the rest of that

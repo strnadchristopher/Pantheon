@@ -24,6 +24,9 @@ _REFERENCE = re.compile(
 # Files that name removed paths on purpose.
 _EXEMPT = {
     "pm/pantheon-removed-paths.txt",
+    # Both rewrite the old fixture path inside a runner cached on the build hosts.
+    "apps/desktop-gpui/scripts/archie.sh",
+    "apps/desktop-gpui/scripts/lane-remote.sh",
     "tests/test_no_electron_client.py",
     "tests/hermes_cli/test_upstream_removed_paths.py",
 }

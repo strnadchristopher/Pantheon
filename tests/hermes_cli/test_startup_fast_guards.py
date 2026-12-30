@@ -22,6 +22,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -237,9 +238,16 @@ def test_fast_version_parity(tmp_path):
     result = _run_version({"HERMES_HOME": str(home)})
     assert result.returncode == 0, result.stderr
     out = result.stdout
-    for field in ("Hermes Agent v", "Install directory:", "Python:", "OpenAI SDK:"):
+    for field in ("Hermes Agent v", "Pantheon: ", "Install directory:", "Python:", "OpenAI SDK:"):
         assert field in out, f"fast --version output missing {field!r}:\n{out}"
     assert "Traceback" not in result.stderr
+
+
+def test_cli_and_desktop_carry_the_same_pantheon_version():
+    from hermes_cli import __pantheon_version__
+
+    cargo = tomllib.loads((REPO_ROOT / "apps/desktop-gpui/Cargo.toml").read_text(encoding="utf-8"))
+    assert cargo["package"]["version"] == __pantheon_version__
 
 
 @pytest.mark.parametrize("argv", [["update"], ["pm", "doctor"], ["gateway", "status"]])

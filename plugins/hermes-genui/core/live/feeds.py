@@ -88,7 +88,8 @@ def _gpu_used() -> int | None:
     if sys.platform != "darwin":
         return None
     try:
-        out = subprocess.run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "AGXAccelerator"], capture_output=True,
+        out = subprocess.run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "AGXAccelerator"],
+                             stdin=subprocess.DEVNULL, capture_output=True,
                              text=True, encoding="utf-8", timeout=IOREG_TIMEOUT, check=False).stdout
     except (OSError, subprocess.SubprocessError):
         return None

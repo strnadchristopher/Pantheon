@@ -629,110 +629,11 @@ impl Workspace {
                 }
             }
             crate::workspace::ThreadItem::PendingSubmission => {
-                let text = tile
-                    .optimistic
-                    .as_ref()
-                    .map(|send| send.text.clone())
-                    .or_else(|| tile.submission.pending().map(|sent| sent.text.clone()));
-                let Some(text) = text else {
-                    return div().into_any_element();
-                };
-                let failed = tile
-                    .optimistic
-                    .as_ref()
-                    .is_some_and(|send| send.needs_person());
-                let status = if failed {
-                    "Send failed"
-                } else if tile.optimistic.as_ref().is_some_and(|send| send.waiting()) {
-                    "Waiting to send"
-                } else {
-                    "Sending…"
-                };
-                column()
-                    .w_full()
-                    .items_end()
-                    .relative()
-                    .children(probe::region(
-                        &self.probe,
-                        if failed {
-                            "composer-send-failed"
-                        } else {
-                            "composer-send-pending"
-                        },
-                        None,
-                    ))
-                    .child(
-                        render_message(
-                            &Message::plain("user", text),
-                            None,
-                            palette,
-                            None,
-                            None,
-                            None,
-                            Default::default(),
-                        )
-                        .w_full(),
-                    )
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .px(px(12.))
-                            .text_size(crate::theme::scaled(11.))
-                            .when(!failed, |cue| {
-                                cue.absolute().right(px(12.)).bottom(px(-14.))
-                            })
-                            .child(muted(status, palette).text_size(crate::theme::scaled(11.)))
-                            .when_some(
-                                tile.optimistic
-                                    .as_ref()
-                                    .filter(|send| !send.attachment_names.is_empty()),
-                                |cue, send| {
-                                    cue.child(
-                                        muted(send.attachment_names.join(" · "), palette)
-                                            .text_size(crate::theme::scaled(11.))
-                                            .max_w(px(180.))
-                                            .truncate(),
-                                    )
-                                },
-                            )
-                            .when(failed, |actions| {
-                                actions
-                                    .child(
-                                        button("retry-send", "Retry", palette)
-                                            .relative()
-                                            .children(probe::region(
-                                                &self.probe,
-                                                "composer-send-retry",
-                                                None,
-                                            ))
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.retry_optimistic_send(key, cx)
-                                            })),
-                                    )
-                                    .child(
-                                        button("edit-send", "Edit", palette)
-                                            .relative()
-                                            .children(probe::region(
-                                                &self.probe,
-                                                "composer-send-edit",
-                                                None,
-                                            ))
-                                            .on_click(cx.listener(move |app, _, window, cx| {
-                                                app.edit_optimistic_send(key, window, cx)
-                                            })),
-                                    )
-                            }),
-                    )
-                    .when(failed, |bubble| {
-                        bubble.children(tile.notice.clone().map(|notice| {
-                            muted(notice, palette)
-                                .text_size(crate::theme::scaled(11.))
-                                .max_w(px(420.))
-                                .px(px(12.))
-                        }))
-                    })
+                match self.pending_submission_row(tile, palette, cx) {
+                    Some(row) => row,
+                    None => return div().into_any_element(),
+                }
             }
-
             crate::workspace::ThreadItem::Stream => {
                 let revealed = tile.revealed_stream();
                 let visible = tile.shown_stream(revealed).to_owned();
@@ -784,81 +685,10 @@ impl Workspace {
                     ))
             }
             crate::workspace::ThreadItem::Outbox(index) => {
-                use hermes_desktop_gpui::drafts::OutboxDelivery;
-                let Some(entry) = tile.outbox.get(index) else {
-                    return div().into_any_element();
-                };
-                // A steer or queued message already has its bubble above the reply. While its files
-                // upload, only its status and actions show here.
-                let bubble = entry.busy.is_some() && tile.shows_recent(&entry.text);
-                if bubble && entry.files.is_empty() {
-                    return div().into_any_element();
+                match self.outbox_row(tile, index, palette, cx) {
+                    Some(row) => row,
+                    None => return div().into_any_element(),
                 }
-                let status = match entry.delivery {
-                    OutboxDelivery::Queued
-                        if tile.images.iter().any(|image| {
-                            image.error.is_some() && entry.files.contains(&image.id)
-                        }) =>
-                    {
-                        "Attachment upload failed"
-                    }
-                    OutboxDelivery::Queued if !entry.files.is_empty() => "Uploading attachments…",
-                    OutboxDelivery::Queued => "Waiting for connection",
-                    OutboxDelivery::Sending => "Sending…",
-                    OutboxDelivery::Sent => "Sent",
-                    OutboxDelivery::Failed {
-                        retry_on_attach: true,
-                    } => "Waiting to send",
-                    OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
-                };
-                column()
-                    .items_end()
-                    .when(!bubble, |column| {
-                        column.child(render_message(
-                            &Message::plain("user", entry.text.clone()),
-                            None,
-                            palette,
-                            None,
-                            None,
-                            None,
-                            Default::default(),
-                        ))
-                    })
-                    .child(
-                        row()
-                            .gap(px(4.))
-                            .child(muted(status, palette))
-                            .when(
-                                index == 0
-                                    && matches!(entry.delivery, OutboxDelivery::Failed { .. })
-                                    && self.boot == Boot::Ready,
-                                |actions| {
-                                    actions.child(
-                                        button(("outbox-retry", index), "Retry", palette).on_click(
-                                            cx.listener(move |app, _, _, cx| {
-                                                app.drain_outbox(key, true, cx)
-                                            }),
-                                        ),
-                                    )
-                                },
-                            )
-                            .when(entry.delivery != OutboxDelivery::Sending, |actions| {
-                                actions
-                                    .child(
-                                        button(("outbox-edit", index), "Edit", palette).on_click(
-                                            cx.listener(move |app, _, window, cx| {
-                                                app.edit_outbox(key, index, window, cx)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        button(("outbox-cancel", index), "Cancel", palette)
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.cancel_outbox(key, index, cx)
-                                            })),
-                                    )
-                            }),
-                    )
             }
             crate::workspace::ThreadItem::Working if self.is_home(tile) && !tile.interrupting => {
                 self.steps_row(tile, palette, cx)
@@ -869,6 +699,208 @@ impl Workspace {
             },
         };
         self.thread_row(inner.into_any_element())
+    }
+
+    /// A message on its way to the gateway, or one that failed and can be retried or edited.
+    fn pending_submission_row(
+        &self,
+        tile: &Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let key = tile.key;
+        let text = tile
+            .optimistic
+            .as_ref()
+            .map(|send| send.text.clone())
+            .or_else(|| tile.submission.pending().map(|sent| sent.text.clone()));
+        let Some(text) = text else {
+            return None;
+        };
+        let failed = tile
+            .optimistic
+            .as_ref()
+            .is_some_and(|send| send.needs_person());
+        let status = if failed {
+            "Send failed"
+        } else if tile.optimistic.as_ref().is_some_and(|send| send.waiting()) {
+            "Waiting to send"
+        } else {
+            "Sending…"
+        };
+        Some(
+            column()
+                .w_full()
+                .items_end()
+                .relative()
+                .children(probe::region(
+                    &self.probe,
+                    if failed {
+                        "composer-send-failed"
+                    } else {
+                        "composer-send-pending"
+                    },
+                    None,
+                ))
+                .child(
+                    render_message(
+                        &Message::plain("user", text),
+                        None,
+                        palette,
+                        None,
+                        None,
+                        None,
+                        Default::default(),
+                    )
+                    .w_full(),
+                )
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .px(px(12.))
+                        .text_size(crate::theme::scaled(11.))
+                        .when(!failed, |cue| {
+                            cue.absolute().right(px(12.)).bottom(px(-14.))
+                        })
+                        .child(muted(status, palette).text_size(crate::theme::scaled(11.)))
+                        .when_some(
+                            tile.optimistic
+                                .as_ref()
+                                .filter(|send| !send.attachment_names.is_empty()),
+                            |cue, send| {
+                                cue.child(
+                                    muted(send.attachment_names.join(" · "), palette)
+                                        .text_size(crate::theme::scaled(11.))
+                                        .max_w(px(180.))
+                                        .truncate(),
+                                )
+                            },
+                        )
+                        .when(failed, |actions| {
+                            actions
+                                .child(
+                                    button("retry-send", "Retry", palette)
+                                        .relative()
+                                        .children(probe::region(
+                                            &self.probe,
+                                            "composer-send-retry",
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.retry_optimistic_send(key, cx)
+                                        })),
+                                )
+                                .child(
+                                    button("edit-send", "Edit", palette)
+                                        .relative()
+                                        .children(probe::region(
+                                            &self.probe,
+                                            "composer-send-edit",
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |app, _, window, cx| {
+                                            app.edit_optimistic_send(key, window, cx)
+                                        })),
+                                )
+                        }),
+                )
+                .when(failed, |bubble| {
+                    bubble.children(tile.notice.clone().map(|notice| {
+                        muted(notice, palette)
+                            .text_size(crate::theme::scaled(11.))
+                            .max_w(px(420.))
+                            .px(px(12.))
+                    }))
+                }),
+        )
+    }
+
+    /// A message held in the outbox: its delivery status and what can be done about it.
+    fn outbox_row(
+        &self,
+        tile: &Tile,
+        index: usize,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let key = tile.key;
+        use hermes_desktop_gpui::drafts::OutboxDelivery;
+        let Some(entry) = tile.outbox.get(index) else {
+            return None;
+        };
+        // A steer or queued message already has its bubble above the reply. While its files
+        // upload, only its status and actions show here.
+        let bubble = entry.busy.is_some() && tile.shows_recent(&entry.text);
+        if bubble && entry.files.is_empty() {
+            return None;
+        }
+        let status = match entry.delivery {
+            OutboxDelivery::Queued
+                if tile
+                    .images
+                    .iter()
+                    .any(|image| image.error.is_some() && entry.files.contains(&image.id)) =>
+            {
+                "Attachment upload failed"
+            }
+            OutboxDelivery::Queued if !entry.files.is_empty() => "Uploading attachments…",
+            OutboxDelivery::Queued => "Waiting for connection",
+            OutboxDelivery::Sending => "Sending…",
+            OutboxDelivery::Sent => "Sent",
+            OutboxDelivery::Failed {
+                retry_on_attach: true,
+            } => "Waiting to send",
+            OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
+        };
+        Some(
+            column()
+                .items_end()
+                .when(!bubble, |column| {
+                    column.child(render_message(
+                        &Message::plain("user", entry.text.clone()),
+                        None,
+                        palette,
+                        None,
+                        None,
+                        None,
+                        Default::default(),
+                    ))
+                })
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(muted(status, palette))
+                        .when(
+                            index == 0
+                                && matches!(entry.delivery, OutboxDelivery::Failed { .. })
+                                && self.boot == Boot::Ready,
+                            |actions| {
+                                actions.child(
+                                    button(("outbox-retry", index), "Retry", palette).on_click(
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.drain_outbox(key, true, cx)
+                                        }),
+                                    ),
+                                )
+                            },
+                        )
+                        .when(entry.delivery != OutboxDelivery::Sending, |actions| {
+                            actions
+                                .child(button(("outbox-edit", index), "Edit", palette).on_click(
+                                    cx.listener(move |app, _, window, cx| {
+                                        app.edit_outbox(key, index, window, cx)
+                                    }),
+                                ))
+                                .child(
+                                    button(("outbox-cancel", index), "Cancel", palette).on_click(
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.cancel_outbox(key, index, cx)
+                                        }),
+                                    ),
+                                )
+                        }),
+                ),
+        )
     }
 
     /// The quiet "Working…" line. None once the turn's own rows say it, or the project view's

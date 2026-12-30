@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.compaction_config import compact_trigger, prompt_cap_reached, should_compact
+from agent.compaction_config import cap_overrides_deferral, compact_trigger, should_compact
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
@@ -328,7 +328,7 @@ def _preflight_compression(
             agent._turn_preflight_display_snapshot = _snapshot_val
     # An anchored figure is real usage + delta: never deferred.
     _preflight_deferred = (
-        not prompt_cap_reached(agent, _preflight_tokens)
+        not cap_overrides_deferral(agent, _compressor, _preflight_tokens)
         and not getattr(agent, "_request_pressure_anchored", False)
         and getattr(_compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False)(_preflight_tokens)
     )

@@ -10,7 +10,7 @@
 
 Each row knows only how to report readiness and how to open a vendor session; the persona and
 delegation policy they share live in ``speech.voice.live_policy``, and the renderer drives every
-engine through one session interface (``apps/desktop/src/lib/voice-live-engines.ts``).
+engine through one session interface.
 """
 
 from __future__ import annotations

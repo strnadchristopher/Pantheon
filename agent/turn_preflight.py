@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.compaction_config import compact_trigger, prompt_cap_reached, should_compact
+from agent.compaction_config import cap_overrides_deferral, compact_trigger, should_compact
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
@@ -101,7 +101,7 @@ def run_preflight_compression(
         _eligible
         and not _review_fork_first_request_pending(agent)
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
-        and (provider_overflow_preflight or prompt_cap_reached(agent, request_pressure_tokens)
+        and (provider_overflow_preflight or cap_overrides_deferral(agent, compressor, request_pressure_tokens)
              or not defer_preflight(request_pressure_tokens))
         and not _compression_cooldown
         and should_compact(agent, compressor, request_pressure_tokens, ignore_cooldown=provider_overflow_preflight)

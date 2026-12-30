@@ -42,15 +42,17 @@ def journey(window, out, log):
         path.touch()
         return path
 
-    # A warm catalog must render in the first menu frame without asking the gateway.
-    before = sum(call["method"] == "model.options" for call in calls())
+    # A warm catalog renders from cache. Opening may revalidate it once in the background, never force a refresh.
+    before = len(calls())
     started = time.monotonic()
     window.click("model-pill")
     window.wait(lambda f: "model-option-Second Model" in f["anchors"], "cached rows were not painted")
     elapsed = (time.monotonic() - started) * 1000
     shot("model-open-instant")
-    require(sum(call["method"] == "model.options" for call in calls()) == before, "opening a warm picker issued an RPC")
-    (out / "composer-model-latency.json").write_text(json.dumps({"driver_click_to_observed_rows_ms": elapsed, "open_rpcs": 0}))
+    reads = [call for call in calls()[before:] if call["method"] == "model.options"]
+    require(len(reads) <= 1 and not any(call.get("refresh") for call in reads),
+            f"opening a warm picker did more than one background revalidation: {reads}")
+    (out / "composer-model-latency.json").write_text(json.dumps({"driver_click_to_observed_rows_ms": elapsed, "open_rpcs": len(reads)}))
     window.ids.key("Escape")
     window.ready()
 
@@ -117,14 +119,19 @@ def journey(window, out, log):
         shot("model-open-while-saving")
         window.ids.key("Escape")
         window.ready()
-        draft("Send immediately after choosing a model")
+        # The switch may still ask for confirmation, so Enter keeps the draft until it settles.
+        submits = sum(call["method"] == "prompt.submit" for call in calls())
+        draft("Send after the model is saved")
         window.ids.key("Return")
-        window.wait(lambda f: "composer-send-pending" in f["anchors"] and not f["state"]["draft"], "model save blocked local send paint")
         shot("send-model-pending")
+        window.state(draft="Send after the model is saved", effortSaving=True)
+        require(sum(call["method"] == "prompt.submit" for call in calls()) == submits, "a message left before its model was saved")
     finally:
         hold.unlink(missing_ok=True)
-    window.state(effortSaving=False)
+    window.state(effortSaving=False, draft="Send after the model is saved")
+    window.ids.key("Return")
     settled()
+    require(sum(call["method"] == "prompt.submit" for call in calls()) == submits + 1, "the kept draft did not send once")
     window.click("model-pill")
     window.click("model-option-Mock Model")
     window.state(composerModel="mock-model", effortSaving=False)

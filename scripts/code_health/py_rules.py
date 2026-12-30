@@ -922,7 +922,7 @@ def utils_facade_reexport(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 def pep695_syntax(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
     for node in ast.walk(tree):
-        if type(node).__name__ == "TypeAlias" or getattr(node, "type_params", ()):
+        if isinstance(node, ast.stmt) and (type(node).__name__ == "TypeAlias" or getattr(node, "type_params", ())):
             yield node.lineno
 
 

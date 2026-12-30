@@ -2799,10 +2799,10 @@ class ContextCompressor(
         the overflow handler compacts reactively in every case."""
         if rough_tokens < self.threshold_tokens:
             return False
+        if self.awaiting_real_usage_after_compression:  # before the cap: the estimate may be opaque ciphertext
+            return True
         if self.max_prompt_tokens and rough_tokens >= self.max_prompt_tokens:
             return False
-        if self.awaiting_real_usage_after_compression:
-            return True
         # Estimate magnitude is not evidence of overflow, even past the full window.
         # Let the provider adjudicate; its overflow error still triggers reactive recovery.
         if self.last_real_prompt_tokens >= self.threshold_tokens:

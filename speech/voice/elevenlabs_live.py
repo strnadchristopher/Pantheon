@@ -13,7 +13,7 @@ Division of labour:
   (``POST /v1/convai/realtime/client_secrets``) scoped to the full session, and builds the
   ``session.update`` the renderer sends after the handshake, so the key and the persona stay on
   this host;
-* the renderer (``apps/desktop/src/lib/realtime-socket-live.ts``, the transport it shares with
+* the renderer (the desktop client, over the transport it shares with
   Grok Voice) holds the WebSocket, streams 24 kHz PCM16 both ways and turns tool calls into
   Hermes turns.
 """

@@ -733,7 +733,7 @@ class TestConcurrentBatchSingleFlush:
     """A concurrent batch's results (all workers already finished) commit in one session-DB flush
     before any ``tool.completed`` projection, in call order."""
 
-    def test_concurrent_batch_flushes_session_db_once_before_projections(self, agent):
+    def test_concurrent_batch_projects_only_results_already_flushed(self, agent):
         calls = [
             _tc("web_search", '{"query":"a"}', call_id="c1"),
             _tc("web_search", '{"query":"b"}', call_id="c2"),
@@ -755,10 +755,16 @@ class TestConcurrentBatchSingleFlush:
             agent._execute_tool_calls(msg, messages, "task-flush")
 
         assert [m["tool_call_id"] for m in messages] == ["c1", "c2", "c3", "c4"]
-        flush_events = [e for e in timeline if e[0] == "flush"]
-        assert flush_events == [("flush", 4)]
-        assert timeline[0] == ("flush", 4)
-        assert [e[1] for e in timeline[1:]] == ["c1", "c2", "c3", "c4"]
+        # Each result is saved as it finishes, so a flush may cover part of the batch.
+        assert sorted(e[1] for e in timeline if e[0] == "complete") == ["c1", "c2", "c3", "c4"]
+        saved = shown = 0
+        for kind, value in timeline:
+            if kind == "flush":
+                saved = max(saved, value)
+            else:
+                shown += 1
+                assert saved >= shown, timeline
+        assert saved == 4
 
     def test_concurrent_batch_flush_failure_suppresses_all_projections(self, agent):
         calls = [
