@@ -875,6 +875,20 @@ pub fn shown(
     groups
 }
 
+/// Which of the waiting `asks` (in the feed's order) the card shows, by index. The one on show
+/// keeps its place, so a newer ask never slips under a click; an answer that did not go through
+/// comes back before it, unless words are being written there.
+pub fn open_ask(asks: &[Shown], on_show: Option<&str>, writing: bool) -> Option<usize> {
+    let held = asks.iter().position(|shown| {
+        let ask = shown.row.ask.as_ref();
+        on_show.is_some() && ask.and_then(|ask| ask.prompt_id.as_deref()) == on_show
+    });
+    held.filter(|_| writing)
+        .or_else(|| asks.iter().position(|shown| shown.refused.is_some()))
+        .or(held)
+        .or((!asks.is_empty()).then_some(0))
+}
+
 /// Rows in the order `held` lists them; rows it does not know go last in their own order.
 pub fn hold_order(rows: &mut [Shown], held: &[String]) {
     let place: HashMap<&str, usize> = held
@@ -1587,6 +1601,43 @@ mod tests {
         }
         overlay.settle(&late, now + REFUSAL_FOR);
         assert_eq!(overlay.retry("q1"), None);
+    }
+
+    #[test]
+    fn the_ask_card_follows_the_feed_and_never_swaps_the_ask_on_show() {
+        let ask = |prompt: &str, refused: Option<&str>| Shown {
+            row: Row {
+                ask: Some(Ask {
+                    prompt_id: Some(prompt.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            group: GroupKey::NeedsYou,
+            pending: false,
+            refused: refused.map(str::to_owned),
+            retry: None,
+        };
+        let asks = [ask("new", None), ask("mid", None), ask("old", None)];
+        assert_eq!(open_ask(&[], Some("old"), false), None);
+        assert_eq!(open_ask(&asks, None, false), Some(0), "the feed's first");
+        assert_eq!(open_ask(&asks, Some("old"), false), Some(2), "it stays");
+        assert_eq!(open_ask(&asks, Some("gone"), false), Some(0));
+        let asks = [
+            ask("new", None),
+            ask("mid", Some("offline")),
+            ask("old", None),
+        ];
+        assert_eq!(
+            open_ask(&asks, Some("old"), false),
+            Some(1),
+            "it comes back"
+        );
+        assert_eq!(
+            open_ask(&asks, Some("old"), true),
+            Some(2),
+            "words stay put"
+        );
     }
 
     #[test]
