@@ -3,6 +3,9 @@
 import sys
 
 __release_date__ = "2026.9.24"
+# The Pantheon release this tree belongs to; the desktop app's Cargo.toml carries the same number.
+# Plugin and update checks keep comparing the upstream Hermes version in ``__version__``.
+__pantheon_version__ = "1.1.0"
 # Declared for type checkers and the old-updater surface audit; served lazily by __getattr__.
 __version__: str
 
@@ -44,7 +47,7 @@ def _ensure_utf8() -> bool:
 
     The CLI prints box-drawing characters and the ☤ glyph in the setup wizard, doctor, and status
     banners; under a non-UTF-8 codec that raises before the command can even start (e.g.
-    `hermes setup` on a fresh Pi).
+    `pantheon setup` on a fresh Pi).
     """
     repaired = False
     for stream_name in ("stdout", "stderr"):

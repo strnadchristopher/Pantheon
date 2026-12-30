@@ -9,6 +9,8 @@ import logging
 from contextlib import nullcontext
 from functools import partial
 
+from gateway import usage_hold
+from gateway.session_contract import SessionRef
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
@@ -99,7 +101,6 @@ def _owner_ref(authority, ref, params):
         return messaging_owner_ref(authority, ref)
     if params.get('operation') not in _OWNER_AUTHORIZED:
         return ref
-    from gateway.session_contract import SessionRef
     owner = authority_persistence(authority).bindings.lineage_owner(ref.session_id)
     if owner == ref.session_id and params.get('operation') == 'delete':
         from gateway.session_route_recovery import messaging_owner_ref
@@ -123,7 +124,9 @@ async def _owned_mutation(authority, actor, ref, params):
     owner = _owner_ref(authority, ref, params)
     live = authority.sessions.get(owner.session_id)
     if live is None:
-        return await _mutate_session(authority, actor, ref, params, owner=owner)
+        result = await _mutate_session(authority, actor, ref, params, owner=owner)
+        await _end_usage_hold(authority, actor, owner.session_id, params.get('operation'), result)
+        return result
     # Prepared policy/route publication is inseparable from its durable commit
     # for admission and claim: neither may observe a half-published policy.
     if params.get('operation') == 'compress':
@@ -144,9 +147,22 @@ async def _owned_mutation(authority, actor, ref, params):
                 from gateway.session_deferred_pick import defer_pick
                 # Its own BEGIN IMMEDIATE: off the loop, like the receipt commit.
                 return await asyncio.to_thread(defer_pick, authority, actor, ref, params)
+    await _end_usage_hold(authority, actor, owner.session_id, params.get('operation'), result)
     if params.get('operation') in {*_POLICY, 'compress', 'reset'} and not is_chat_pick(live, params['operation']):
         authority._schedule(ref)
     return result
+
+
+async def _end_usage_hold(authority, actor, session_id, operation, result):
+    """A model picked by hand, or a reset or rewind of the chat, ends its usage hold."""
+    if actor.transport_id == 'usage-hold' or result.get('status') in {'noop', 'preview', 'confirmation_required'}:
+        return
+    if operation not in {'model', 'reset', 'rewind'}:
+        return
+    end = usage_hold.model_picked if operation == 'model' else usage_hold.chat_reset
+    await asyncio.to_thread(end, authority, session_id)
+    if session_id in authority.sessions:  # what was queued behind the hold runs now
+        authority._schedule(SessionRef(authority.profile_id, session_id))
 
 
 async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, owner=None):

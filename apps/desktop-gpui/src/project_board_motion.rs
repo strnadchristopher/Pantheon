@@ -220,6 +220,62 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// A sidebar row or heading in its slot: it glides when the chats regroup, and a new one
+    /// fades in, so nothing jumps.
+    pub(crate) fn moving_row(&self, id: &str, row: AnyElement) -> AnyElement {
+        let motion = self.shell.row_motion.clone();
+        let presence = motion.borrow().presence(id, Instant::now());
+        CardSlot {
+            id: id.to_owned(),
+            motion,
+            lanes: None,
+            lift: Rc::default(),
+            child: Some(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .when_some(presence, |slot, presence| slot.opacity(presence))
+                    .child(row)
+                    .into_any_element(),
+            ),
+        }
+        .into_any_element()
+    }
+
+    /// Before the sidebar's rows are laid out: tell their motion what they are now.
+    pub(crate) fn observe_row_motion(
+        &self,
+        rows: impl Iterator<Item = (String, &'static str, String)>,
+    ) {
+        self.shell.rows_drawn.set(true);
+        let mut motion = self.shell.row_motion.borrow_mut();
+        motion.hold(
+            self.probe
+                .as_ref()
+                .and_then(|probe| probe.hold_board_card_motion()),
+        );
+        motion.observe(
+            None,
+            rows.collect(),
+            !crate::shell_widgets::reduced_motion(),
+            Instant::now(),
+        );
+    }
+
+    /// Once per frame: whether sidebar rows are still moving. Rows that were not drawn last frame
+    /// (a closed sidebar, a search) have no place to glide from and start over.
+    pub(crate) fn advance_row_motion(&mut self, window: &mut Window) -> bool {
+        if !self.shell.rows_drawn.take() {
+            self.shell.row_motion.take();
+            return false;
+        }
+        let moving = self.shell.row_motion.borrow().moving();
+        if moving {
+            window.request_animation_frame();
+        }
+        moving
+    }
+
     /// Before the board is laid out: tell its motion what the cards are now.
     pub(super) fn observe_card_motion(&mut self) {
         let lanes = self

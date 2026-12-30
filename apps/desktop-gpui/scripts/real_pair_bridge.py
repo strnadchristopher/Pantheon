@@ -62,6 +62,11 @@ def main() -> int:
     child = subprocess.Popen(argv, stdin=subprocess.PIPE)
     stdin = child.stdin
     assert stdin is not None  # a PIPE
+    # The bridge exits when the gateway goes away. Only it may hold the client's stdout, or the client
+    # never sees its pipe close and believes a dead gateway is still connected.
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.close(null)
     with open(os.path.join(wire, f"wire-{os.getpid()}.jsonl"), "a", encoding="utf-8") as log, \
             os.fdopen(0, "rb", buffering=0) as source:
         buffered = b""

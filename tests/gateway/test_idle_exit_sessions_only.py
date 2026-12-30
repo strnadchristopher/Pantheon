@@ -1,9 +1,9 @@
 """``gateway run --sessions-only``: the dashboard relay's on-demand gateway wakes no bot and no cron.
 
-A user who only runs a standalone ``hermes dashboard``/``hermes serve`` (no gateway service) has the
+A user who only runs a standalone ``pantheon dashboard``/``pantheon serve`` (no gateway service) has the
 relay start ``gateway run --idle-exit`` for its chats. That daemon must still own sessions (control
 socket, local API, manual Run now) but must not connect messaging platforms or start the cron ticker.
-A full gateway the user starts later (Desktop, ``hermes webapp``, ``hermes gateway run``) replaces it.
+A full gateway the user starts later (Desktop, ``pantheon webapp``, ``pantheon gateway run``) replaces it.
 """
 from __future__ import annotations
 
@@ -535,7 +535,7 @@ def test_start_all_proceeds_to_the_installed_service_over_a_sessions_only_host(m
 def test_start_all_leaves_a_sessions_only_host_running_when_no_service_is_installed(monkeypatch, capsys):
     assert _start_all(monkeypatch, sessions_only=True, service=None) is False
     out = capsys.readouterr().out
-    assert "no gateway service is installed" in out and "hermes gateway install" in out
+    assert "no gateway service is installed" in out and "pantheon gateway install" in out
 
 
 def test_start_all_leaves_a_running_full_host_gateway(monkeypatch, capsys):
@@ -662,7 +662,7 @@ def _live_owner(monkeypatch, *flags):
 def test_a_sessions_only_gateway_is_not_a_cron_scheduler(tmp_path, monkeypatch, flags, scheduler):
     from hermes_cli import cron as cron_cli, web_server
     _live_owner(monkeypatch, *flags)
-    # The cronjob tool and `hermes cron create|list` warn that a scheduled job will not fire...
+    # The cronjob tool and `pantheon cron create|list` warn that a scheduled job will not fire...
     assert cron_cli._builtin_gateway_liveness() is scheduler
     # ...and Desktop's in-process ticker keeps ticking beside the dashboard's gateway.
     assert web_server._gateway_owns_cron("default", tmp_path) is scheduler

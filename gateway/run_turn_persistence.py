@@ -447,7 +447,9 @@ class GatewayTurnPersistenceMixin:
         repeat it. A voice note would re-run STT and its transcript echo, so it keeps the resend notice.
         Nor when follow-ups already wait on the fresh session (re-homed by the reset): the re-run would
         be admitted behind them and answer out of order, so the user, who has moved on, resends."""
-        if (event is None or event.internal
+        # A queued follow-up owns this result, but event still holds the opening request.
+        # The terminal key is present even for a follow-up without a platform message id.
+        if (event is None or event.internal or "queued_terminal_inbound_id" in agent_result
                 or agent_result.get("already_sent") or agent_result.get("response_previewed")
                 or self._pending_event_audio_paths(event)):
             return
@@ -485,7 +487,7 @@ class GatewayTurnPersistenceMixin:
 
     def _hmwa_defer_exhaustion_reset(self, session_entry, session_key, source):
         """True when the reset was handed to the authority drain. A LOCAL session (the Bot Chat a
-        ``hermes peer dm`` lands in) resets its target in the store, which refuses while an admission
+        ``pantheon peer dm`` lands in) resets its target in the store, which refuses while an admission
         on it is started (``session_busy``): this turn's own. The drain runs the reset right after it
         settles this admission, before it claims any successor (the Bot Chat's retry included)."""
         from gateway.session_ingress import executing_admission

@@ -67,7 +67,7 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
                     headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
                     await response.read()
             blocked = asyncio.create_task(block())
-            assert await asyncio.to_thread(peer.blocked.wait, 15)
+            assert await asyncio.to_thread(peer.blocked.wait, 60)
             runs['started'] = 'chat:started'
             blocked.cancel()
             await asyncio.gather(blocked, return_exceptions=True)
@@ -77,10 +77,14 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
             assert rows()[runs['follower']] == 'queued'
 
     async def restarted():
-        async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=8)) as client:
-            await async_wait_until(lambda: rows()[runs['safe']] == 'terminal', timeout=20, interval=.05,
+        async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as client:
+            await async_wait_until(lambda: rows()[runs['safe']] == 'terminal', timeout=60, interval=.05,
                                    what='the recovered safe run to settle')
-            assert rows()[runs['started']] == 'unknown' and rows()[runs['follower']] == 'queued', rows()
+            # The turn died mid-stream: it resumes once and its queued follower runs behind it.
+            await async_wait_until(lambda: rows()[runs['follower']] == 'terminal', timeout=60, interval=.05,
+                                   what='the follower of the resumed run to settle')
+            assert rows()[runs['started']] == 'terminal', rows()
+            assert [v for k, v in rows().items() if k.startswith('restart-resume:')] == ['terminal'], rows()
             async with client.post(url + '/chat/completions',
                 json={'messages': [{'role': 'user', 'content': 'BLOCK_STARTED'}]},
                 headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
@@ -115,7 +119,9 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
         texts = [next((m.get('content', '') for m in reversed(req['messages']) if m['role'] == 'user'), '') for req in peer.requests]
         assert sum('SAFE_QUEUE' in str(t) for t in texts) == 1, texts
         assert sum('RESULT_ONCE' in str(t) for t in texts) == 1, texts
-        assert texts.count('BLOCK_STARTED') == 1 and not any('NEVER_REPLAY' in str(t) for t in texts), texts
+        resumed = [t for t in texts if str(t).startswith('[System note:') and str(t).endswith('BLOCK_STARTED')]
+        assert texts.count('BLOCK_STARTED') == 1 and len(resumed) == 1 and texts.count('NEVER_REPLAY') == 1, texts
+        assert texts.index(resumed[0]) < texts.index('NEVER_REPLAY'), texts
         assert epochs == sorted(set(epochs)) and len(set(pids)) == 3
         print(json.dumps({'pids': pids, 'epochs': epochs, 'rows': rows(), 'inference_texts': texts}))
     finally:

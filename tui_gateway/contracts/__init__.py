@@ -2,19 +2,24 @@
 module is listed here so the generator and the runtime see the same catalog."""
 
 from . import (
+    approval_settings,
+    artifacts,
     billing_delegation_pets,
     common,
     cleanup,
     config_control,
     connectors,
     connectors_operation,
+    daily_results,
     desktop_ui,
     display,
     events,
     groups_bot_relay,
+    home_attention,
     i18n,
     liveness,
     machine,
+    notifications,
     profiles_vault_complete_foreign_subagents,
     projects_pets,
     project_board,
@@ -25,6 +30,7 @@ from . import (
     tools_commands,
     tools_mcp_plugins,
     upstream,
+    usage_hold,
 )
 from . import canonical
 from .base import JsonValue, Params, Payload, Result, WireEnum

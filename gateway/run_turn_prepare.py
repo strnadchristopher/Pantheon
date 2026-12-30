@@ -19,6 +19,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
+from gateway.run_turn_setup_guard import end_if_stopped
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -72,11 +73,25 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
             runner._pre_agent_fallback_notice = notice
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
     kwargs = _runtime_agent_kwargs(runtime)
+    if record_notice and (note := runtime.get('seat_note')) and _first_seat_note(provider, runtime, model):
+        runner._pre_agent_fallback_notice = note
     return _default_model_if_unset(model, kwargs), kwargs
 
 
+_SEAT_NOTES: set = set()
+
+
+def _first_seat_note(provider, runtime, model) -> bool:
+    """A per-turn seat correction is announced once per process, not on every turn it repeats."""
+    key = (provider, runtime.get('requested_provider'), model)
+    if key in _SEAT_NOTES:
+        return False
+    _SEAT_NOTES.add(key)
+    return True
+
+
 def _default_model_if_unset(model, runtime_kwargs: dict):
-    """Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
+    """Provider resolved but no model.default (`pantheon auth add` without `pantheon model`): use the
     provider's first catalog model. Returns *model* unchanged when set or when no default resolves."""
     provider = runtime_kwargs.get("provider")
     if model or not provider:
@@ -860,9 +875,14 @@ class GatewayTurnPrepareMixin:
 
         await self._hmwa_acquire_turn_lease(_quick_key, run_generation, session_entry, _session_env_tokens)
 
+        # A stop that arrived before or during the marker write must not leave a crash marker behind.
+        end_if_stopped(self, event, _quick_key, run_generation)
         # A turn becomes durable recovery work only after it owns the per-session lease; marking
         # earlier would falsely recover a message that never began processing.
-        await self._mark_durable_active_turn(event, session_entry.session_key)
+        await self._mark_durable_active_turn(
+            event, session_entry.session_key, expected_session_id=session_entry.session_id,
+        )
+        end_if_stopped(self, event, _quick_key, run_generation)
 
         # An unreadable store is not an empty conversation: stop before the agent invents continuity
         # from []. Restore task-local context here (before the broad cleanup finally).

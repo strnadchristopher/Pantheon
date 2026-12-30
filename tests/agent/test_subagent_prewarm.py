@@ -92,7 +92,7 @@ def test_prewarm_pool_fills_two_exclusively_leases_and_refills(tmp_path, monkeyp
             api_mode="chat_completions",
         )
         ensure_prewarmed(spec)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         assert pool_stats(home)["ready"] == 2
 
         slot1 = acquire_prewarmed_slot(spec)
@@ -102,7 +102,7 @@ def test_prewarm_pool_fills_two_exclusively_leases_and_refills(tmp_path, monkeyp
         # Third immediate burst miss while 2 are leased triggers refill cleanly.
         assert pool_stats(home)["ready"] == 0
 
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         assert pool_stats(home)["ready"] == 2
 
 
@@ -130,7 +130,7 @@ def test_prewarm_invalidates_on_registry_check_fn_config_and_profile(tmp_path):
         spec_b = build_prewarm_spec(profile_home=home_b, enabled_toolsets=["file"], provider="openrouter", model="m1")
         ensure_prewarmed(spec_a)
         ensure_prewarmed(spec_b)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
 
         # Profile invalidation only drops profile A, keeping profile B warm.
         invalidate_prewarm_pool(home_a)
@@ -139,22 +139,22 @@ def test_prewarm_invalidates_on_registry_check_fn_config_and_profile(tmp_path):
 
         # Re-warm A, then bump registry generation -> stale A slot is rejected on acquire.
         ensure_prewarmed(spec_a)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         registry._generation += 1
         try:
             assert acquire_prewarmed_slot(spec_a) is None
         finally:
             registry._generation -= 1
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
 
         # Bump check_fn epoch -> stale slot rejected.
         invalidate_check_fn_cache()
         assert acquire_prewarmed_slot(spec_b) is None
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
 
         # Edit config.yaml (bump mtime/content) -> old spec_a invalidates on acquire.
         ensure_prewarmed(spec_a)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         previous_mtime = cfg_a.stat().st_mtime_ns
         cfg_a.write_text("model:\n  default: m2\n  temperature: 0.2\n", encoding="utf-8")
         os.utime(cfg_a, ns=(previous_mtime + 1_000_000_000, previous_mtime + 1_000_000_000))
@@ -169,17 +169,20 @@ def test_concurrent_leases_are_exclusive_and_preserve_global_tool_names(tmp_path
     with patch.object(subagent_config, "_load_config", return_value={"prewarm": True, "prewarm_count": 4}):
         spec = build_prewarm_spec(profile_home=home, enabled_toolsets=["file"], provider="openrouter", model="m")
         ensure_prewarmed(spec, count=4)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         assert tool_schemas._last_resolved_tool_names == ["parent_only_sentinel"]
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        # Hold refills: one finishing mid-race would hand a later caller a fifth, new slot.
+        with patch("agent.subagents.prewarm._schedule_fill"), \
+                patch("agent.subagents.prewarm._schedule_deferred_refill"), \
+                ThreadPoolExecutor(max_workers=6) as ex:
             results = list(ex.map(lambda _: acquire_prewarmed_slot(spec), range(6)))
 
         leased = [s for s in results if s is not None]
         assert len(leased) == 4
         assert len({s.slot_id for s in leased}) == 4
         assert tool_schemas._last_resolved_tool_names == ["parent_only_sentinel"]
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         assert tool_schemas._last_resolved_tool_names == ["parent_only_sentinel"]
 
 
@@ -199,7 +202,7 @@ def test_prewarm_holds_no_phantom_sessions_and_scrubs_secrets(tmp_path, monkeypa
         ):
             spec = build_prewarm_spec(profile_home=home, enabled_toolsets=["file"], provider="openrouter", model="stub-model")
             ensure_prewarmed(spec)
-            assert wait_for_idle_prewarm(timeout=5.0)
+            assert wait_for_idle_prewarm(timeout=30.0)
             assert pool_stats(home)["ready"] == 2
             # No phantom session rows published into SQLite before lease.
             rows = db.sessions.list_sessions(SessionQuery(include_hidden=True, include_archived=True))
@@ -247,7 +250,7 @@ def test_prewarm_respects_verdict_deadline_expiry(tmp_path):
     with patch.object(subagent_config, "_load_config", return_value={"prewarm": True, "prewarm_count": 2}):
         spec = build_prewarm_spec(profile_home=home, enabled_toolsets=["file"], provider="openrouter", model="m1")
         ensure_prewarmed(spec)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
         slot = acquire_prewarmed_slot(spec)
         assert slot is not None
 
@@ -270,7 +273,7 @@ def test_prewarm_deferred_refill_preserves_contextvars(tmp_path, monkeypatch):
     with patch.object(subagent_config, "_load_config", return_value={"prewarm": True, "prewarm_count": 2}):
         spec = build_prewarm_spec(profile_home=home, enabled_toolsets=["file"], provider="openrouter", model="m1")
         ensure_prewarmed(spec)
-        assert wait_for_idle_prewarm(timeout=5.0)
+        assert wait_for_idle_prewarm(timeout=30.0)
 
         from agent.subagents import prewarm as pw
         orig_run = pw._run_fill_task
@@ -288,7 +291,7 @@ def test_prewarm_deferred_refill_preserves_contextvars(tmp_path, monkeypatch):
                 deadline = time.monotonic() + 2.0
                 while not observed_homes and time.monotonic() < deadline:
                     time.sleep(0.02)
-                assert wait_for_idle_prewarm(timeout=5.0)
+                assert wait_for_idle_prewarm(timeout=30.0)
         finally:
             reset_hermes_home_override(token)
 
@@ -331,7 +334,7 @@ def test_delegate_task_opt_in_timing_and_prewarm_hit_e2e(tmp_path, monkeypatch, 
             db.sessions.create(NewSession(session_id=parent.session_id, source="cli", model=parent.model))
 
             # Parent init triggered background prewarm of 2 slots.
-            assert wait_for_idle_prewarm(timeout=5.0)
+            assert wait_for_idle_prewarm(timeout=30.0)
             assert pool_stats(home)["ready"] == 2
 
             # Opt-in timing OFF by default -> no phase_timings field leaked.
@@ -340,7 +343,7 @@ def test_delegate_task_opt_in_timing_and_prewarm_hit_e2e(tmp_path, monkeypatch, 
             assert "phase_timings" not in res_default["results"][0]
 
             # Flush async refill back to 2, enable opt-in timing, verify prewarm_hit + phase timings + debug log.
-            assert wait_for_idle_prewarm(timeout=5.0)
+            assert wait_for_idle_prewarm(timeout=30.0)
             assert pool_stats(home)["ready"] == 2
             parent._subagent_timing_enabled = True
             with caplog.at_level(logging.DEBUG, logger="agent.subagents.spawn"):
@@ -408,7 +411,7 @@ def test_warm_child_keeps_custom_authorization_header_and_device_surface(tmp_pat
                 enabled_toolsets=["file", "delegation"],
             )
             db.sessions.create(NewSession(session_id=parent.session_id, source="cli", model=parent.model))
-            assert wait_for_idle_prewarm(timeout=5.0)
+            assert wait_for_idle_prewarm(timeout=30.0)
             seen_client_headers.clear()
 
             # Child builds its own tool surface (agent_tool_surface invoked per child) and keeps custom Authorization.

@@ -314,7 +314,7 @@ async def test_plugin_frontend_gets_schema_checked_json_from_its_own_task_with_i
         sixth = (await write(session_id='s', text='sixth'))['job']
         await async_wait_until(lambda: len(written) == 5, timeout=20, what='the sixth chart.written event')
         assert written[-1] == {'job': sixth, 'chart': {'kind': 'line'}}
-        hosted = not any('chart' in name for name in sys.modules)
+        hosted = not any('chart_demo' in name for name in sys.modules)
     finally:
         monkeypatch.setattr(threading.Thread, 'start', start)
         model.release.set()

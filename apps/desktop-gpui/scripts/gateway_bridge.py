@@ -25,34 +25,10 @@ if "native_plugin_request" not in globals():
 if "workflow_request" not in globals():
     from workflow_routes import workflow_reply, workflow_request
 
+START_TIMEOUT = 60  # the first start on a new machine compiles its bytecode
 FRAME_LIMIT = 8 * 1024 * 1024
 OUTPUT_LIMIT = 64 * 1024 * 1024
 OUTPUT_FRAMES = 8192
-_WIRE_COMPRESSION_HEADER = "X-Hermes-Wire-Compression"
-_WIRE_COMPRESSION_ALGO = "deflate-stream"
-_DEFLATE_SYNC_TAIL = b"\x00\x00\xff\xff"
-
-
-class _DeflateCodec:
-    def __init__(self):
-        self._enc = zlib.compressobj(6, zlib.DEFLATED, -15)
-        self._dec = zlib.decompressobj(-15)
-
-    def encode(self, text: str) -> bytes:
-        raw = self._enc.compress(text.encode("utf-8")) + self._enc.flush(zlib.Z_SYNC_FLUSH)
-        if raw.endswith(_DEFLATE_SYNC_TAIL):
-            raw = raw[:-4]
-        return b"\x01" + raw
-
-    def decode(self, data: bytes) -> str:
-        if not data or data[0] != 1:
-            raise ValueError("unsupported binary ws frame")
-        plain = self._dec.decompress(data[1:] + _DEFLATE_SYNC_TAIL, FRAME_LIMIT)
-        if self._dec.unconsumed_tail:
-            raise ValueError("frame_limit")
-        if self._dec.eof:
-            raise ValueError("stream_ended")
-        return plain.decode("utf-8")
 
 
 class OutputBacklogFull(Exception):
@@ -318,12 +294,11 @@ def read():
     return line
 
 
-async def send_gateway_frame(ws, line, codec):
-    text = line.rstrip(b"\n").decode("utf-8")
-    await ws.send(codec.encode(text) if codec is not None else text)
+async def send_gateway_frame(ws, line):
+    await ws.send(line.rstrip(b"\n").decode("utf-8"))
 
 
-async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
+async def receive_input(ws, reads, output, endpoint, audio=None):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
     incoming = queue.Queue(maxsize=1)
@@ -355,11 +330,11 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                 await audio.handle(voice)
                 continue
             if b'"voice_live"' in line and b'"jsonrpc"' not in line:
-                # The native Live lane shares the authenticated, optionally compressed socket.
-                await send_gateway_frame(ws, line, codec)
+                # The native Live lane shares the authenticated socket.
+                await send_gateway_frame(ws, line)
                 continue
             if (b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line
-                    and b'"http_put"' not in line):
+                    and b'"http_put"' not in line and b'"http_delete"' not in line):
                 # Ordinary requests pass through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
                 continue
@@ -371,10 +346,9 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                     output.send(workflow_reply(frame["id"], error="plugin_request_refused"))
                     continue
                 if isinstance(native, dict):
-                    payload = json.dumps(native, ensure_ascii=False, separators=(",", ":"))
-                    await ws.send(codec.encode(payload) if codec is not None else payload)
+                    await ws.send(json.dumps(native, ensure_ascii=False, separators=(",", ":")))
                     continue
-            if {"http_get", "http_post", "http_put", "native_plugin"} & frame.keys():
+            if {"http_get", "http_post", "http_put", "http_delete", "native_plugin"} & frame.keys():
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
@@ -383,7 +357,7 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                         "error": {"code": -32603, "message": "gateway_busy"},
                     })
             else:
-                await send_gateway_frame(ws, line, codec)
+                await send_gateway_frame(ws, line)
 
 
 def endpoint_profile(endpoint):
@@ -476,18 +450,9 @@ async def receive_reads(reads, endpoint, output):
         output.send(await asyncio.to_thread(read_workflow, await reads.get(), endpoint))
 
 
-async def receive_gateway(ws, output, stats, codec=None):
+async def receive_gateway(ws, output, stats):
     async for message in ws:
-        if isinstance(message, bytes) and codec is not None:
-            text = codec.decode(message)
-            # LF only: ``splitlines`` would also cut JSON strings holding a raw U+2028/U+2029/U+0085.
-            for item in text.split("\n"):
-                if not item:
-                    continue
-                # On its way to the client before the disconnect bookkeeping reads it.
-                output.send_text(item + "\n")
-                stats.observe(item)
-        elif isinstance(message, str):
+        if isinstance(message, str):
             # Keep the pipe framing independent of WebSocket whitespace. The frame is on its way to
             # the client before the disconnect bookkeeping reads it.
             if "\n" in message:
@@ -497,14 +462,14 @@ async def receive_gateway(ws, output, stats, codec=None):
             stats.observe(message)
 
 
-async def relay(ws, endpoint, output, logger, codec=None):
+async def relay(ws, endpoint, output, logger):
     stats = ConnectionStats()
     reason = "gateway_closed"
     reads = asyncio.Queue(maxsize=4)
     audio = AudioStreams(endpoint, output)
     tasks = {
-        asyncio.create_task(receive_input(ws, reads, output, endpoint, codec=codec, audio=audio)): "ui_input_closed",
-        asyncio.create_task(receive_gateway(ws, output, stats, codec=codec)): "gateway_closed",
+        asyncio.create_task(receive_input(ws, reads, output, endpoint, audio=audio)): "ui_input_closed",
+        asyncio.create_task(receive_gateway(ws, output, stats)): "gateway_closed",
         **{asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed" for _ in range(4)},
         asyncio.create_task(output.finished.wait()): "ui_output_closed",
     }
@@ -543,9 +508,36 @@ def local_target(url):
             and not (target.username or target.password or target.query or target.fragment))
 
 
+def unmanaged(home):
+    """True when no service manager owns this home's gateway (or its multiplexer's).
+
+    The app starts a gateway only then: a service someone stopped stays stopped.
+    """
+    from hermes_cli.gateway_runtime import gateway_profile_home
+    from hermes_cli.gateway_runtime_multiplex import implied_host_root, multiplexer_serves_home
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service
+
+    home = gateway_profile_home(home)
+    owners = {home, multiplexer_serves_home(home), implied_host_root(home)} - {None}
+    try:
+        return all(discover_existing_gateway_service(owner, deadline=time.monotonic() + 5) is None
+                   for owner in owners)
+    except (RuntimeStartError, TimeoutError):
+        return False
+
+
+def attach(home, start):
+    from hermes_cli.gateway_runtime_attach import attach_gateway
+
+    attached = attach_gateway(home, start=start, timeout=START_TIMEOUT)
+    if not start and attached.ticket is None and attached.receipt.state == "absent" and unmanaged(home):
+        attached = attach_gateway(home, start=True, timeout=START_TIMEOUT)
+    return attached
+
+
 async def connect(start, output):
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
-    from hermes_cli.gateway_runtime_attach import attach_gateway, scrub_client_launch_env
+    from hermes_cli.gateway_runtime_attach import scrub_client_launch_env
     from hermes_constants import get_hermes_home
     from websockets.asyncio.client import connect as WebSocket
 
@@ -555,7 +547,7 @@ async def connect(start, output):
             return exc
 
     scrub_client_launch_env()
-    attached = await asyncio.to_thread(attach_gateway, get_hermes_home(), start=start, timeout=20)
+    attached = await asyncio.to_thread(attach, get_hermes_home(), start)
     if attached.ticket is None:
         reason = attached.receipt.reason_code or attached.receipt.state
         safe_reason = reason if re.fullmatch(r"[a-z0-9_]{1,80}", reason) else "unavailable"
@@ -574,13 +566,9 @@ async def connect(start, output):
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
             output.send({"bridge": "error", "reason": "protocol_mismatch"})
             return
-        resp_headers = getattr(getattr(ws, "response", None), "headers", None) or {}
-        codec = (_DeflateCodec()
-                 if str(resp_headers.get(_WIRE_COMPRESSION_HEADER, "")).strip().lower() == _WIRE_COMPRESSION_ALGO
-                 else None)
         output.send({"bridge": "connected", "instance_id": endpoint.instance_id,
                      "profile_id": endpoint.profile_id, "api_origin": endpoint.api_origin})
-        await relay(ws, endpoint, output, connection_log(endpoint.profile_id), codec=codec)
+        await relay(ws, endpoint, output, connection_log(endpoint.profile_id))
 
 
 async def main():

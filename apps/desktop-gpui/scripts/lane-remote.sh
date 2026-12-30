@@ -3,6 +3,7 @@
 #   args: <lane> <mvp> <profile> __prepare | <step> [<step> ...]
 #   step: "check" | "test [filter ...]" | "build" | "fullshell" | "pytest <paths>"
 #         | "accept [PARITY_*=v ...]" | "perf [PARITY_*=v ...]"
+#   any cargo step also takes --features=NAME
 #
 # The whole script is read before any of it runs (`main` below), so editing it never breaks a run in flight.
 main() {
@@ -74,8 +75,10 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
   local bin flags=() kv
   bin="$dir/target/release/hermes-desktop-gpui"
   if [ "$profile" = release ]; then flags=(--release); else flags=("${driven[@]}"); fi
+  # Published builds leave the element picker out, so its own journey asks for it.
+  case " $* " in *" PARITY_CLICK_TO_SOURCE="*) features=(--features click-to-source) ;; esac
   [ "$cmd" = perf ] && { flags=(--release); bin="$dir/target/release/hermes-desktop-gpui"; }
-  in_build cargo build "${flags[@]}" --manifest-path "$manifest" 2>&1 | grep -E '^(error|warning: unused)|^\s+--> |Finished' | tail -40
+  in_build cargo build "${flags[@]}" ${features[@]+"${features[@]}"} --manifest-path "$manifest" 2>&1 | grep -E '^(error|warning: unused)|^\s+--> |Finished' | tail -40
   [ "${PIPESTATUS[0]}" = 0 ] || return 1
   warm
   (
@@ -91,7 +94,6 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
     if [ "$cmd" = perf ]; then
       runner="$base/perf-runner.py"
       sed "s/import_module('shell_acceptance')/import_module('perf_bench')/" "$r/gamescope-shell-runner.py" > "$runner"
-      sed -i "s|^def capture|sys.path.insert(0, '$r')\ndef capture|" "$runner"
       export PARITY_LONG=1 PANTHEON_FRAME_LOG=1
     fi
     # The cached runner predates the parity fixtures moving into this app.
@@ -111,6 +113,12 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
     printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' \
       > "$out/data/dbus-1/services/org.freedesktop.portal.Desktop.service"
     unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
+    # Xwayland 26.1 never reports Shift or Control as held for the driver's keys, so capitals and
+    # shortcuts fail. A machine with it keeps an unpacked 24.1 package here.
+    xwayland="$HOME/.cache/pantheon-gamescope-pre1226/xw/usr/bin/Xwayland"
+    [ ! -x "$xwayland" ] || export WLR_XWAYLAND="$xwayland"
+    # Save as… writes under the run's own home: no system dialog can answer here.
+    export PARITY_SAVE_DIR="${PARITY_SAVE_DIR:-saved}"
     export XDG_RUNTIME_DIR="$out/runtime" HOME="$out/home" XDG_CONFIG_HOME="$out/config" \
       XDG_CACHE_HOME="$out/cache" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" \
       TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 MVP="$mvp"
@@ -127,7 +135,8 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
     if [[ $cmd = perf && ${PARITY_REFRESH:-} =~ ^[1-9][0-9]{1,2}$ ]]; then
       refresh=(-r "$PARITY_REFRESH")
     fi
-    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
+    # private-x: the desktop's own X displays must be out of reach.
+    timeout 600s "$src/apps/desktop-gpui/scripts/private-x" -- dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"
@@ -142,17 +151,21 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
 
 step() {
   local cmd="$1" label="$1${2:+ ${*:2}}"; shift
-  local t0=$EPOCHREALTIME rc=0
+  local t0=$EPOCHREALTIME rc=0 features=() words=() word
+  for word in "$@"; do
+    case "$word" in --features=*) features=(--features "${word#*=}") ;; *) words+=("$word") ;; esac
+  done
+  set -- ${words[@]+"${words[@]}"}
   case "$cmd" in
     check)
-      in_build cargo check "${quick[@]}" --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
+      in_build cargo check "${quick[@]}" ${features[@]+"${features[@]}"} --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
       rc="${PIPESTATUS[0]}" ;;
     test)
       # remote_gateway integration tests need a provisioned Hermes runtime; they run in integration only.
-      in_build cargo test "${quick[@]}" --manifest-path "$manifest" --lib --bins -- "$@" 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
+      in_build cargo test "${quick[@]}" ${features[@]+"${features[@]}"} --manifest-path "$manifest" --lib --bins -- "$@" 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
       rc="${PIPESTATUS[0]}" ;;
     build)
-      in_build cargo build --release --manifest-path "$manifest" 2>&1 | tail -5
+      in_build cargo build --release ${features[@]+"${features[@]}"} --manifest-path "$manifest" 2>&1 | tail -5
       rc="${PIPESTATUS[0]}" ;;
     fullshell)
       in_build cargo check "${quick[@]}" --manifest-path "$manifest" --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20

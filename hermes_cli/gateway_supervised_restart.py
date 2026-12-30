@@ -1,4 +1,4 @@
-"""``hermes gateway restart`` for a gateway whose supervisor Hermes did not install.
+"""``pantheon gateway restart`` for a gateway whose supervisor Hermes did not install.
 
 A custom launchd agent / systemd unit / any KeepAlive-style manager running ``gateway run
 --external-supervisor`` owns the respawn. The manual fallback in ``_cmd_restart`` (SIGTERM, then a
@@ -79,14 +79,19 @@ def restart_externally_supervised_gateway(supervised_pid: int) -> None:
     wedge (#110637). A broken/unloaded supervisor surfaces as exit 1, not a success printed over
     a dead gateway (the contract ``launchd_restart`` enforces via ``_wait_for_launchd_service_pid``).
     """
-    from hermes_cli.gateway import _get_restart_exit_wait_budget, _graceful_restart_via_sigusr1, _print_lines
+    from hermes_cli.gateway import _print_lines
+    from hermes_cli.gateway_restart_now import stop_for_restart
 
     from gateway.status import get_process_start_time
-    wait_budget = _get_restart_exit_wait_budget()
     born = get_process_start_time(supervised_pid)  # the identity signalled
-    print(f"→ Restarting externally-supervised gateway (PID {supervised_pid}) — "
-          f"draining in-flight runs (up to {wait_budget:.0f}s)...")
-    if _graceful_restart_via_sigusr1(supervised_pid, wait_budget):
+    exited, wait_budget = stop_for_restart(
+        supervised_pid,
+        now=f"→ Restarting externally-supervised gateway now (PID {supervised_pid}); "
+            "interrupted chats continue once it is back...",
+        drain=f"→ Restarting externally-supervised gateway (PID {supervised_pid}) — "
+              "draining in-flight runs (up to {budget}s)...",
+    )
+    if exited:
         replacement_pid = _wait_for_supervised_gateway_replacement(supervised_pid)
         if replacement_pid is not None:
             print()
@@ -102,7 +107,7 @@ def restart_externally_supervised_gateway(supervised_pid: int) -> None:
         "",
         "✗ Not stopping or foreground-running a supervisor-owned gateway.",
         "  Check the supervisor (it may be unloaded, wedged, or stopped retrying),",
-        "  then rerun once it is healthy: hermes gateway restart",
+        "  then rerun once it is healthy: pantheon gateway restart",
     )
     sys.exit(1)
 
@@ -129,12 +134,12 @@ def refuse_restart_of_service_managed_gateway(pid: int | None) -> None:
     _print_lines(
         "",
         f"✗ Gateway (PID {pid}) is managed by systemd unit {unit}.",
-        "  `hermes gateway restart` cannot restart it from here: the fallback would",
+        "  `pantheon gateway restart` cannot restart it from here: the fallback would",
         "  kill a live gateway and spawn an unsupervised replacement in this shell's",
         "  cgroup while the unit keeps failing against the stolen lock.",
         "  Restart it through its unit instead:",
         *(f"    {c}" for c in cmds),
-        "  (Pre-convention `hermes.service` installs: `hermes gateway migrate-legacy`",
+        "  (Pre-convention `hermes.service` installs: `pantheon gateway migrate-legacy`",
         "  removes the legacy unit so the canonical one can own the gateway.)",
     )
     sys.exit(1)

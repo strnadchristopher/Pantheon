@@ -13,6 +13,7 @@ The diff is measured from where this work left the branch it is going to
   it does not.
 - Python: ruff on the changed files, resolved the way pre-push resolves it.
 - JS/TS: oxlint on the changed files, planned the way pre-push plans it.
+- Any text: the changed files call the command ``pantheon`` (``scripts/check_cli_name.py``).
 
 Prints failures only, as ``path:line`` lines, and exits 1 when any check fails. ``--plan``
 prints the commands it would run and runs none. Heavier verification (``lane verify``, the
@@ -22,6 +23,8 @@ Python suite, the UI journeys) belongs to promotion into main: see ``scripts/pro
 from __future__ import annotations
 
 import argparse
+import importlib.machinery
+import importlib.util
 import os
 import re
 import shutil
@@ -130,6 +133,15 @@ def plan_python(repo: Path, changed: list[str], *, ruff_cmd: list[str] | None = 
     return [Check(f"ruff ({len(py)} file(s))", argv, repo)]
 
 
+def plan_cli_name(repo: Path, changed: list[str]) -> list[Check]:
+    from scripts import check_cli_name
+    named = [p for p in changed if not check_cli_name.excluded(p) and check_cli_name.read(repo / p) is not None]
+    if not named:
+        return []
+    script = str(REPO / "scripts" / "check_cli_name.py")
+    return [Check(f"command name ({len(named)} file(s))", (sys.executable, script, "--root", str(repo), "--", *named), repo)]
+
+
 def plan_js(repo: Path, changed: list[str], base: str, *, has_js_tools: bool | None = None,
             oxlint_bin: Path | None = None) -> tuple[list[Check], list[str]]:
     from scripts import pre_push
@@ -153,6 +165,7 @@ def plan(repo: Path, changed: list[str], base: str, *, local_gui: bool | None = 
         local_gui = gui_ready()
     checks = plan_rust(repo, changed, local_gui=local_gui, has_cargo=has_cargo)
     checks += plan_python(repo, changed, ruff_cmd=ruff_cmd)
+    checks += plan_cli_name(repo, changed)
     js, notes = plan_js(repo, changed, base, has_js_tools=has_js_tools, oxlint_bin=oxlint_bin)
     return checks + js, notes
 
@@ -182,6 +195,17 @@ def run(check: Check) -> tuple[int, str]:
     return proc.returncode, proc.stdout + proc.stderr
 
 
+def note_where_miss(changed: list[str], base: str) -> None:
+    """Let `scripts/where` learn whether its last search found what this diff changed. Never this check's result."""
+    try:
+        loader = importlib.machinery.SourceFileLoader("where", str(REPO / "scripts" / "where"))
+        where = importlib.util.module_from_spec(importlib.util.spec_from_loader("where", loader))
+        loader.exec_module(where)
+        where.note_miss(changed, base)
+    except Exception:  # health: allow BLE001 -- a side log must not change what the check prints or returns
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--base", help="measure the diff from this revision instead of the PR's base")
@@ -194,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     changed = changed_files(REPO, base)
+    if not args.plan:
+        note_where_miss(changed, base)
     checks, notes = plan(REPO, changed, base)
     for note in notes:
         print(f"quick-check: {note}", file=sys.stderr)

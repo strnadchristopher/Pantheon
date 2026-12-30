@@ -77,8 +77,11 @@ def start_activity(fixture, sid):
 def start_session_tracker(fixture, sid):
     fixture.activity = {"session": sid, "children": {}, "processes": [], "tracker": True}
     fixture.activity_phase = "started"
+    long_title = ("Compare the session recovery notes with every open chat and the stored transcripts, "
+                  "then list each place where the two disagree and what the person would have seen")
     for index in range(1, 19):
-        start_activity_worker(fixture, sid, f"worker-{index:02}", f"Inspect sample {index:02}", f"Worker {index:02}", index)
+        start_activity_worker(fixture, sid, f"worker-{index:02}", f"Inspect sample {index:02}",
+                              long_title if index == 2 else f"Worker {index:02}", index)
     start_activity_worker(fixture, sid, "done", "Completed sample", "Completed worker", 19)
     done = fixture.activity["children"]["done"]
     done["status"] = "completed"
@@ -147,7 +150,7 @@ def finish_tracker(fixture, sid):
 
 
 def start_review_worker(fixture, sid):
-    # A nested Thrall: the reader delegated this review.
+    # A nested subagent: the reader delegated this review.
     start_activity_worker(fixture, sid, "reviewer", "Inspect the final UI", "UI review", 2, parent_id="reader")
 
 

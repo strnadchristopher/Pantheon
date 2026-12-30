@@ -25,7 +25,7 @@ other messaging platforms) get one line telling the model not to call the tool.
 The plugin ships with Hermes but is off by default, so a stock install's tools and prompt are unchanged:
 
 ```sh
-hermes plugins enable hermes-deliverables
+pantheon plugins enable hermes-deliverables
 ```
 
 or switch it on in Desktop under **Capabilities → Plugins**. Start a new chat to pick it up.

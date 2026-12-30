@@ -44,7 +44,7 @@ Hermes 中实际上有三种不同的语音体验。
 - Agent 能正常回答文本 prompt（提示词）
 
 ```bash
-hermes
+pantheon
 ```
 
 问一个简单的问题：
@@ -152,7 +152,7 @@ ELEVENLABS_API_KEY=***
 - `openai` → 良好的中间选项
 - `mistral` → 多语言，原生 Opus
 
-### 如果使用 `hermes setup`
+### 如果使用 `pantheon setup`
 
 设置向导通过 PM 请求声明的 Python extras，不能绕过版本或平台限制：
 
@@ -218,7 +218,7 @@ tts:
 启动 Hermes：
 
 ```bash
-hermes
+pantheon
 ```
 
 在 CLI 内执行：
@@ -316,7 +316,7 @@ Hermes 仍作为普通聊天机器人运行，但可以朗读回复。
 ### 启动 gateway
 
 ```bash
-hermes gateway
+pantheon gateway
 ```
 
 ### 开启语音回复
@@ -458,7 +458,7 @@ Hermes 加入 Discord 语音频道（VC），监听用户语音，转录后运�
 如果你想走最短的成功路径：
 
 1. 让文本 Hermes 正常工作
-2. 运行 `hermes setup voice` 以启用语音支持
+2. 运行 `pantheon setup voice` 以启用语音支持
 3. 使用本地 STT + Edge TTS 的 CLI 语音模式
 4. 然后在 Telegram 或 Discord 中启用 `/voice on`
 5. 只有在此之后，再尝试 Discord 语音频道模式

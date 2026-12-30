@@ -533,32 +533,6 @@ export function extendSelection(s: SelectionState, screen: Screen, col: number, 
   }
 }
 
-/** Semantic keyboard focus moves. See moveSelectionFocus in ink.tsx for
- *  how screen bounds + row-wrap are applied. */
-export type FocusMove = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd'
-
-/**
- * Set focus to (col, row) for keyboard selection extension (shift+arrow).
- * Anchor stays fixed; selection grows or shrinks depending on where focus
- * moves relative to anchor. Drops to char mode (clears anchorSpan) —
- * native macOS does this too: shift+arrow after a double-click word-select
- * extends char-by-char from the word edge, not word-by-word. Scrolled-off
- * accumulators are preserved: keyboard-extending a drag-scrolled selection
- * keeps the off-screen rows. Caller supplies coords already clamped/wrapped.
- */
-export function moveFocus(s: SelectionState, col: number, row: number): void {
-  if (!s.focus) {
-    return
-  }
-
-  s.anchorSpan = null
-  s.focus = { col, row }
-  // Explicit user repositioning — any stale virtual focus (from a prior
-  // shiftSelection clamp) no longer reflects intent. Anchor stays put so
-  // virtualAnchorRow is still valid for its own round-trip.
-  s.virtualFocusRow = undefined
-}
-
 /**
  * Shift anchor AND focus by dRow, clamped to [minRow, maxRow]. Used for
  * keyboard scroll (PgUp/PgDn/ctrl+u/d/b/f): the whole selection must track
@@ -621,9 +595,8 @@ export function shiftSelection(s: SelectionState, dRow: number, minRow: number, 
   }
 
   // Invariant: accumulator length ≤ debt. If the accumulator exceeds debt,
-  // the excess is stale — e.g., moveFocus cleared virtualFocusRow without
-  // trimming the accumulator, orphaning entries the pop above can never
-  // reach because oldDebt was ALREADY 0. Truncate to debt (keeping the
+  // the excess is stale: the pop above can never reach those entries when
+  // oldDebt was ALREADY 0. Truncate to debt (keeping the
   // newest = closest-to-on-screen entries). Check newDebt (not oldDebt):
   // captureScrolledRows runs BEFORE this shift in the real flow (ink.tsx),
   // so at entry the accumulator is populated but oldDebt is still 0 —

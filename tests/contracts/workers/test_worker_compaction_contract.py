@@ -17,7 +17,6 @@ from persistence.conversation.messages import NewMessage, RowVisibility, Transcr
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from persistence.core.errors import CompressionBusy, CompressionInProgress, CompressionPublishRefused, TurnLeaseLost
 from persistence.workers.compaction import WorkerCompaction, WorkerCompressionPublication
-from session_rules.automation import GoalState
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts.conftest import require_capability, require_failpoints
@@ -200,11 +199,10 @@ def test_publication_moves_the_conversation_and_the_worker_in_one_receipt(backen
     # A continuation, not a fork: it contends for its parent's turn-lease conversation.
     assert store.coordination.try_acquire_turn_lease(session_id=SESSION, holder="turn-a", ttl_seconds=300.0) is True
     assert store.coordination.try_acquire_turn_lease(session_id=CHILD, holder="turn-b", ttl_seconds=300.0) is False
-    # Both copies are written through the goal state class: every field of its JSON, the defaults filled in.
-    moved = json.loads(GoalState.from_json(GOAL).to_json())
-    assert len(moved) == 20 and moved["goal"] == "ship it"
-    assert json.loads(store.state_meta.get(f"goal:{CHILD}")) == moved
-    assert json.loads(store.state_meta.get(f"goal:{SESSION}")) == dict(moved, status="cleared")
+    # The stored payload is kept whole (command-side fields, fields a newer release adds): the child's is the
+    # parent's byte for byte, the parent's the same object with its status cleared.
+    assert store.state_meta.get(f"goal:{CHILD}") == GOAL
+    assert json.loads(store.state_meta.get(f"goal:{SESSION}")) == dict(json.loads(GOAL), status="cleared")
     # The worker now addresses the child; its old assignment is refused.
     assert wx.compression_lock_holder(**ident(epoch, generation=generation, sequence=2, session_id=CHILD)) is None
     with refused("permission_denied"):
@@ -312,6 +310,38 @@ def test_publication_refuses_a_route_that_left_the_parent_and_commits_nothing(ba
     store.routing.upsert_routing_entry(ROUTE, routed[ROUTE])
     _publish(store, epoch, 0, 1, _publication(source="cli"), session_id=local)
     assert store.bindings.receipt(local).current_target == CHILD
+
+
+def test_publication_excluded_tail_ids_round_trip_and_validation(backend, scope_a):
+    """CONTRACT: worker compression.publish accepts valid excluded_tail_ids and refuses malformed lists."""
+    store, epoch = _setup(backend, scope_a)
+    _lease(store)
+    _seed_rows(store, "before-wm")
+    wm = int(store.messages.active_watermark(SESSION).last_active)
+    foreign_1 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-1", timestamp=STAMP)))
+    own_row = int(store.messages.append(SESSION, NewMessage(role="user", content="own-flushed", timestamp=STAMP)))
+    foreign_2 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-2", timestamp=STAMP)))
+    for bad in ([0], [-1], [1 << 63], [True], ["1"], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_ids": bad},
+            )
+    for bad_uid in ([""], [123], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_uids": bad_uid},
+            )
+    pub = _publication(
+        messages=(_row("summary"), _row("own-flushed")),
+        watermark=wm, excluded_tail_ids=(own_row,),
+    )
+    first = _publish(store, epoch, 0, 1, pub)
+    assert _publish(store, epoch, 0, 1, pub) == first
+    contents = [r.content for r in store.messages.read_conversation(CHILD)]
+    assert contents == ["summary", "own-flushed", "foreign-1", "foreign-2"]
+    assert foreign_1 != own_row != foreign_2
 
 
 # ── append_compression_transcript ─────────────────────────────────────────────

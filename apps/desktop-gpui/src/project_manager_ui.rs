@@ -3,13 +3,15 @@
 //! glance: what needs the person first, empty lanes folded to slim rails, one line per card.
 //! A thread opens in the pane in the board's place and Back returns to the board as it was.
 use super::Workspace;
+use super::approval_ui::wait_label;
 use super::board_ui::{
-    BOARD_PAD, COLUMN_GAP, HEADER, axis_locked, card_fill, column_fill, disabled, icon_button,
-    secondary, status_tone, unread_dot,
+    BOARD_PAD, COLUMN_GAP, HEADER, axis_locked, card_fill, card_listeners, column_fill, disabled,
+    drop_target, icon_button, secondary, status_tone, unread_dot,
 };
 use super::manager::Pane;
 use crate::{
     probe::{self, Control},
+    scrollbar::{EDGE_GAP, Scrolls},
     shell_widgets::{reduced_motion, tooltip, tooltip_with},
     theme::Palette,
     ui::{column, keyboard_focus, muted, row},
@@ -46,6 +48,9 @@ pub(super) struct SplitLayout {
     pub fade: f32,
 }
 
+/// How wide the strip is that takes hold of the divider.
+const GRIP_WIDTH: f32 = 9.;
+
 impl Workspace {
     // --- the header ------------------------------------------------------------------------
 
@@ -67,6 +72,14 @@ impl Workspace {
                     (true, _) => "Hide the board",
                     (false, true) => "Show the board · a thread needs you",
                     (false, false) => "Show the board",
+                },
+            ),
+            Pane::Oracle if self.attention_supported() => (
+                "oracle",
+                match (open, dot) {
+                    (true, _) => "Hide your sessions",
+                    (false, true) => "Show your sessions · something needs you",
+                    (false, false) => "Show your sessions",
                 },
             ),
             Pane::Oracle => (
@@ -126,10 +139,19 @@ impl Workspace {
             .when(width >= 560., |header| {
                 header.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .flex_none()
                         .text_size(crate::theme::scaled(13.))
                         .text_color(palette.muted)
-                        .child("Project Manager"),
+                        .children(self.manager_name().and_then(|name| {
+                            crate::agent_avatar_ui::avatar(name, crate::agent_avatar_ui::INLINE)
+                        }))
+                        .child(match self.manager_name() {
+                            Some(name) => format!("{name}, Project Manager"),
+                            None => "Project Manager".to_owned(),
+                        }),
                 )
             })
             .child(div().flex_1())
@@ -212,15 +234,17 @@ impl Workspace {
         })
         .when_some(content.filter(|_| layout.shown > 0.), |body, content| {
             if layout.beside {
-                body.child(self.split_divider(pane, palette, cx)).child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .h_full()
-                        .w(px(layout.shown))
-                        .overflow_hidden()
-                        .child(holder(content)),
-                )
+                body.child(self.split_divider(pane, palette, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h_full()
+                            .w(px(layout.shown))
+                            .overflow_hidden()
+                            .child(holder(content)),
+                    )
+                    .child(self.split_grip(pane, layout.shown, palette, cx))
             } else {
                 // Narrow: the pane slides over the conversation, which stays put underneath.
                 body.child(
@@ -240,6 +264,12 @@ impl Workspace {
                 )
             }
         })
+    }
+
+    /// The open project's manager, by name.
+    pub(crate) fn manager_name(&self) -> Option<&str> {
+        let id = self.boards.project.as_deref()?;
+        self.pantheon.project(id)?.manager_name.as_deref()
     }
 
     fn manager_stage(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -370,55 +400,113 @@ impl Workspace {
         }
     }
 
-    /// A hairline with a wider grip: drag to share the view differently, double-click to reset.
+    /// The hairline between the conversation and the pane. Its grip is drawn after the pane
+    /// (`split_grip`), so a thread's layer in the pane never covers half of it.
     fn split_divider(&self, pane: Pane, palette: Palette, cx: &mut Context<Self>) -> Div {
         let dragging = self.split(pane).divider.is_some();
-        let name = match pane {
-            Pane::Project => "pm-divider",
-            Pane::Oracle => "oracle-divider",
-        };
         div()
             .relative()
             .flex_none()
             .w(px(1.))
             .h_full()
             .bg(palette.hairline)
+            // While held, the divider follows the pointer wherever it goes: over a thread's layer
+            // (which occludes what is under it), past the view's edge, off a narrow pane.
+            .when(dragging, |line| line.child(self.divider_capture(cx)))
+    }
+
+    /// The divider's grip over the hairline, `shown` from the view's right edge: drag to share
+    /// the view differently, double-click to reset. Drawn last, so nothing in the pane covers it.
+    fn split_grip(
+        &self,
+        pane: Pane,
+        shown: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let dragging = self.split(pane).divider.is_some();
+        let name = match pane {
+            Pane::Project => "pm-divider",
+            Pane::Oracle => "oracle-divider",
+        };
+        div()
+            .id(name)
+            .group(name)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            // Around the hairline just left of the pane, and clear of the conversation's scrollbar.
+            .right(px(shown + 1. + EDGE_GAP - GRIP_WIDTH))
+            .w(px(GRIP_WIDTH))
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .children(probe::region(&self.probe, name, None))
             .child(
                 div()
-                    .id(name)
-                    .group(name)
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(-4.))
-                    .w(px(9.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .children(probe::region(&self.probe, name, None))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(3.5))
-                            .w(px(2.))
-                            .rounded_full()
-                            .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))
-                            .group_hover(name, |grip| grip.bg(palette.brand_ink.opacity(0.4))),
-                    )
-                    .tooltip(tooltip("Drag to resize · double-click to reset", palette))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if event.click_count >= 2 {
-                                app.reset_divider(pane, cx);
-                            } else {
-                                app.begin_divider(pane, f32::from(event.position.x));
+                    .left(px(EDGE_GAP - 0.5))
+                    .w(px(2.))
+                    .rounded_full()
+                    .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))
+                    .group_hover(name, |grip| grip.bg(palette.brand_ink.opacity(0.4))),
+            )
+            .tooltip(tooltip("Drag to resize · double-click to reset", palette))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        app.reset_divider(pane, cx);
+                    } else {
+                        app.begin_divider(pane, f32::from(event.position.x));
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
+    /// The held divider's pointer, read in the capture phase so no element in front of the
+    /// view can take it: a move carries the divider, a release (or a move with no button held,
+    /// when the release happened outside the window) drops it.
+    fn divider_capture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = cx.entity().downgrade();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moving = app.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let held = event.pressed_button == Some(MouseButton::Left);
+                    let _ = moving.update(cx, |app, cx| {
+                        if held {
+                            app.drag_divider(f32::from(event.position.x), cx);
+                        } else if app.end_divider(cx) {
+                            cx.notify();
+                        }
+                    });
+                    if held {
+                        // Nothing under the pointer reacts to a divider being carried over it.
+                        cx.stop_propagation();
+                    }
+                });
+                let released = app.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = released.update(cx, |app, cx| {
+                            if app.end_divider(cx) {
                                 cx.notify();
                             }
-                        }),
-                    ),
-            )
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     // --- the pane --------------------------------------------------------------------------
@@ -456,14 +544,14 @@ impl Workspace {
             })
     }
 
-    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let current = self.boards.current();
         let views = current
             .map(|(project, board)| board.views(project))
             .unwrap_or_default();
         let loaded = current.is_some_and(|(_, board)| board.loaded);
         if loaded && views.is_empty() && self.boards.drag.is_none() {
-            return self.pane_empty(palette);
+            return self.pane_empty(palette).into_any_element();
         }
         let lanes: Vec<(Status, Vec<&CardView>, bool)> = pm::PANE_LANES
             .iter()
@@ -503,7 +591,6 @@ impl Workspace {
             .min_w_0()
             .overflow_x_scroll()
             .map(axis_locked)
-            .track_scroll(&self.boards.scroll)
             .children(
                 lanes
                     .into_iter()
@@ -516,6 +603,8 @@ impl Workspace {
                         }
                     }),
             )
+            .scrollbar_on(&self.boards.scroll, palette)
+            .into_any_element()
     }
 
     /// Nothing on the board yet: say where its cards will come from, not six empty rails.
@@ -575,7 +664,6 @@ impl Workspace {
             .drag
             .as_ref()
             .and_then(|drag| model::drop_action(drag.from, status));
-        let store = self.boards.column_bounds.clone();
         let letters = status.label().to_uppercase();
         column()
             .id(("pm-rail", index))
@@ -596,18 +684,7 @@ impl Workspace {
             .when(takes.is_some(), |rail| {
                 rail.border_color(palette.brand_ink.opacity(0.45))
             })
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        let mut store = store.borrow_mut();
-                        store.retain(|(lane, _)| *lane != status);
-                        store.push((status, bounds));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(drop_target(self.boards.column_bounds.clone(), status))
             .children(probe::region(
                 &self.probe,
                 format!("pane-rail:{}", status.id()),
@@ -657,7 +734,6 @@ impl Workspace {
         let drag = self.boards.drag.as_ref();
         let takes = drag.and_then(|drag| model::drop_action(drag.from, status));
         let over = drag.is_some_and(|drag| drag.over == Some(status));
-        let store = self.boards.column_bounds.clone();
         let opened = self.boards.pm.expanded.contains(&status);
         let mergeable = cards
             .iter()
@@ -696,18 +772,7 @@ impl Workspace {
                 drag.is_some() && takes.is_none() && drag.is_some_and(|d| d.from != status),
                 |lane| lane.opacity(0.5),
             )
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        let mut store = store.borrow_mut();
-                        store.retain(|(lane, _)| *lane != status);
-                        store.push((status, bounds));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(drop_target(self.boards.column_bounds.clone(), status))
             .children(probe::region(
                 &self.probe,
                 format!("pane-lane:{}", status.id()),
@@ -798,9 +863,6 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .map(axis_locked)
-                    .when_some(self.boards.pm.lanes.get(index), |list, scroll| {
-                        list.track_scroll(scroll)
-                    })
                     .px(px(6.))
                     .pb(px(6.))
                     .gap(px(6.))
@@ -828,7 +890,11 @@ impl Workspace {
                     .children(cards.iter().map(|view| {
                         let card = self.pane_card(view, palette, cx);
                         self.card_slot(&view.card.id, card, palette)
-                    })),
+                    }))
+                    .map(|list| match self.boards.pm.lanes.get(index) {
+                        Some(scroll) => list.scrollbar_on(scroll, palette),
+                        None => list.scrollbar(palette),
+                    }),
             )
             .into_any_element()
     }
@@ -853,8 +919,7 @@ impl Workspace {
         let tone = status_tone(view.status, palette);
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
-        let (press_id, click_id, key_id, bounds_id, menu_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let bounds_id = id.clone();
         let menu_open = self
             .boards
             .card_menu
@@ -862,7 +927,19 @@ impl Workspace {
             .is_some_and(|menu| menu.card == id);
         let from = view.status;
         let empty = view.title.trim().is_empty();
-        let line = pm::card_line(view).map(|line| self.card_line(&id, line, palette));
+        let wait = view
+            .waits_on()
+            .filter(|_| view.note.is_none() && view.save_error.is_none())
+            .and_then(|kind| wait_label(kind, palette))
+            .map(|label| {
+                label.relative().children(probe::region(
+                    &self.probe,
+                    format!("board-card-waiting:{id}"),
+                    None,
+                ))
+            });
+        let labelled = wait.is_some();
+        let line = pm::card_line(view).map(|line| self.card_line(&id, line, labelled, palette));
         div()
             .id(SharedString::from(format!("board-card:{id}")))
             .relative()
@@ -938,7 +1015,9 @@ impl Workspace {
                 row()
                     .items_start()
                     .gap(px(8.))
-                    .child(
+                    .child(crate::agent_avatar_ui::beside(
+                        view.card.agent_name.as_deref(),
+                        16.,
                         div()
                             .flex_1()
                             .min_w_0()
@@ -950,9 +1029,9 @@ impl Workspace {
                             .child(if empty {
                                 "New task".to_owned()
                             } else {
-                                view.title.clone()
+                                view.label()
                             }),
-                    )
+                    ))
                     .when(unread, |title| {
                         title.child(
                             div()
@@ -967,43 +1046,15 @@ impl Workspace {
                         )
                     }),
             )
+            .children(wait)
             .children(line)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, event: &MouseDownEvent, _, _| {
-                    app.board_press(press_id.clone(), from, event.position);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    app.open_board_card_menu(menu_id.clone(), event.position, window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-                if event.is_keyboard() || app.boards.just_dropped() {
-                    return;
-                }
-                app.open_board_card(click_id.clone(), window, cx);
-            }))
-            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                if matches!(key, "enter" | "space") {
-                    cx.stop_propagation();
-                    app.open_board_card(key_id.clone(), window, cx);
-                } else if matches!(key, "menu" | "contextmenu")
-                    || (key == "f10" && event.keystroke.modifiers.shift)
-                {
-                    cx.stop_propagation();
-                    app.board_card_menu_from_keys(key_id.clone(), window, cx);
-                }
-            }))
+            .map(|card| card_listeners(card, &id, from, cx))
             .into_any_element()
     }
 
     /// The card's one line: live step, what is needed, the PR's state, or the task's next line.
-    fn card_line(&self, id: &str, line: pm::CardLine, palette: Palette) -> Div {
+    /// `labelled`: the kind of wait stands above it, so it needs no bell.
+    fn card_line(&self, id: &str, line: pm::CardLine, labelled: bool, palette: Palette) -> Div {
         let attention = status_tone(Status::NeedsYou, palette);
         let pr = status_tone(Status::PrOpen, palette);
         let (color, lines) = match line.tone {
@@ -1015,6 +1066,7 @@ impl Workspace {
         };
         let mark: Option<AnyElement> = match line.tone {
             LineTone::Working => Some(working_mark(id, palette)),
+            LineTone::Attention if labelled => None,
             LineTone::Attention => Some(
                 crate::icons::icon("bell", attention, 12.)
                     .flex_none()
@@ -1105,6 +1157,7 @@ impl Workspace {
         &self,
         prefix: &str,
         back: Stateful<Div>,
+        agent: Option<&str>,
         title: &str,
         context: Option<String>,
         (chip, tone): (SharedString, Hsla),
@@ -1120,6 +1173,9 @@ impl Workspace {
                 format!("{prefix}-thread-back"),
                 None,
             )))
+            .children(agent.and_then(|agent| {
+                crate::agent_avatar_ui::avatar(agent, crate::agent_avatar_ui::INLINE)
+            }))
             .child(
                 div()
                     .relative()
@@ -1199,7 +1255,7 @@ impl Workspace {
         let tone = status_tone(view.status, palette);
         let chip_label = match view.pending {
             Some(action) => action.pending(),
-            None => view.status.label(),
+            None => view.status_label(),
         };
         let action_button = |index: usize, action: Action, cx: &mut Context<Self>| {
             let name = format!("board-action:{}", action.name());
@@ -1229,6 +1285,16 @@ impl Workspace {
             }
         };
         let extras = !others.is_empty() || view.note.is_some() || view.card.pr.is_some();
+        // `Project / Agent / Thread`; a card without an agent is its title alone.
+        let project = self
+            .boards
+            .project
+            .as_deref()
+            .and_then(|id| self.pantheon.project(id));
+        let thread = match project.filter(|_| view.card.agent_name.is_some()) {
+            Some(project) => format!("{} / {}", project.name, view.label()),
+            None => view.label(),
+        };
         column()
             .flex_none()
             .border_b_1()
@@ -1238,10 +1304,9 @@ impl Workspace {
                     "pm",
                     icon_button("pm-thread-back", "chevron-left", palette)
                         .tooltip(tooltip_with("Back to the board", Some("Esc"), palette))
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.close_board_panel(window, cx)),
-                        ),
-                    &view.title,
+                        .on_click(cx.listener(|app, _, _, cx| app.close_board_panel(cx))),
+                    view.card.agent_name.as_deref(),
+                    &thread,
                     None,
                     (chip_label.into(), tone),
                     palette,

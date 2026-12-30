@@ -77,6 +77,7 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
     "layout-master",
     "layout-dwindle",
     "layout-columns",
+    "split",
     "sidebar-left",
     "sidebar-right",
     "sidebar-collapse",
@@ -102,7 +103,7 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
 ];
 
 /// Names from the packs this set replaced (Pixelarticons, Codicons, the
-/// Electron rail robot and the old transcript glyphs). Code written against
+/// Electron rail robot). Code written against
 /// them keeps working and gets the Pantheon drawing.
 const LEGACY: &[(&str, &str)] = &[
     ("circle-filled", "dot"),
@@ -123,11 +124,6 @@ const LEGACY: &[(&str, &str)] = &[
     ("screen-full", "fullscreen"),
     ("ellipsis", "more"),
     ("status-toggle", "panel-bottom"),
-    ("transcript-copy", "copy"),
-    ("transcript-check", "check"),
-    ("transcript-retry", "retry"),
-    ("transcript-edit", "edit"),
-    ("transcript-fork", "fork"),
 ];
 
 /// The set's own name for `name` (itself, or what a legacy name became).
@@ -151,6 +147,7 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
 
 /// One icon, tinted `color`, `size` px square. Unknown names draw nothing
 /// rather than a font glyph (`scripts/test_bundled_icons.py` catches them).
+#[track_caller]
 pub(crate) fn icon(name: &str, color: Hsla, size: f32) -> Svg {
     svg()
         .path(format!("{}.svg", canonical(name).unwrap_or(name)))

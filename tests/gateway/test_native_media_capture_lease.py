@@ -106,7 +106,7 @@ async def test_refused_native_admission_leaves_no_fresh_capture(tmp_path, monkey
     from gateway.platforms.base import cache_image_from_bytes
 
     async def prepare(runner, event):
-        return {'text': 'x', 'native_text_v1': {'source': {}, 'event': {'message_id': 'm'},
+        return {'text': 'x', 'native_text_v1': {'source': {'is_bot': False}, 'event': {'message_id': 'm'},
                 'media': capture_native_media([cache_image_from_bytes(PNG + b'fresh', '.png')])}}
     monkeypatch.setattr('gateway.session_envelope.prepare_native', prepare)
     monkeypatch.setattr('gateway.session_envelope.restore_native_source',

@@ -5,9 +5,8 @@ function Invoke-HermesProbe {
     param([Parameter(Mandatory = $true)][string]$Exe, [string[]]$Arguments = @())
     # Every launcher probe is bounded (60 s): a launcher that hangs (a stuck
     # import, an AV scan) fails the probe instead of parking the installer
-    # forever. Timeout kills the probe tree. $HermesProbeTimeoutSeconds, when
-    # the caller sets it, overrides the bound (tests).
-    $timeout = if ($HermesProbeTimeoutSeconds -gt 0) { $HermesProbeTimeoutSeconds } else { 60 }
+    # forever. Timeout kills the probe tree.
+    $timeout = 60
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
     $psi.Arguments = (@($Arguments) | ForEach-Object { '"{0}"' -f ($_ -replace '"', '\"') }) -join ' '

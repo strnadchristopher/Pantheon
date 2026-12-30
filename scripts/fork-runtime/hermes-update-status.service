@@ -1,0 +1,15 @@
+# Answers GET /api/backend-update while the gateway is down (docs/backend-update-status.md).
+# Runs the copy in ~/.local/bin, not a release, so a switch never restarts it.
+[Unit]
+Description=Backend update status for Pantheon clients
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/bin/backend_update_status.py serve --host 127.0.0.1 --port 9121
+Restart=always
+RestartSec=1
+NoNewPrivileges=true
+ProtectSystem=strict
+MemoryMax=128M
+
+[Install]
+WantedBy=default.target

@@ -1,4 +1,4 @@
-"""``hermes cron`` subcommand parser."""
+"""``pantheon cron`` subcommand parser."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _add_catch_up(parser) -> None:
     parser.add_argument(
         "--catch-up", dest="catch_up", type=_catch_up_flag, metavar="{on,off}",
         help="Runs missed while the machine was off: 'on' runs once on return, 'off' skips "
-             "them (each is booked as a 'missed' row in `hermes cron runs`). Default: "
+             "them (each is booked as a 'missed' row in `pantheon cron runs`). Default: "
              "cron.catch_up_missed for recurring jobs; one-shots skip.")
 
 
@@ -54,7 +54,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("schedule", help="Schedule like '30m', 'every 2h', or '0 9 * * *'")
     cron_create.add_argument(
         "prompt", nargs="?", help="Optional self-contained prompt or task instruction")
-    cron_create.add_argument("--name", help="Optional human-friendly job name")
+    cron_create.add_argument("--name", help="Optional short internal job name")
+    cron_create.add_argument("--title", help="Plain title: what it does for you, e.g. 'Keep the torrent port open'")
+    cron_create.add_argument("--about", help="One plain sentence shown under the title")
     cron_create.add_argument("--deliver",
         help="Delivery target: origin, local, telegram, discord, signal, "
             "platform:chat_id, or bot-chat[:profile] (inject output into a "
@@ -63,7 +65,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("--failure-deliver", dest="failure_deliver",
         help="Override target for FAILURE notices only (same grammar as "
             "--deliver). 'local' suppresses failure notices entirely; run "
-            "state stays visible in `hermes cron list`. Omit = failures "
+            "state stays visible in `pantheon cron list`. Omit = failures "
             "follow --deliver.")
     cron_create.add_argument("--repeat", type=int, help="Optional repeat count")
     _add_catch_up(cron_create)
@@ -98,10 +100,10 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("--model",
         help="Pin this job to a specific inference model (user-owned; the "
             "agent's cronjob tool cannot set this). Omit to follow "
-            "cron.model, then the main agent model (`hermes model`), at fire time.")
+            "cron.model, then the main agent model (`pantheon model`), at fire time.")
     cron_create.add_argument("--pin", dest="pinned", action="store_true", default=None,
         help="Lock the CURRENT main agent model (and its provider) onto this job so later "
-            "`hermes model` changes never touch it. Ignored when --model is given.")
+            "`pantheon model` changes never touch it. Ignored when --model is given.")
     cron_create.add_argument("--provider", dest="model_provider",
         help="Inference provider paired with --model (e.g. 'openrouter', 'nous').")
     cron_create.add_argument("--reasoning-effort", dest="reasoning_effort",
@@ -121,6 +123,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         help="Catch-up window override in minutes (0-1440) for a cron schedule. "
             "Default: half the period, clamped to 2-120 minutes. 0 = never catch up "
             "(a missed occurrence is skipped, not run late).")
+    cron_create.add_argument("--jitter-seconds", dest="jitter_seconds",
+        help="Start each cron slot a fixed 0..N seconds late (max 3600), so jobs sharing a "
+            "schedule don't all fire at once. Never early; one-shots and manual runs are exact.")
     cron_create.add_argument(
         "--continuity", dest="continuity", action="store_const", const=True, default=None,
         help="Each run wakes up with the job's own previous output injected "
@@ -137,6 +142,8 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--schedule", help="New schedule")
     cron_edit.add_argument("--prompt", help="New prompt/task instruction")
     cron_edit.add_argument("--name", help="New job name")
+    cron_edit.add_argument("--title", help="New plain title")
+    cron_edit.add_argument("--about", help="New one-sentence description")
     cron_edit.add_argument("--deliver", help="New delivery target")
     cron_edit.add_argument("--failure-deliver", dest="failure_deliver",
         help="Override target for failure notices (same grammar as --deliver; "
@@ -168,7 +175,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--no-continuity", dest="continuity", action="store_const", const=False,
         help=("Turn off run-to-run continuity (other context_from job refs are preserved)."))
     cron_edit.add_argument("--monitor-script", dest="monitor_script",
-        help="Set/replace the monitor source script (see `hermes cron create "
+        help="Set/replace the monitor source script (see `pantheon cron create "
             "--monitor-script`). Pass empty string to clear.")
     cron_edit.add_argument("--monitor-url", dest="monitor_url",
         help=("Set/replace the monitor source URL. Pass empty string to clear."))
@@ -199,6 +206,8 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--grace-minutes", dest="grace_minutes",
         help="Catch-up window override in minutes (0-1440). 0 = never catch up. "
             "Pass empty string to restore the computed window.")
+    cron_edit.add_argument("--jitter-seconds", dest="jitter_seconds",
+        help="Fixed late start of 0..N seconds (max 3600) for each cron slot. 0 clears.")
 
     # lifecycle actions
     cron_pause = cron_subparsers.add_parser("pause", help="Pause a scheduled job")
@@ -240,6 +249,17 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         "incident_action", nargs="?", default="list", choices=["list", "ack"],
         help="Action (default: list)")
     cron_incidents.add_argument("incident_id", nargs="?", help="Incident ID to acknowledge (ack)")
+
+    # titles: plain titles for every routine (dry run unless --apply)
+    cron_titles = cron_subparsers.add_parser(
+        "titles", help="Propose plain titles for every routine (dry run; --apply writes them)")
+    cron_titles.add_argument("--apply", action="store_true", help="Write the proposed titles")
+    cron_titles.add_argument("--from", dest="titles_from", metavar="FILE",
+        help="JSON of routine id or name -> title (or {title, about}) to use instead of derived titles")
+    cron_titles.add_argument("--ai", action="store_true",
+        help="Ask the auxiliary title model (auxiliary.title_generation) for titles it can improve")
+    cron_titles.add_argument("--json", action="store_true", help="Print the proposals as JSON")
+    cron_titles.add_argument("--all", action="store_true", help="Also retitle routines that already have a title")
 
     # notepad: per-job durable KV, injected into the job prompt each run.
     cron_notepad = cron_subparsers.add_parser(

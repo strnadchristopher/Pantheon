@@ -18,10 +18,11 @@ from persistence.sqlite._state.holders import foreign_state_db_holders, in_proce
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
 
 from .._backend import translated
+from .._fts_merge import _present_fts_tables
 from .._holder import StoreHolder
 from .._schema import (
     _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
-    _ensure_fts_schema, _fts_external_index_empty_with_messages, _has_fts_trash, _meta_row, _present_fts_tables,
+    _ensure_fts_schema, _fts_external_index_empty_with_messages, _has_fts_trash, _meta_row,
 )
 from .._schema_ddl import (
     FTS_SQL, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL, SCHEMA_VERSION, fts_layout_current,
@@ -147,7 +148,7 @@ class _FtsStorageOptimizer:
     One blocking rebuild held the write lock ~16 min on a 25 GB DB, so the backfill and teardown
     run in chunks: each its own bounded transaction (WAL growth stays small), resumable from its
     marker (claimed by CAS), and a progress tick. They run back to back with no pause while no other
-    process holds state.db: the foreground `hermes sessions optimize-storage` refuses to start under
+    process holds state.db: the foreground `pantheon sessions optimize-storage` refuses to start under
     a holder (held_store_refusal), and a fixed 0.2 s pause after each few-ms chunk was >95% of the
     wall time. Chunk size (in ROWS, never an id span: a pruned store has id gaps) adapts toward
     TARGET seconds, since rows cost ~1000x more in trigram_data than in docsize. A side thread
@@ -654,7 +655,7 @@ class MaintenanceAdmin(AdminFile):
             with holder._lock:
                 holder._raise_if_db_replaced()
                 conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
-                # PASSIVE, not TRUNCATE: a manual `hermes sessions vacuum` runs in a transient CLI
+                # PASSIVE, not TRUNCATE: a manual `pantheon sessions vacuum` runs in a transient CLI
                 # process; a TRUNCATE reset here would race a live gateway writer.
                 _try_checkpoint(holder, "PASSIVE", "WAL checkpoint (PASSIVE) before VACUUM failed: %s")
                 conn.execute("VACUUM")

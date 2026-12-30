@@ -1,6 +1,5 @@
-//! Which Pantheon frontend the Start menu / desktop launcher opens, and the hand-off to the
-//! other one. Both apps stay installed side by side; this only flips a one-word preference
-//! (`native` or `electron`), rewrites the launcher to match, then starts the other app.
+//! Which Pantheon frontend the Start menu / desktop launcher opens. Both apps stay installed
+//! side by side; a one-word preference (`native` or `electron`) says which.
 //!
 //! Layout (the Electron fork app owns the first path of each pair):
 //! - Windows: `%LOCALAPPDATA%\Hermes-Fork\current\Hermes.exe`, GPUI under `...\Pantheon\gpui`
@@ -9,7 +8,9 @@
 //!   `shortcut.ps1`.
 //! - Linux: `~/.local/share/hermes-desktop-fork/current/Hermes`, GPUI `~/.local/share/pantheon-gpui`,
 //!   preference `~/.local/share/pantheon-frontend`, launcher `~/.local/share/applications/ai.nous.hermes.gpui.desktop`.
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -109,9 +110,6 @@ impl Layout {
             self.data.join("pantheon-frontend")
         }
     }
-    pub fn desktop_entry(&self) -> PathBuf {
-        self.data.join("applications/ai.nous.hermes.gpui.desktop")
-    }
     pub fn electron_installed(&self) -> bool {
         self.electron_exe().is_file()
     }
@@ -119,46 +117,6 @@ impl Layout {
         std::fs::read_to_string(self.preference_file())
             .map_or(Frontend::Native, |text| Frontend::parse(&text))
     }
-    pub fn set_preference(&self, frontend: Frontend) -> Result<()> {
-        let path = self.preference_file();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&path, frontend.word()).map_err(|e| e.to_string())
-    }
-}
-
-/// The Linux launcher for `exec`, in the same shape `install-gpui.sh` writes.
-pub fn desktop_entry(exec: &Path) -> String {
-    format!(
-        "[Desktop Entry]\nType=Application\nName=Pantheon\nComment=Pantheon desktop client\nExec={}\nIcon=ai.nous.hermes.gpui\nStartupWMClass=ai.nous.hermes.gpui\nCategories=Development;\nTerminal=false\n",
-        exec.display()
-    )
-}
-
-/// Make the launcher open `frontend`. Windows rewrites `Pantheon.lnk` through the bundled
-/// `shortcut.ps1`, which reads the preference; Linux rewrites the `.desktop` file.
-pub fn apply_launcher(layout: &Layout, frontend: Frontend) -> Result<()> {
-    layout.set_preference(frontend)?;
-    if layout.windows {
-        return refresh_windows_shortcut(&layout.native_root());
-    }
-    let exec = match frontend {
-        Frontend::Native => layout.native_exe(),
-        Frontend::Electron => layout.electron_exe(),
-    };
-    let path = layout.desktop_entry();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let temp = path.with_extension("desktop.tmp");
-    std::fs::write(&temp, desktop_entry(&exec)).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &path).map_err(|e| e.to_string())
-}
-
-#[cfg(windows)]
-fn refresh_windows_shortcut(root: &Path) -> Result<()> {
-    run_shortcut_script(root).map(|_| ())
 }
 
 /// Rewrite `Pantheon.lnk` with this build's `shortcut.ps1`; returns what the script printed.
@@ -182,49 +140,6 @@ pub fn run_shortcut_script(root: &Path) -> Result<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
         .ok_or_else(|| "Could not update the Pantheon shortcut".into())
 }
-#[cfg(not(windows))]
-fn refresh_windows_shortcut(_: &Path) -> Result<()> {
-    Err("Windows shortcuts are unavailable on this platform".into())
-}
-
-/// Start `exe` detached from this process so it survives our exit.
-pub fn launch_detached(exe: &Path) -> Result<()> {
-    let mut command = std::process::Command::new(exe);
-    if let Some(dir) = exe.parent() {
-        command.current_dir(dir);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0000_0208); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not start {}: {e}", exe.display()))
-}
-
-/// Make the launcher open the Electron app, then start it. The caller quits afterwards.
-pub fn switch_to_electron(layout: &Layout) -> Result<()> {
-    if !layout.electron_installed() {
-        return Err("The Electron app is not installed.".into());
-    }
-    apply_launcher(layout, Frontend::Electron)?;
-    launch_detached(&layout.electron_exe())
-}
-
-/// Undo [`switch_to_electron`] without launching anything (used when Electron is absent).
-pub fn use_native(layout: &Layout) -> Result<()> {
-    apply_launcher(layout, Frontend::Native)
-}
 
 #[cfg(test)]
 mod tests {
@@ -239,44 +154,15 @@ mod tests {
     }
 
     #[test]
-    fn preference_defaults_to_native_and_round_trips() {
+    fn preference_defaults_to_native_and_reads_the_file() {
         let layout = Layout {
             windows: false,
             data: temp("pref"),
         };
         assert_eq!(layout.preference(), Frontend::Native);
-        layout.set_preference(Frontend::Electron).unwrap();
+        std::fs::write(layout.preference_file(), "electron").unwrap();
         assert_eq!(layout.preference(), Frontend::Electron);
-        layout.set_preference(Frontend::Native).unwrap();
-        assert_eq!(layout.preference(), Frontend::Native);
         assert_eq!(Frontend::parse("  Electron\r\n"), Frontend::Electron);
         assert_eq!(Frontend::parse("garbage"), Frontend::Native);
-    }
-
-    #[test]
-    fn linux_launcher_follows_the_choice_and_is_reversible() {
-        let layout = Layout {
-            windows: false,
-            data: temp("desktop"),
-        };
-        apply_launcher(&layout, Frontend::Electron).unwrap();
-        let entry = std::fs::read_to_string(layout.desktop_entry()).unwrap();
-        assert!(entry.contains(&format!("Exec={}", layout.electron_exe().display())));
-        apply_launcher(&layout, Frontend::Native).unwrap();
-        let entry = std::fs::read_to_string(layout.desktop_entry()).unwrap();
-        assert!(entry.contains(&format!("Exec={}", layout.native_exe().display())));
-        assert_eq!(layout.preference(), Frontend::Native);
-    }
-
-    #[test]
-    fn switching_requires_an_installed_electron_app_and_changes_nothing_otherwise() {
-        let layout = Layout {
-            windows: false,
-            data: temp("missing"),
-        };
-        assert!(!layout.electron_installed());
-        assert!(switch_to_electron(&layout).is_err());
-        assert!(!layout.preference_file().exists());
-        assert!(!layout.desktop_entry().exists());
     }
 }

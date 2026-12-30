@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+from gateway.agent_restart import HOW_TO_RESTART, is_restart_request
 from tools.process_registry_wait_policy import completion_can_replace_a_wait
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -518,7 +519,7 @@ def trailing_amp_background_command(command: str) -> str | None:
     if not stripped.strip():
         return None
     # Approval runs on what executes (the stripped command). Some patterns key on the `&` itself
-    # (`hermes gateway run &` = gateway outside its service manager), and approvals are stored per
+    # (`pantheon gateway run &` = gateway outside its service manager), and approvals are stored per
     # pattern key, so a different key would let a pre-approval for another category pass.
     if _approval_identity(command) != _approval_identity(stripped):
         return None
@@ -570,14 +571,14 @@ def gateway_lifecycle_block(
 ) -> Optional[str]:
     """Refuse gateway lifecycle commands issued from inside the supervised gateway.
 
-    ``systemctl``/``launchctl``/``hermes gateway restart|stop|uninstall``
+    ``systemctl``/``launchctl``/``pantheon gateway restart|stop|uninstall``
     targeting hermes-gateway would SIGTERM the gateway — and this very
     subprocess — before completing, so the service may never come back.
     Applies unconditionally (``force=True`` cannot bypass it). Gated on the
     SUPERVISED-gateway probe, not the raw ``_HERMES_GATEWAY`` marker: that
     marker leaks into every process that merely imports gateway.run (hermes
     serve, CLI, web server), which must still be able to restart the gateway;
-    an unsupervised foreground ``hermes gateway run`` has no KeepAlive to turn
+    an unsupervised foreground ``pantheon gateway run`` has no KeepAlive to turn
     a self-restart into a respawn loop, so it passes too.
     Returns the JSON error string when blocked, else None.
     """
@@ -589,6 +590,8 @@ def gateway_lifecycle_block(
     # scan below would read the scripts it names on this host.
     if hosted_scope() is not None or not _is_supervised_gateway_process():
         return None
+    if env_type == "local" and is_restart_request(command):
+        return None  # terminal_tool hands it to gateway.agent_restart; it never reaches a shell
     from cron.lifecycle_guard import (
         _MAX_REFERENCED_SCRIPT_BYTES,
         HOST_INTERPRETER_KILL_REJECTION,
@@ -646,8 +649,7 @@ def gateway_lifecycle_block(
             "Blocked: command or referenced script cannot restart, stop, or "
             "uninstall the gateway from inside the gateway process. The gateway would "
             "kill this command before it could complete (SIGTERM propagates "
-            "to child processes). Run `hermes gateway restart` from a "
-            "separate shell outside the running gateway.",
+            f"to child processes). {HOW_TO_RESTART}",
             "error",
         )
     return None
@@ -683,7 +685,7 @@ def self_repo_block(
 
 def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], session_key: str) -> Optional[str]:
     """Refuse commands that write into a skill the user locked, change the lock record, or run
-    ``hermes curator unlock`` (see tools/skill_lock). Local backend only: a remote or container
+    ``pantheon curator unlock`` (see tools/skill_lock). Local backend only: a remote or container
     backend cannot reach this profile's skills dir. Returns the JSON error string when blocked."""
     from tools.skill_lock import command_refusal
     from tools.terminal_tool import _resolve_command_cwd

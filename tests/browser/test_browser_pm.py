@@ -29,6 +29,7 @@ def _no_chromium_download(monkeypatch):
 def browser_store(tmp_path, monkeypatch):
     home = tmp_path / "home with spaces"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     store = home / "tools"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -103,7 +104,7 @@ def test_execution_acquires_missing_browser_through_pm(browser_store, monkeypatc
 
 
 def test_doctor_fix_publishes_and_reads_the_pm_browser(browser_store, monkeypatch, capsys):
-    """Plain ``hermes doctor`` never acquires Chromium; ``--fix`` acquires it explicitly through PM and reports
+    """Plain ``pantheon doctor`` never acquires Chromium; ``--fix`` acquires it explicitly through PM and reports
     the published binary. Only the worker/download boundary is replaced: selection, admission, facts and
     environment composition are the actual PM implementation."""
     from hermes_cli import doctor_tools
@@ -140,7 +141,7 @@ def test_termux_ownership_policy_never_provisions(browser_store, monkeypatch):
     monkeypatch.setattr(pm, "ensure", forbidden)
     assert launcher._maybe_autoinstall_chromium() is False
     assert launcher.chromium_ready()[0] is False
-    doctor_tools._check_chromium(True)  # not even `hermes doctor --fix`
+    doctor_tools._check_chromium(True)  # not even `pantheon doctor --fix`
 
 
 def test_cdp_override_does_not_require_pm_browser(browser_store, monkeypatch):
@@ -171,7 +172,7 @@ def test_a_missing_pinned_browser_is_named_in_the_hint(browser_store, tmp_path):
     ok, hint = launcher.chromium_ready()
     assert ok is False
     assert "browser.executable_path" in hint and str(missing) in hint
-    assert "hermes pm install chromium" not in hint
+    assert "pantheon pm install chromium" not in hint
 
 
 def test_historical_warmer_is_inert(monkeypatch):
@@ -334,6 +335,8 @@ def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_pa
         monkeypatch.setattr(Path, "home", lambda: home)
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+        (home / ".hermes").mkdir(exist_ok=True)
+        (home / ".hermes" / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
         monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0" if allow_lazy else "1")
         monkeypatch.setenv("PATH", "")
@@ -360,7 +363,7 @@ def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_pa
             assert (writable / fact["entry"] / "INSTALLATION_COMPLETE").is_file()
         else:
             assert ok is False
-            assert "hermes pm install chromium" in hint
+            assert "pantheon pm install chromium" in hint
             assert not (writable / "facts.json").exists()
     finally:
         server.shutdown()

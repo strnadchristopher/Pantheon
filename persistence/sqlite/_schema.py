@@ -32,6 +32,7 @@ from persistence.sqlite._state.common import (
 from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
+from ._fts_merge import _merge_fts_incrementally
 from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
@@ -60,13 +61,6 @@ def _meta_row(conn, key: str) -> Optional[sqlite3.Row]:
 
 def _delete_meta(conn, *keys: str) -> None:
     conn.execute(f"DELETE FROM state_meta WHERE key IN ({','.join('?' for _ in keys)})", keys)
-
-
-def _positive_int(name: str, value: Any) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an integer")
-    if value <= 0:
-        raise ValueError(f"{name} must be greater than zero")
 
 
 _NUMBERED_TITLE_RE = re.compile(r'^(.*?) #(\d+)$')
@@ -240,8 +234,8 @@ def declared_schema_drift(conn: sqlite3.Connection, home: Path) -> Optional[str]
     from persistence.sqlite._state.repair import _schema_not_built
 
     try:
-        for statement in schema_read_probe_statements(home):
-            conn.execute(statement).fetchone()
+        probes = schema_read_probe_statements(home)
+        conn.execute("SELECT " + ", ".join(f"EXISTS ({probe})" for probe in probes)).fetchone()  # one wait, not one a table
     except sqlite3.OperationalError as exc:
         if _schema_not_built(exc):
             return str(exc)
@@ -631,15 +625,15 @@ def _defer_stale_fts_for_holders(holder: StoreHolder, cursor: sqlite3.Cursor, fo
         logger.error(
             "state.db FTS repair has been blocked by the same holder(s) for %d deferrals over %.0f min "
             "(%s); waiting is futile. Stop ONLY the other holder(s) — this process keeps running and its "
-            "own retry admits the rebuild within %.0fs of the holder leaving. `hermes doctor` shows this.",
+            "own retry admits the rebuild within %.0fs of the holder leaving. `pantheon doctor` shows this.",
             holders_attempts, (now - holders_since) / 60.0,
             ", ".join(f"pid {pid}: {_holder_cmdline(pid)}" for pid in holder_pids), _FTS_STALE_RETRY_SECONDS,
         )
     elif attempts >= _FTS_HOLDER_ESCALATE_ATTEMPTS and now - first_seen >= _FTS_HOLDER_ESCALATE_SECONDS:
         logger.error(
             "state.db FTS repair remains blocked after %d deferrals by holder(s) %s. Stop the listed "
-            "processes (this process's own retry then rebuilds), or run `hermes sessions optimize-storage` "
-            "with every holder stopped. `hermes doctor` reports this degraded state.", attempts, foreign_holders,
+            "processes (this process's own retry then rebuilds), or run `pantheon sessions optimize-storage` "
+            "with every holder stopped. `pantheon doctor` reports this degraded state.", attempts, foreign_holders,
         )
     logger.warning(
         "Deferred stale state.db FTS rebuild while foreign processes "
@@ -1087,7 +1081,7 @@ def _init_schema(holder: StoreHolder):
     if drop_retired_cjk_index(cursor):
         logger.warning(
             "Removed the retired messages_fts_cjk index; CJK search now uses the trigram index. "
-            "`hermes sessions optimize-storage` reclaims its disk space. "
+            "`pantheon sessions optimize-storage` reclaims its disk space. "
             "%s is no longer loaded and can be deleted.", holder.db_path.parent / "lib" / "libfts5_cjk.so",
         )
 
@@ -1253,7 +1247,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         _migrate_v22_session_model_usage(holder, cursor)
     # v23: FTS storage redesign (external-content tables). OPT-IN, NOT AUTOMATIC: the
     # transition is disk-heavy (~2x transient) and long (hours on 25 GB), so an existing
-    # install only gets a flag; `hermes sessions optimize-storage` performs it. The FTS
+    # install only gets a flag; `pantheon sessions optimize-storage` performs it. The FTS
     # layout is tracked by the independent `fts_storage_version` marker, so
     # schema_version still advances for legacy-FTS users.
     if current_version < 23 and fts5_available and _db_needs_fts_storage_upgrade(cursor):
@@ -1331,7 +1325,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     # and long (~1-2h background on a 25 GB DB). Doing it silently on every big user's next open — with
     # a completeness guarantee that depends on the process staying alive long enough — is the wrong
     # default. So on an EXISTING install we touch nothing here: the v22 inline FTS keeps working exactly
-    # as before, and we only record a flag advertising that the optimization is available. `hermes
+    # as before, and we only record a flag advertising that the optimization is available. `pantheon
     # sessions optimize-storage` performs the whole transition as one deliberate, disk-checked,
     # progress-reported foreground operation. DECOUPLED VERSIONING. Crucially, this does NOT hold back
     # the main schema_version. The FTS storage LAYOUT is tracked by an independent `fts_storage_version`
@@ -1647,7 +1641,7 @@ def _warn_fts5_unavailable(holder: StoreHolder, exc: sqlite3.OperationalError) -
     holder._fts_unavailable_warned = True
     logger.warning(
         "SQLite FTS5 unavailable for %s; full-text session search "
-        "disabled. Run `hermes update` to rebuild the venv with a "
+        "disabled. Run `pantheon update` to rebuild the venv with a "
         "current Python (managed uv guarantees FTS5). (underlying error: %s)",
         holder.db_path,
         exc,
@@ -1826,9 +1820,6 @@ def _stage_retired_cjk_index(cursor: sqlite3.Cursor) -> bool:
 
 
 # FTS5 tables merged on optimize; each is probed before touching (trigram may be disabled).
-_FTS_TABLES = ("messages_fts", "messages_fts_trigram")
-
-
 def _try_incremental_merge_fts(holder: StoreHolder) -> None:
     """One bounded FTS5 merge pass that never fails the already-committed write (a caller
     must never replay an ambiguous, possibly-durable write — even on the bare
@@ -1858,57 +1849,6 @@ def _fts_external_index_empty_with_messages(holder: StoreHolder, conn) -> bool:
 
 
 # ── FTS maintenance commands ───────────────────────────────────────────
-
-def _fts_table_exists(holder: StoreHolder, name: str) -> bool:
-    """True if an FTS5 virtual table is queryable ("no such table" and "vtable
-    constructor failed" — missing tokenizer / mid-teardown — both count as not)."""
-    conn = holder._conn
-    if conn is None:
-        return False
-    try:
-        conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
-        return True
-    except sqlite3.DatabaseError:
-        return False
-
-
-def _present_fts_tables(holder: StoreHolder) -> list[str]:
-    """Queryable FTS tables (caller holds ``self._lock``)."""
-    return [tbl for tbl in _FTS_TABLES if _fts_table_exists(holder, tbl)]
-
-
-def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_commands: Optional[int] = None) -> int:
-    """Run bounded FTS5 ``'merge'`` commands against each present index. A positive merge rank
-    stops after ~that many output pages, so each command holds the write lock for
-    milliseconds regardless of index size (``'optimize'`` takes 9-18 s per index on a
-    10 GB DB). ``usermerge`` is lowered to its minimum of 2 (persisted in ``%_config``,
-    once per instance) so a merge acts on ANY level with >= 2 segments; at the default
-    4 a fragmented index cannot converge. Up to *max_commands* per index, stopping on
-    the no-progress signal ``total_changes`` delta < 2 (the INSERT itself is 1). Each
-    command is its own implicit transaction, so processes interleave mid-pass. Missing
-    tables are skipped (optimize_fts_storage drops + backfills them live); other SQLite
-    errors propagate. Returns commands executed."""
-    _positive_int("max_pages", max_pages)
-    if max_commands is None:
-        max_commands = holder._FTS_MERGE_COMMANDS_PER_PASS
-    _positive_int("max_commands", max_commands)
-    executed = 0
-    with holder._lock:
-        conn = holder._conn
-        if conn is None:
-            return 0
-        for tbl in _present_fts_tables(holder):
-            if not holder._fts_usermerge_floor_applied:
-                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
-            for _ in range(max_commands):
-                before = conn.total_changes
-                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
-                executed += 1
-                if conn.total_changes - before < 2:
-                    break
-        holder._fts_usermerge_floor_applied = True
-    return executed
-
 
 def _title_rank(source: Optional[str]) -> int:
     """Rank a stored title_source. NULL (pre-provenance rows) is indistinguishable from a

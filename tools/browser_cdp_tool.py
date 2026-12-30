@@ -15,6 +15,8 @@ import traceback
 from typing import Any, Callable, Dict, Optional
 
 from agent.redaction.cdp_path import redact_cdp_url
+from bots.desktop import browser_screen
+from browser import session as browser_session
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -386,14 +388,15 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
                                              endpoint=_resolve_cdp_endpoint() if _WS_AVAILABLE else "")
         if blocked:
             return blocked
-        return _browser_cdp_via_supervisor(task_id=effective_task_id, frame_id=frame_id, method=method,
-                                           params=params, timeout=timeout)
+        fenced = browser_session.run_fenced(browser_session.fenced_session(effective_task_id), lambda: {"raw": _browser_cdp_via_supervisor(
+            task_id=effective_task_id, frame_id=frame_id, method=method, params=params, timeout=timeout)})
+        return fenced["raw"] if "raw" in fenced else json.dumps(fenced)
 
     if not method or not isinstance(method, str):
         return tool_error("'method' is required (e.g. 'Target.getTargets')", cdp_docs=CDP_DOCS_URL)
     if not _WS_AVAILABLE:
         return tool_error("The 'websockets' Python package is required but not installed. "
-                          "Run: hermes pm repair")
+                          "Run: pantheon pm repair")
     endpoint = _resolve_cdp_endpoint()
     if not endpoint:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
@@ -416,7 +419,12 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         safe_timeout = 30.0
     safe_timeout = max(1.0, min(safe_timeout, 300.0))
     try:
-        result = _run_async(_cdp_call(endpoint, method, call_params, target_id, safe_timeout))
+        fenced = browser_session.run_fenced({"features": {"cdp_override": True}}, lambda: {
+            "raw": _run_async(_cdp_call(endpoint, method, call_params, target_id, safe_timeout))})
+        if "raw" not in fenced:
+            return json.dumps(fenced)
+        result = fenced["raw"]
+        browser_screen.remember_tab(task_id, target_id)
     except TimeoutError as exc:
         return tool_error(f"CDP call timed out after {safe_timeout}s: {redact_cdp_url(exc)}", method=method)
     except RuntimeError as exc:

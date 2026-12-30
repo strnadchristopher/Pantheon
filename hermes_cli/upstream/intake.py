@@ -21,6 +21,7 @@ from hermes_cli.auth import _file_lock
 from hermes_cli.upstream.ledger import PENDING, Briefing, Group, Ledger, Patch, State, timestamp
 from hermes_cli.upstream.removed import PICK_OPTIONS, RemovedPaths, keep_out, only_removed
 from hermes_constants import get_hermes_home
+from terminal_backends.local import build_subprocess_env
 
 DEFAULT_URL = "https://github.com/NousResearch/hermes-agent"
 logger = logging.getLogger(__name__)
@@ -38,10 +39,9 @@ class Commit:
 
 
 def git(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1",
-        "GIT_NO_REPLACE_OBJECTS": "1", "LC_ALL": "C.UTF-8",
-    }
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={
+        "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_NO_REPLACE_OBJECTS": "1", "LC_ALL": "C.UTF-8",
+    })
     result = subprocess.run(
         ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false",
          "-c", "gc.auto=0", "-C", str(path), *args],
@@ -421,7 +421,8 @@ def focused_tests(worktree: Path, files: list[str]) -> tuple[str, list[str]]:
                          "--locked", "--no-default-features", "--lib"])
     for command in commands:
         result = subprocess.run(
-            command, cwd=worktree, env={**os.environ, "HERMES_PYTHON": os.environ.get("HERMES_PYTHON", sys.executable)},
+            command, cwd=worktree, env=build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
+                                     extra={"HERMES_PYTHON": os.environ.get("HERMES_PYTHON", sys.executable)}),
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, check=False,
         )
         if result.returncode:

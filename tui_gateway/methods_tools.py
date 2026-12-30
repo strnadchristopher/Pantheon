@@ -491,8 +491,8 @@ def _dispatch_quick(rid, params, session, name, arg):
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
         r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
-        output = _joined_output(r)[:4000]
-        output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
+        output = _tools_mod("agent.redaction.cut").hidden_head(
+            _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
         if r.returncode != 0:
             return _err(rid, 4018, output or f"quick command failed with exit code {r.returncode}")
         return _exec_out(rid, output)
@@ -636,6 +636,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "display": _skill_scaffold_projection(msg)})
+        if notice := sc.revoked_command_notice(name):
+            return _err(rid, 5031, notice)  # ty: ignore[unresolved-reference]  # rebound from server.py
     return None
 
 
@@ -1788,7 +1790,7 @@ def _plugins_remove_desktop(rid, params):
 
 
 def _plugins_update(rid, params):
-    """The same update as the dashboard and ``hermes plugins update``: a catalog install re-pins to the
+    """The same update as the dashboard and ``pantheon plugins update``: a catalog install re-pins to the
     current catalog SHA, a git install pulls. Every update is scanned. A refusal changes nothing and
     answers ``ok: false`` with what the client must show before retrying: ``consent_required`` +
     ``delta``/``delta_lines`` for a re-pin that widens the plugin (retry with ``accept_capabilities``), or
@@ -1816,7 +1818,7 @@ def _plugins_update(rid, params):
 
 
 def _plugins_remove(rid, params):
-    """Uninstall a user install (``<HERMES_HOME>/plugins/<name>``) — the same core as ``hermes plugins
+    """Uninstall a user install (``<HERMES_HOME>/plugins/<name>``) — the same core as ``pantheon plugins
     remove`` and the dashboard; bundled plugins and paths outside the plugins dir are refused there."""
     name = (params.get("name") or "").strip()
     if not name:

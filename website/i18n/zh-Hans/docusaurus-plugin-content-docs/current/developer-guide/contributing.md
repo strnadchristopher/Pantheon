@@ -45,14 +45,14 @@ Bash：
 
 ```bash
 source ./activate
-hermes --version
+pantheon --version
 ```
 
 PowerShell：
 
 ```powershell
 . .\activate.ps1
-hermes --version
+pantheon --version
 ```
 
 PowerShell 开头的点和空格用于 dot-source，不能省略。
@@ -80,7 +80,7 @@ PM 不会自动删除已有目录。不要通过原始 pip 或 uv 命令修改 H
 Windows 上通过 Bash 运行 `scripts/run_tests.sh`，并预先准备本机 C++ 编译环境。
 
 独立测试环境不替代 PM 工具存储或应用的依赖选择。不要修改签名应用的载荷。
-运行开发实例前，选择临时的 `HERMES_HOME`，再使用 `hermes setup` 配置它。
+运行开发实例前，选择临时的 `HERMES_HOME`，再使用 `pantheon setup` 配置它。
 不要把生产凭据复制到 checkout。
 
 从仓库根目录运行 `pnpm install --frozen-lockfile` 安装 JS workspaces。网站是独立的 npm 项目：
@@ -191,7 +191,7 @@ refactor/description   # 代码重构
 ### 提交前检查
 
 1. **运行测试**：`scripts/run_tests.sh` 以确保 CI 一致性。仅当 wrapper 不可用或您有意在 wrapper 之外调试时，才使用直接 `python -m pytest ...`。
-2. **手动测试**：运行 `hermes` 并验证您修改的代码路径
+2. **手动测试**：运行 `pantheon` 并验证您修改的代码路径
 3. **检查跨平台影响**：考虑 macOS、Linux、WSL2 和原生 Windows。如果您修改了文件 I/O、进程管理、终端处理、子进程或信号相关代码，请运行 `scripts/check-windows-footguns.py`。
 4. **保持 PR 聚焦**：每个 PR 只包含一个逻辑变更
 
@@ -232,7 +232,7 @@ fix(security): prevent shell injection in sudo password piping
 ## 报告问题
 
 - 使用 [GitHub Issues](https://github.com/NousResearch/hermes-agent/issues)
-- 请包含：操作系统、Python 版本、Hermes 版本（`hermes --version`）、完整错误堆栈
+- 请包含：操作系统、Python 版本、Hermes 版本（`pantheon --version`）、完整错误堆栈
 - 包含复现步骤
 - 创建前请检查是否已有重复 issue
 - 安全漏洞请私下报告

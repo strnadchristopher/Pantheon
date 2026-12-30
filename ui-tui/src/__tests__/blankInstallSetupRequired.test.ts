@@ -19,7 +19,7 @@ interface Owner {
 const SESSION = { info: { cwd: '/w', model: 'test', skills: {}, tools: {} }, messages: [], session_id: 's1' }
 const mounted: ReturnType<typeof renderSync>[] = []
 
-// `hermes --tui` attaches to the profile's shared gateway, which mints no session for a blank install:
+// `pantheon --tui` attaches to the profile's shared gateway, which mints no session for a blank install:
 // the TUI asks it whether a provider is configured before creating one.
 function mountCanonicalLifecycle({ providerConfigured, resume = 'resumes', runtimeCheck }: Owner) {
   let api: null | ReturnType<typeof useSessionLifecycle> = null
@@ -135,7 +135,7 @@ describe('a blank install on the shared gateway', () => {
 })
 
 // A keyless `providers:` endpoint saves no `model:` block, so `setup.status` calls the profile
-// unconfigured while `hermes --tui --provider local -m qwen`, and sessions stored on that route, work.
+// unconfigured while `pantheon --tui --provider local -m qwen`, and sessions stored on that route, work.
 describe('an unconfigured profile with a working route', () => {
   it.each([
     ['the launch', 'qwen', null],

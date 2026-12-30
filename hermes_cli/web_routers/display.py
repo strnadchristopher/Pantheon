@@ -8,7 +8,7 @@ into the WebSocket as binary frames with backpressure both ways, and runs the cl
 only from the viewer that currently holds the lease. noVNC's ``viewOnly`` is UX; this is the gate.
 
 A lease change closes the evicted viewer's socket with 4000 ``control-taken`` so its UI drops back to
-Watch mode and reconnects. A viewer a browser tab asked for signs out with that tab: ``hermes webapp
+Watch mode and reconnects. A viewer a browser tab asked for signs out with that tab: ``pantheon webapp
 --sign-out`` closes it with 4401, and its ticket opens nothing afterwards.
 
 Design notes. The ticket rides in the query string on purpose: noVNC's Websock owns the socket and
@@ -116,14 +116,21 @@ def _signed_out(ws: WebSocket, info: dict) -> bool:
     return False
 
 
-async def _open_rfb(profile_home: Path):
+async def _open_rfb(profile_home: Path, screen: str = "desktop"):
     """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
-    Popen; None for a socket). Raises OSError when nothing is running."""
+    Popen; None for a socket). ``screen`` "browser": the X display the agent's attached browser is on, through a
+    private x11vnc. Raises OSError when nothing is running."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import browser_screen as _bd_screen, runtime as _bd_runtime
     token = set_hermes_home_override(profile_home)
     try:
+        if screen == _bd_screen.BROWSER:
+            if (browser := await asyncio.to_thread(_bd_screen.resolve)) is None:
+                raise OSError("the agent's browser left its screen")
+            sock, relay = _bd_screen.open_stream(browser)
+            reader, writer = await asyncio.open_unix_connection(sock=sock)
+            return reader, writer, relay
         if _bd_runtime.sandbox_screen_running():
             relay = _bd_runtime.open_rfb_stream()
         else:
@@ -154,8 +161,9 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
+    screen = str(info.get("screen") or "desktop")
     try:
-        reader, writer, relay = await _open_rfb(Path(profile_home))
+        reader, writer, relay = await _open_rfb(Path(profile_home), screen)
     except OSError as exc:
         _log.warning("display ws: cannot reach RFB endpoint for %s: %s", profile_home, exc)
         await ws.close(code=_CLOSE_DESKTOP_GONE, reason="Bot Desktop is not running")
@@ -163,7 +171,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
 
     loop = asyncio.get_running_loop()
     evicted = asyncio.Event()
-    held = {"ever": _lease.viewer_may_send_input(viewer_id, profile_key=profile_home)}
+    held = {"ever": _lease.viewer_may_send_input(viewer_id, profile_key=profile_home, screen=screen)}
     # Input gate cache: reading lease.json per client message (a stat + read on the event loop for
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
@@ -172,7 +180,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
             lease = _lease.get(profile_key=profile_home)
-        allowed["input"] = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
+        allowed["input"] = _lease.drives(lease, viewer_id, screen)
         allowed["at"] = loop.time()
 
     def _may_send_input() -> bool:
@@ -258,11 +266,12 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         except OSError:  # Xvnc already gone (ECONNRESET / EPIPE on the FIN)
             pass
         if relay is not None:
-            relay.kill()  # the exec client; Xvnc inside the sandbox stays up
+            relay.kill()  # the exec client or x11vnc; the X server itself stays up
+            await asyncio.to_thread(relay.wait)
         # Closing the viewer window hands control back. A DROPPED link (laptop lid, Wi-Fi, 1006)
         # keeps the human's exclusion: they may be mid-login on that screen and the agent must not
         # resume into it. The Desktop reconnects into the same lease, or the human hands back.
-        if viewer_closed.is_set() and _lease.viewer_may_send_input(viewer_id, profile_key=profile_home):
+        if viewer_closed.is_set() and _lease.viewer_may_send_input(viewer_id, profile_key=profile_home, screen=screen):
             _lease.release(viewer_id, profile_key=profile_home)
         try:
             await ws.close()

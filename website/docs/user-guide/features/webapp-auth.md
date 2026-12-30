@@ -5,7 +5,7 @@ description: "Configure remote sign-in for the Hermes gateway Webapp and remote 
 
 # Webapp Authentication
 
-When the Hermes gateway serves the [Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) on loopback (`127.0.0.1`, `::1`, or `localhost`) with no `webapp.public_url`, `hermes webapp` opens it with a private one-use link — no sign-in gate is needed.
+When the Hermes gateway serves the [Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) on loopback (`127.0.0.1`, `::1`, or `localhost`) with no `webapp.public_url`, `pantheon webapp` opens it with a private one-use link — no sign-in gate is needed.
 
 The moment you make the Webapp reachable beyond loopback — by setting `webapp.host` to `0.0.0.0`, `::`, or a LAN/Tailscale IP, or by setting `webapp.public_url` for a reverse proxy or tunnel — the gateway engages its **sign-in gate**. Every browser request and WebSocket connection must authenticate against a configured sign-in provider, or the gateway refuses to start the Webapp listener.
 
@@ -21,12 +21,12 @@ Four bundled sign-in providers ship out of the box:
 ### LAN / Tailscale (`0.0.0.0`) with Nous Portal
 
 ```bash
-hermes auth add nous            # if not already logged into Nous Portal
-hermes webapp register --lan
-hermes webapp --host 0.0.0.0
+pantheon auth add nous            # if not already logged into Nous Portal
+pantheon webapp register --lan
+pantheon webapp --host 0.0.0.0
 ```
 
-Running `hermes webapp register` without a target flag also auto-detects the callback URL from `webapp.public_url`, else a specific `webapp.host`, else this machine's LAN IPv4 address and `webapp.port` (default `9120`).
+Running `pantheon webapp register` without a target flag also auto-detects the callback URL from `webapp.public_url`, else a specific `webapp.host`, else this machine's LAN IPv4 address and `webapp.port` (default `9120`).
 
 :::caution What plain HTTP on another host loses
 Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features, serve the Webapp over HTTPS using a reverse proxy or tunnel (`webapp.public_url`) or reach `127.0.0.1` over an SSH tunnel.
@@ -37,8 +37,8 @@ Browsers disable secure-context APIs on plain `http://` origins other than `loca
 Works with Cloudflare Tunnel, Caddy, nginx, Traefik, or Tailscale Serve:
 
 ```bash
-hermes webapp register --public-url https://hermes.example.com
-hermes webapp --host 0.0.0.0    # or omit --host (keeps 127.0.0.1) if the proxy runs on the same machine
+pantheon webapp register --public-url https://hermes.example.com
+pantheon webapp --host 0.0.0.0    # or omit --host (keeps 127.0.0.1) if the proxy runs on the same machine
 ```
 
 If the reverse proxy or tunnel connects from **another container or host** (not loopback), also list its IP or dedicated proxy subnet in `~/.hermes/config.yaml` so `X-Forwarded-Proto: https` and `X-Forwarded-For` are trusted:
@@ -54,8 +54,8 @@ See [Public URL and trusted proxies](#public-url-and-trusted-proxies) and [Docke
 ### Trusted LAN / VPN with Username and Password
 
 ```bash
-hermes webapp password --username admin
-hermes webapp --host 0.0.0.0
+pantheon webapp password --username admin
+pantheon webapp --host 0.0.0.0
 ```
 
 Use username/password only on a trusted LAN or behind a VPN such as Tailscale — never expose a password-only Webapp directly to the public internet.
@@ -83,7 +83,7 @@ dashboard:
 3. Restart the gateway and open the Webapp:
 
 ```bash
-hermes webapp --host 0.0.0.0
+pantheon webapp --host 0.0.0.0
 ```
 
 See the full [Keycloak worked example](#worked-example-keycloak) below.
@@ -94,7 +94,7 @@ Hermes is a personal agent with one owner. Sign-in only decides whether a browse
 
 To give several people Hermes, give each person their own:
 
-- **[Agent](../profiles.md)**, for people who trust each other on one host: `hermes profile create <name>` gives that person their own config, chats, memory, and skills. Agents multiplexed on the default gateway share its Webapp and sign-in, and anyone signed in can switch between them. To give an agent its own Webapp port and sign-in, mark it `gateway.standalone: true` so it runs its own gateway and configure its own `webapp:` and sign-in settings. Even then, an agent is separate, not a sandbox: agents under one OS user can read each other's files through the terminal and file tools.
+- **[Agent](../profiles.md)**, for people who trust each other on one host: `pantheon profile create <name>` gives that person their own config, chats, memory, and skills. Agents multiplexed on the default gateway share its Webapp and sign-in, and anyone signed in can switch between them. To give an agent its own Webapp port and sign-in, mark it `gateway.standalone: true` so it runs its own gateway and configure its own `webapp:` and sign-in settings. Even then, an agent is separate, not a sandbox: agents under one OS user can read each other's files through the terminal and file tools.
 - **Instance**, when people must not reach each other's data: a separate OS user, container, VM, or machine running its own Hermes with its own sign-in. This is the boundary [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.2 names for keeping people's data apart.
 
 Which sign-in providers can admit more than one account:
@@ -107,13 +107,13 @@ Which sign-in providers can admit more than one account:
 | Self-hosted OIDC (`self-hosted`) | **Every account your IdP lets into the app**; Hermes cannot tell how many |
 | Third-party provider plugin | Unknown, unless the plugin sets `single_account = True` |
 
-When the sign-in gate engages with a provider that can admit more than one account, the gateway logs a warning once at startup, `hermes doctor` shows it under **Dashboard Sign-in**, and Desktop's **Web Access** pane shows it while the Webapp is served. The warning stays even when your IdP app is limited to one account, because Hermes cannot see that setting. Restrict the app to yourself in the IdP, or give each person their own profile or instance.
+When the sign-in gate engages with a provider that can admit more than one account, the gateway logs a warning once at startup, `pantheon doctor` shows it under **Dashboard Sign-in**, and Desktop's **Web Access** pane shows it while the Webapp is served. The warning stays even when your IdP app is limited to one account, because Hermes cannot see that setting. Restrict the app to yourself in the IdP, or give each person their own profile or instance.
 
 ## When the sign-in gate engages
 
 | Configuration | Sign-in gate | How you open it |
 |---------------|--------------|-----------------|
-| `webapp.host: 127.0.0.1` / `::1` / `localhost` and no `webapp.public_url` | **OFF** | `hermes webapp` opens a private one-use link |
+| `webapp.host: 127.0.0.1` / `::1` / `localhost` and no `webapp.public_url` | **OFF** | `pantheon webapp` opens a private one-use link |
 | `webapp.host: 0.0.0.0`, `::`, or a LAN/Tailscale IP | **ON** | Open the Webapp URL and sign in with a configured provider |
 | `webapp.public_url` set to a non-loopback origin (even with `webapp.host: 127.0.0.1`) | **ON** | Open `webapp.public_url` through your proxy/tunnel and sign in |
 
@@ -123,19 +123,19 @@ There is **no `--insecure` or unauthenticated public-bind mode**. Any non-loopba
 
 If the sign-in gate would engage but **no** `DashboardAuthProvider` is configured, Hermes **fails closed** — it never serves an unauthenticated remote Webapp:
 
-- When the gateway's Webapp listener is refused, the gateway still runs and serves local native clients (CLI, TUI, local Desktop) on loopback, while keeping the Webapp off. Run `hermes webapp --status` to see the exact reason and fix it, then restart the gateway (`hermes gateway restart`).
+- When the gateway's Webapp listener is refused, the gateway still runs and serves local native clients (CLI, TUI, local Desktop) on loopback, while keeping the Webapp off. Run `pantheon webapp --status` to see the exact reason and fix it, then restart the gateway (`pantheon gateway restart`).
 - The gateway reads sign-in provider settings from **its own** environment, `~/.hermes/.env`, `~/.hermes/config.yaml`, and `<gateway_home>/webapp/sign-in-registration.json`. Credentials given only to a separate process do not reach the gateway.
 - When a sign-in refusal stops a gated listener from starting at all, Hermes prints the exact reason on stderr and exits with:
-  - **`78` (`EX_CONFIG`)** when configuration decided the refusal (missing provider settings). Generated systemd units (`RestartPreventExitStatus=78`) and launchd services stop restarting until you fix the config and run `hermes gateway start`.
+  - **`78` (`EX_CONFIG`)** when configuration decided the refusal (missing provider settings). Generated systemd units (`RestartPreventExitStatus=78`) and launchd services stop restarting until you fix the config and run `pantheon gateway start`.
   - **`1`** when a restart may register a provider (a non-bundled plugin that could register a provider failed to load, or plugin loading had not finished). Generated units retry automatically.
 
 ## Nous Research {#nous-research}
 
 The bundled `plugins/dashboard_auth/nous` plugin is **always installed** and auto-loaded. Because every sign-in is verified against Nous Portal and tied to your Nous account, **the Nous provider is the recommended option for exposing the Webapp over the public internet or a tunnel.**
 
-### Registering the Webapp (`hermes webapp register`)
+### Registering the Webapp (`pantheon webapp register`)
 
-For deployments with an approved Nous registration credential, run `hermes webapp register` on the host where the gateway runs. It creates or updates the Webapp's own OAuth client with Nous Portal and stores the registration in `<gateway_home>/webapp/sign-in-registration.json` — it never touches `HERMES_DASHBOARD_OAUTH_CLIENT_ID` in `.env`.
+For deployments with an approved Nous registration credential, run `pantheon webapp register` on the host where the gateway runs. It creates or updates the Webapp's own OAuth client with Nous Portal and stores the registration in `<gateway_home>/webapp/sign-in-registration.json` — it never touches `HERMES_DASHBOARD_OAUTH_CLIENT_ID` in `.env`.
 
 | Flag | Description |
 |------|-------------|
@@ -150,15 +150,15 @@ Examples:
 
 ```bash
 # Register for LAN / Tailscale access
-hermes webapp register --lan
-hermes webapp --host 0.0.0.0
+pantheon webapp register --lan
+pantheon webapp --host 0.0.0.0
 
 # Register behind an HTTPS reverse proxy or Cloudflare Tunnel
-hermes webapp register --public-url https://hermes.example.com
-hermes webapp --host 0.0.0.0
+pantheon webapp register --public-url https://hermes.example.com
+pantheon webapp --host 0.0.0.0
 
 # Auto-detect from existing webapp.public_url / webapp.host / LAN IP
-hermes webapp register
+pantheon webapp register
 ```
 
 Native Hermes Desktop's **Settings → Web Access** writes the same `<gateway_home>/webapp/sign-in-registration.json` file, so registrations created from the CLI and from Desktop stay in sync.
@@ -169,12 +169,12 @@ Open [`/local-dashboards`](https://portal.nousresearch.com/local-dashboards) in 
 
 ### Config and environment surface (hosted / container deploys)
 
-For hosted, container, Fly, Docker, or Nix provisioning — where you inject credentials declaratively instead of running `hermes webapp register` — the `nous` plugin also reads `dashboard.oauth` in `config.yaml` and the `HERMES_DASHBOARD_OAUTH_CLIENT_ID` environment variable (env wins when non-empty; empty env values are treated as unset):
+For hosted, container, Fly, Docker, or Nix provisioning — where you inject credentials declaratively instead of running `pantheon webapp register` — the `nous` plugin also reads `dashboard.oauth` in `config.yaml` and the `HERMES_DASHBOARD_OAUTH_CLIENT_ID` environment variable (env wins when non-empty; empty env values are treated as unset):
 
 ```yaml
 dashboard:
   oauth:
-    client_id: "agent:01HXYZ..."         # optional when registered via `hermes webapp register`
+    client_id: "agent:01HXYZ..."         # optional when registered via `pantheon webapp register`
     portal_url: ""                       # blank -> default production Portal
     token_leeway: 60                     # optional; seconds of JWT clock-skew tolerance
 ```
@@ -196,23 +196,23 @@ Sessions are HMAC-signed tokens minted by the server itself (no database, no ext
 Username/password protects a single shared credential with no external identity provider, MFA, or per-user accounts. Use it only on a **trusted LAN** or behind a **VPN** (such as Tailscale). For any internet-facing Webapp, use [Nous Research](#nous-research) or [Self-hosted OIDC](#self-hosted-oidc) instead.
 :::
 
-### Setting the password (`hermes webapp password`)
+### Setting the password (`pantheon webapp password`)
 
 ```bash
 # Interactive prompt (asks twice, never echoes the password)
-hermes webapp password --username admin
+pantheon webapp password --username admin
 
 # Non-interactive (scripts, containers, secret mounts)
-hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password
+pantheon webapp password --username admin --password-stdin < /run/secrets/webapp_password
 ```
 
-`hermes webapp password` writes `username`, an scrypt `password_hash` (never plaintext), and a signing `secret` (if missing) under `dashboard.basic_auth` in `config.yaml`, and re-enables the bundled `basic` plugin if `plugins.disabled` lists it. Restart the gateway afterward (`hermes gateway restart`) — the gateway reads credentials at startup, and starting with a new password invalidates all earlier sign-ins.
+`pantheon webapp password` writes `username`, an scrypt `password_hash` (never plaintext), and a signing `secret` (if missing) under `dashboard.basic_auth` in `config.yaml`, and re-enables the bundled `basic` plugin if `plugins.disabled` lists it. Restart the gateway afterward (`pantheon gateway restart`) — the gateway reads credentials at startup, and starting with a new password invalidates all earlier sign-ins.
 
 - `--username USERNAME` — username to sign in with (default: existing configured username, else `admin`). Spaces are refused.
 - `--password-stdin` — read the password from the first line of stdin (must be a pipe or file, not a terminal; UTF-8, max 1024 bytes, non-empty).
-- Add `-p <profile>` to configure a standalone agent's own gateway; agents multiplexed on the default gateway use the default home's sign-in (`hermes -p default webapp password`).
+- Add `-p <profile>` to configure a standalone agent's own gateway; agents multiplexed on the default gateway use the default home's sign-in (`pantheon -p default webapp password`).
 
-See [CLI Reference → `hermes webapp password`](../../reference/cli-commands.md#hermes-webapp-password) for exit codes and `.env` override behavior.
+See [CLI Reference → `pantheon webapp password`](../../reference/cli-commands.md#hermes-webapp-password) for exit codes and `.env` override behavior.
 
 ### Configuration and environment overrides
 
@@ -222,7 +222,7 @@ Like other providers, `basic` reads `config.yaml` (canonical) with non-empty env
 dashboard:
   basic_auth:
     username: admin
-    # Preferred — no plaintext at rest. Prefer `hermes webapp password`, or compute with:
+    # Preferred — no plaintext at rest. Prefer `pantheon webapp password`, or compute with:
     #   python -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('PW'))"
     password_hash: "scrypt$16384$8$1$...$..."
     # Or plaintext (hashed in-memory at load; less safe at rest):
@@ -240,7 +240,7 @@ dashboard:
 | `HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS` | `dashboard.basic_auth.session_ttl_seconds` | Access-token lifetime in seconds |
 
 :::caution Set an explicit `secret` for stable sessions
-When `secret` is empty, a random per-process key is generated, so **every session is logged out on restart**. `hermes webapp password` generates and saves a persistent `secret` automatically; if configuring via env vars in Docker or systemd, set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a real random value (e.g. `openssl rand -base64 32`) — never a literal unexpanded shell string.
+When `secret` is empty, a random per-process key is generated, so **every session is logged out on restart**. `pantheon webapp password` generates and saves a persistent `secret` automatically; if configuring via env vars in Docker or systemd, set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a real random value (e.g. `openssl rand -base64 32`) — never a literal unexpanded shell string.
 :::
 
 The `/auth/password-login` endpoint is rate-limited per client IP (default 10 attempts/minute → HTTP `429`) and returns a single generic `401 Invalid credentials` for both unknown users and wrong passwords, preventing username enumeration.
@@ -318,7 +318,7 @@ In your IdP, register an Authorization Code + PKCE (`S256`) client and add `<web
 
 ### Claims verification
 
-Every account your IdP admits acts as the machine owner ([one owner per Hermes](#one-owner-per-hermes)). Restrict the application to your own account in the IdP (for example Okta app assignment, Microsoft Entra "Assignment required", or a single-user Google Workspace assignment). Hermes warns at startup and in `hermes doctor` whenever `self-hosted` is configured because it cannot inspect your IdP's assignment rules.
+Every account your IdP admits acts as the machine owner ([one owner per Hermes](#one-owner-per-hermes)). Restrict the application to your own account in the IdP (for example Okta app assignment, Microsoft Entra "Assignment required", or a single-user Google Workspace assignment). Hermes warns at startup and in `pantheon doctor` whenever `self-hosted` is configured because it cannot inspect your IdP's assignment rules.
 
 The plugin verifies the OIDC **ID token** (`RS256` / `ES256`) against the discovered `jwks_uri`, pinning `iss` and `aud` to your configured `issuer` and `client_id`. Time claims (`exp`/`nbf`/`iat`) allow `id_token_leeway` seconds of clock skew (default `60`; `0` for strict verification; invalid values fail closed to `0`). Claims map onto the session as:
 
@@ -333,7 +333,7 @@ The access token is treated as opaque. Endpoint URLs must be HTTPS (loopback `ht
 
 ### Worked example: Keycloak
 
-[Keycloak](https://www.keycloak.org/) runs as a single dev container with standard OIDC discovery, making it quick to test end-to-end with `hermes webapp` on port `9120`.
+[Keycloak](https://www.keycloak.org/) runs as a single dev container with standard OIDC discovery, making it quick to test end-to-end with `pantheon webapp` on port `9120`.
 
 **1. Start Keycloak with a pre-configured realm.** Save `realm-hermes.json`:
 
@@ -386,11 +386,11 @@ Discovery is now live at `http://localhost:8080/realms/hermes/.well-known/openid
 **2. Configure the Webapp and start the gateway.** Loopback `http://` issuers are allowed for local testing (HTTPS is required for non-loopback issuers):
 
 ```bash
-hermes config set webapp.public_url http://localhost:9120
-hermes config set dashboard.oauth.provider self-hosted
-hermes config set dashboard.oauth.self_hosted.issuer http://localhost:8080/realms/hermes
-hermes config set dashboard.oauth.self_hosted.client_id hermes-webapp
-hermes webapp --host 0.0.0.0 --port 9120 --no-open
+pantheon config set webapp.public_url http://localhost:9120
+pantheon config set dashboard.oauth.provider self-hosted
+pantheon config set dashboard.oauth.self_hosted.issuer http://localhost:8080/realms/hermes
+pantheon config set dashboard.oauth.self_hosted.client_id hermes-webapp
+pantheon webapp --host 0.0.0.0 --port 9120 --no-open
 ```
 
 `webapp.public_url` tells the Webapp its callback URL is `http://localhost:9120/auth/callback` — matching the Keycloak client above — and `--host 0.0.0.0` restarts the gateway with the sign-in gate engaged.
@@ -402,8 +402,12 @@ hermes webapp --host 0.0.0.0 --port 9120 --no-open
 ## Public URL and trusted proxies {#public-url-and-trusted-proxies}
 
 :::important Use `webapp.public_url` — not `HERMES_DASHBOARD_PUBLIC_URL`
-The gateway Webapp reads **`webapp.public_url`** in `config.yaml`. It **never** reads `dashboard.public_url` or `HERMES_DASHBOARD_PUBLIC_URL` — those legacy settings apply only to the deprecated standalone `hermes dashboard` / `hermes serve` process. If you are moving behind a reverse proxy or tunnel, set `webapp.public_url` (or run `hermes webapp register --public-url https://...`, which sets it for you).
+The gateway Webapp reads **`webapp.public_url`** in `config.yaml`. It **never** reads `dashboard.public_url` or `HERMES_DASHBOARD_PUBLIC_URL` — those legacy settings apply only to the deprecated standalone `pantheon dashboard` / `pantheon serve` process. If you are moving behind a reverse proxy or tunnel, set `webapp.public_url` (or run `pantheon webapp register --public-url https://...`, which sets it for you).
 :::
+
+For the standalone `pantheon dashboard`, a proxy that rewrites `Host` must set
+`X-Forwarded-Host` (and `X-Forwarded-Proto` when terminating TLS) or you must configure
+`dashboard.public_url` for [browser writes and sign-out](./web-dashboard.md#cookie-writes-behind-a-reverse-proxy).
 
 When `webapp.public_url` is set:
 
@@ -440,8 +444,8 @@ dashboard:
 Tailscale Serve terminates tailnet-only HTTPS on `https://<machine>.<tailnet>.ts.net` while forwarding to loopback `127.0.0.1:9120`:
 
 ```bash
-hermes webapp register --public-url https://<machine>.<tailnet>.ts.net
-hermes webapp --host 127.0.0.1 --port 9120 --no-open
+pantheon webapp register --public-url https://<machine>.<tailnet>.ts.net
+pantheon webapp --host 127.0.0.1 --port 9120 --no-open
 tailscale serve --bg http://127.0.0.1:9120
 ```
 
@@ -473,7 +477,7 @@ All cookies use `Path=/`. The `Secure` flag is enabled whenever the Webapp is re
 ## Logout
 
 - **Single browser:** sign out from the Webapp UI (`POST /auth/logout`), which clears the session cookies and redirects to `/login` (and calls the provider's revocation hook when supported).
-- **Every browser at once:** run `hermes webapp --sign-out` on the host. It closes active Webapp sockets (including Agent Screen viewers), revokes one-use loopback links, and forces every browser logged in through the sign-in gate to sign in again. Native Hermes apps (Desktop / mobile) that signed in on their own stay signed in.
+- **Every browser at once:** run `pantheon webapp --sign-out` on the host. It closes active Webapp sockets (including Agent Screen viewers), revokes one-use loopback links, and forces every browser logged in through the sign-in gate to sign in again. Native Hermes apps (Desktop / mobile) that signed in on their own stay signed in.
 
 ## Audit log
 
@@ -506,8 +510,8 @@ Multiple providers can be registered side by side; `/login` lists all of them so
 Important provider hooks and flags:
 
 - **Logout & refresh replay:** Override `revoke_access_session(access_token=...)` when access tokens can outlive refresh tokens (logout passes the access-token cookie too). Set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation revoked by logout.
-- **Native-app bearer isolation:** Behind the Webapp sign-in gate, a standalone bearer token (`Authorization: Bearer` or WebSocket `?token=`) is accepted only when no browser login on that listener could hold it, preventing cookie tokens from bypassing `hermes webapp --sign-out`. Three classes qualify: tokens minted by that listener's `/auth/native/*` flow, the deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN` while `session-token` is enabled), and tokens issued directly by an IdP to a native app. For the last case, override `issued_to_native_app(token=...) -> bool` (only that same provider's `verify_session` may then accept the token; `/auth/native/refresh` refuses it; exceptions fail closed to `False`). The bundled Nous provider returns `True` for Portal machine passes (`hdk_` Desktop, `hmb_` mobile, or `act` claim derived from a Hermes install login) matching its portal URL and `client_id`, and `False` for browser (`acg_`) tokens.
-- **Single-account declaration:** Set `single_account = True` only when the provider itself can never admit more than one account. Left unset, Hermes surfaces the multi-account owner warning at startup, in `hermes doctor`, and in Desktop's **Web Access** pane ([one owner per Hermes](#one-owner-per-hermes)).
+- **Native-app bearer isolation:** Behind the Webapp sign-in gate, a standalone bearer token (`Authorization: Bearer` or WebSocket `?token=`) is accepted only when no browser login on that listener could hold it, preventing cookie tokens from bypassing `pantheon webapp --sign-out`. Three classes qualify: tokens minted by that listener's `/auth/native/*` flow, the deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN` while `session-token` is enabled), and tokens issued directly by an IdP to a native app. For the last case, override `issued_to_native_app(token=...) -> bool` (only that same provider's `verify_session` may then accept the token; `/auth/native/refresh` refuses it; exceptions fail closed to `False`). The bundled Nous provider returns `True` for Portal machine passes (`hdk_` Desktop, `hmb_` mobile, or `act` claim derived from a Hermes install login) matching its portal URL and `client_id`, and `False` for browser (`acg_`) tokens.
+- **Single-account declaration:** Set `single_account = True` only when the provider itself can never admit more than one account. Left unset, Hermes surfaces the multi-account owner warning at startup, in `pantheon doctor`, and in Desktop's **Web Access** pane ([one owner per Hermes](#one-owner-per-hermes)).
 
 ## Non-interactive (bearer-token) auth
 
@@ -521,7 +525,7 @@ A provider can accept **peer passes** (`supports_peer_pass = True` + `verify_pee
 
 - `/api/peer/<path>` forwards to the gateway API server on loopback and attaches the API server key; `/api/peer/p/<profile>/<path>` targets a specific agent (matching the API server's `/p/<profile>/` naming, where `hermes` is the default agent unless an agent has that name).
 - Permissions are scoped per route:
-  - `agents:message` covers what `hermes peer` uses in the agent's Bot Chat only (health, capabilities, finding/creating/reading Bot Chat, plain/streaming turns, and runs). Turns execute with the agent's tools (terminal included), so a messaging pass lets its holder ask the agent to perform tasks, while overriding model, system prompt, or history requires `agents:control`.
+  - `agents:message` covers what `pantheon peer` uses in the agent's Bot Chat only (health, capabilities, finding/creating/reading Bot Chat, plain/streaming turns, and runs). Turns execute with the agent's tools (terminal included), so a messaging pass lets its holder ask the agent to perform tasks, while overriding model, system prompt, or history requires `agents:control`.
   - `agents:control` includes messaging in any session plus run approvals, clarify/steer/resolve-unknown, session listing/fork/messages/model/rename/delete, scheduled jobs (which keep running after the pass expires), models/skills/toolsets, and chat completions/responses. Only `agents:control` may set or receive `X-Hermes-Session-Key`.
 - Every chat turn and run is attributed to the verified pass holder regardless of the request body.
 - Non-allowlisted paths (including `/api/cron/fire`, platform event intake, RoomLink grants, and `/health/detailed`) are never forwarded.
@@ -537,7 +541,7 @@ The bundled Nous provider verifies peer passes against the same Portal JWKS and 
 Check the running gateway and Webapp listener status:
 
 ```bash
-hermes webapp --status
+pantheon webapp --status
 ```
 
 Probe the public `/api/status` endpoint from any reachable machine to confirm the gate is active and lists the expected provider(s):
@@ -550,6 +554,6 @@ curl -s http://<host>:9120/api/status | jq '.auth_required, .auth_providers'
 
 - `auth_required: true` and your provider in `auth_providers` → the gate is active and ready.
 - `auth_required: false` → the Webapp is bound to loopback with no `webapp.public_url`.
-- `hermes webapp --status` reports the Webapp is off → read the printed reason (missing auth provider, invalid `webapp.public_url`, or port conflict), fix it, and run `hermes gateway restart`.
+- `pantheon webapp --status` reports the Webapp is off → read the printed reason (missing auth provider, invalid `webapp.public_url`, or port conflict), fix it, and run `pantheon gateway restart`.
 
 After signing in through the browser (or with a token), `GET /api/auth/me` returns the verified session identity and provider name.

@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.redaction.cut import clean_cut, hidden_head
+
 logger = logging.getLogger(__name__)
 
 LIVE_RETENTION_DAYS = 7
@@ -64,6 +66,7 @@ def _one_line(text: Any, limit: int) -> str:
     """Collapse to a single line and truncate with an elided-chars note."""
     s = " ".join(str(text or "").split())
     if len(s) > limit:
+        limit = clean_cut(s, limit, _redact, keep="head")  # the caller hides the line's secrets
         s = s[:limit] + f" …(+{len(s) - limit} chars)"
     return s
 
@@ -253,6 +256,11 @@ def create_live_transcripts(
         # Same id shape as async_delegation's so the dir name matches the handle.
         deleg_id = delegation_id or f"deleg_{uuid.uuid4().hex[:8]}"
         root = live_transcript_root(home)
+        try:
+            (root / deleg_id).mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            # The ID stays for the admission check; the files stay with the call that created them.
+            return deleg_id, [None] * n, []
         made = [LiveTranscriptWriter(deleg_id, i, str(t.get("goal", "")),
                                      context=t.get("context") or context, root=root)
                 for i, t in enumerate(task_list)]
@@ -279,7 +287,7 @@ def _write_manifest(delegation_id: str, task_list: list[dict[str, Any]],
             "tasks": [{
                 "index": i,
                 # Same mounted dir as the .log files, so the goal needs the same redaction.
-                "goal": _redact(str(t.get("goal", ""))[:500]),
+                "goal": hidden_head(str(t.get("goal", "")), 500, _redact),
                 "log": paths[i] if i < len(paths) else None,
                 "status": "running"} for i, t in enumerate(task_list)]})
 

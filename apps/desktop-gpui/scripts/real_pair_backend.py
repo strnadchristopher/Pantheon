@@ -111,6 +111,8 @@ class Model(BaseHTTPRequestHandler):
             return self._complete(body, text)
         typed = _typed(last)
         settings = control("model.json", {})
+        if isinstance(settings, list):  # one script a turn: the first whose ``when`` is in the typed text
+            settings = next((rule for rule in settings if rule["when"] in typed), {})
         delay = float(settings.get("delay", 0.0))
         if "take your time" in typed.casefold():
             delay = max(delay, float(settings.get("slow_delay", 8.0)))
@@ -118,7 +120,42 @@ class Model(BaseHTTPRequestHandler):
         # A scripted reply (``model.json`` ``reply``), streamed in ``chunk`` -character deltas when set.
         if settings.get("reply"):
             reply = settings["reply"]
+        # Scripted tool calls (``model.json`` ``calls``: ``[[name, arguments], ...]``), one a step, then the reply.
+        done = []
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                break
+            if message.get("role") == "tool":
+                done.insert(0, _text(message.get("content")))
+        # With ``when``, only the turn whose typed text holds it makes them.
+        calls = (settings.get("calls") or []) if settings.get("when", "") in typed else []
+        if len(done) < len(calls) and body.get("stream"):
+            return self._call(body, *calls[len(done)], len(done))
+        if done:
+            record("model-calls.jsonl", {"kind": "tools", "last_user": last, "results": done})
+            made = re.search(r'"report": "([^"]+)"', done[-1].replace('\\"', '"'))
+            reply = reply.replace("{report}", made.group(1) if made else "")
         return self._complete(body, reply, delay, int(settings.get("chunk") or 0))
+
+    def _call(self, body: dict, name: str, arguments: dict, index: int) -> None:
+        """Stream one tool call; a tool the request only lists in its catalog goes through ``tool_call``."""
+        offered = {(tool.get("function") or {}).get("name") for tool in body.get("tools") or []}
+        if name not in offered and "tool_call" in offered:
+            name, arguments = "tool_call", {"calls": [{"name": name, "arguments": arguments}]}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        call = {"index": 0, "id": f"call-{time.time_ns()}-{index}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}
+        for delta, finish in (({"role": "assistant", "content": None, "tool_calls": [call]}, None), ({}, "tool_calls")):
+            payload = {"id": "fake-1", "object": "chat.completion.chunk", "created": int(time.time()),
+                       "model": body.get("model") or "fake",
+                       "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
 
     def _complete(self, body: dict, text: str, delay: float = 0.0, chunk_chars: int = 0) -> None:
         created, model = int(time.time()), body.get("model") or "fake"
@@ -245,6 +282,21 @@ def install_fakes(port: int) -> None:
     helper_model.set_backend(helper)
 
 
+def hold_turn_store() -> None:
+    """While ``hold-store.json`` holds text a new turn's message contains, that turn waits before storing it."""
+    from agent import turn_context
+    store = turn_context._persist_turn_start
+
+    def held(agent, messages, *args, **kwargs):
+        said = next((_text(m.get("content")) for m in reversed(messages) if m.get("role") == "user"), "")
+        deadline = time.monotonic() + 120
+        while (text := control("hold-store.json", "")) and text in said and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return store(agent, messages, *args, **kwargs)
+
+    turn_context._persist_turn_start = held
+
+
 def write_home(port: int) -> None:
     import yaml
     from hermes_cli import fork_subscriptions as subscriptions
@@ -284,6 +336,7 @@ def main() -> int:
     spawn_context_thread(server.serve_forever, name="real-pair-model").start()
     write_home(port)
     install_fakes(port)
+    hold_turn_store()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
     ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))

@@ -8,7 +8,7 @@ sidebar_position: 2
 # Tool Gateway
 
 
-For a deployment with hosted tool access, supply the operator-issued `TOOL_GATEWAY_USER_TOKEN` in the owning profile's `.env`. Use `hermes tools` and each tool's settings to choose which backends the profile uses.
+For a deployment with hosted tool access, supply the operator-issued `TOOL_GATEWAY_USER_TOKEN` in the owning profile's `.env`. Use `pantheon tools` and each tool's settings to choose which backends the profile uses.
 
 `NOUS_API_KEY` configures public model inference independently. Direct tool backends use their own credentials.
 
@@ -36,7 +36,7 @@ Manage accounts in any of these places:
 
 - The desktop app's **Connectors** page.
 - The TUI: `/connectors` (see [Slash Commands](../../reference/slash-commands.md#tools--skills)).
-- The CLI: `hermes connectors` (see [CLI Commands](../../reference/cli-commands.md#hermes-connectors)).
+- The CLI: `pantheon connectors` (see [CLI Commands](../../reference/cli-commands.md#hermes-connectors)).
 - [Nous Portal](https://portal.nousresearch.com).
 
 ---
@@ -47,7 +47,7 @@ Use these settings when configuring hosted tools directly in `config.yaml`.
 
 ### One selection key per tool category
 
-Each tool category has a single provider-selection key, written by the `hermes tools` picker (or the desktop GUI). Picking the **Nous Subscription** row stores the value `nous`, which routes that category through the managed Tool Gateway. Picking a BYOK row stores the vendor name (`fal`, `openai`, `firecrawl`, `browser-use`, ...), which goes direct with your own credentials:
+Each tool category has a single provider-selection key, written by the `pantheon tools` picker (or the desktop GUI). Picking the **Nous Subscription** row stores the value `nous`, which routes that category through the managed Tool Gateway. Picking a BYOK row stores the vendor name (`fal`, `openai`, `firecrawl`, `browser-use`, ...), which goes direct with your own credentials:
 
 ```yaml
 web:
@@ -69,15 +69,15 @@ browser:
 The runtime **always uses the stored selection** — credential presence never selects or reroutes a category. A `FAL_KEY` sitting in `.env` is ignored while `image_gen.provider: nous`; conversely, `image_gen.provider: fal` with no `FAL_KEY` set produces a clear error instead of silently falling back to the gateway:
 
 ```
-image_gen is configured to use fal (set via hermes tools), but FAL_KEY is not set. Run 'hermes tools' to change it.
+image_gen is configured to use fal (set via pantheon tools), but FAL_KEY is not set. Run 'pantheon tools' to change it.
 ```
 
-Categories you have **never configured** (no selection key ever written) autodetect from available credentials, same as before. But once a selection exists, adding a key to `.env` does not change the route — only `hermes tools` (or editing the selection key) does.
+Categories you have **never configured** (no selection key ever written) autodetect from available credentials, same as before. But once a selection exists, adding a key to `.env` does not change the route — only `pantheon tools` (or editing the selection key) does.
 
 ### Switching back to your own keys
 
 ```bash
-hermes tools    # pick the tool → choose a direct provider (e.g. Firecrawl)
+pantheon tools    # pick the tool → choose a direct provider (e.g. Firecrawl)
 ```
 
 Or set the selection key directly:
@@ -97,11 +97,11 @@ web:
   extract_backend: nous       # the Nous Tool Gateway (managed Firecrawl)
 ```
 
-Picking **Nous Subscription** for the whole tool (or running `hermes tools`) clears both per-capability keys, so search and extract both go back through the gateway.
+Picking **Nous Subscription** for the whole tool (or running `pantheon tools`) clears both per-capability keys, so search and extract both go back through the gateway.
 
 ### Legacy `use_gateway` flag (deprecated)
 
-Older Hermes versions used a per-tool `use_gateway: true` boolean to route through the gateway. That flag is **legacy**: it is never written anymore, and the `hermes tools` picker removes it from a category's config when it rewrites the selection. Old configs that still contain `use_gateway: true` are interpreted at read time as the `nous` selection, so existing setups keep working. Don't set `use_gateway` in new configs — select the provider in `hermes tools` instead.
+Older Hermes versions used a per-tool `use_gateway: true` boolean to route through the gateway. That flag is **legacy**: it is never written anymore, and the `pantheon tools` picker removes it from a category's config when it rewrites the selection. Old configs that still contain `use_gateway: true` are interpreted at read time as the `nous` selection, so existing setups keep working. Don't set `use_gateway` in new configs — select the provider in `pantheon tools` instead.
 
 ### Self-hosted gateway (advanced)
 

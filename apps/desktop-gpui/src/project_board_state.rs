@@ -490,21 +490,23 @@ impl Boards {
 impl Workspace {
     /// Older gateways have no `projects.board.delete`: they get no Delete.
     pub(crate) fn board_delete_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == "project-board-delete-v1")
-        })
+        self.has_capability("project-board-delete-v1")
     }
 
     pub(crate) fn board_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == "project-board-v1")
-        })
+        self.has_capability("project-board-v1")
+    }
+
+    /// Whether to draw boards: through an outage, what the lost connection offered.
+    pub(crate) fn board_shown(&self) -> bool {
+        self.board_supported()
+            || self.runtime.is_none()
+                && self.held_runtime.as_ref().is_some_and(|runtime| {
+                    runtime
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == "project-board-v1")
+                })
     }
 
     pub(crate) fn board_open(&self) -> bool {
@@ -523,14 +525,16 @@ impl Workspace {
     pub(crate) fn is_board_tile(&self, key: u64) -> bool {
         self.boards.tile == Some(key)
             || self.boards.pm.tile == Some(key)
+            || self.job_chat.owns(key)
             || self.boards.retired.contains(&key)
     }
 
-    /// The tiles the layout arranges: the board's own chat is never one.
-    fn layout_tiles(&self) -> impl Iterator<Item = &Tile> {
+    /// The tiles the layout arranges: the board's own chat is never one, nor is Oracle.
+    pub(super) fn layout_tiles(&self) -> impl Iterator<Item = &Tile> {
+        let oracle = self.oracle_key();
         self.tabs
             .iter()
-            .filter(|tile| !self.is_board_tile(tile.key))
+            .filter(move |tile| !self.is_board_tile(tile.key) && oracle != Some(tile.key))
     }
 
     pub(crate) fn layout_count(&self) -> usize {
@@ -553,9 +557,8 @@ impl Workspace {
         if let Some(key) = self.oracle_stage_key() {
             return key;
         }
-        if self.is_board_tile(self.active)
-            || (self.boards.open && self.boards.shown == Some(self.active))
-        {
+        let active = self.active_under_job_chat();
+        if self.is_board_tile(active) || (self.boards.open && self.boards.shown == Some(active)) {
             if let Some(saved) = &self.boards.saved
                 && self
                     .tabs
@@ -568,7 +571,7 @@ impl Workspace {
                 return *key;
             }
         }
-        self.active
+        active
     }
 
     pub(crate) fn stage_tile(&self) -> &Tile {
@@ -637,7 +640,7 @@ impl Workspace {
             );
         }
         if self.boards.project.as_deref() != Some(project.as_str()) {
-            self.close_board_panel(window, cx);
+            self.close_board_panel(cx);
             // Each project has its own Project Manager.
             self.drop_manager_tile(cx);
             self.boards.pm.switch_project();
@@ -674,7 +677,7 @@ impl Workspace {
         if !self.boards.open {
             return;
         }
-        self.close_board_panel(window, cx);
+        self.close_board_panel(cx);
         self.drop_manager_tile(cx);
         self.boards.pm.split.leave();
         self.boards.closing = None;
@@ -737,12 +740,13 @@ impl Workspace {
     }
 
     /// Keep the current panel or layout tile active if it still exists.
-    fn settle_active(&mut self) {
+    pub(super) fn settle_active(&mut self) {
         if self.tabs.iter().any(|tile| {
             tile.key == self.active
                 && (!self.is_board_tile(tile.key)
                     || self.boards.shown == Some(tile.key)
-                    || self.manager_key() == Some(tile.key))
+                    || self.manager_key() == Some(tile.key)
+                    || self.is_job_chat(tile.key))
         }) {
             return;
         }
@@ -752,8 +756,9 @@ impl Workspace {
             .saved
             .as_ref()
             .map(|saved| saved.active)
-            .filter(|key| keys.contains(key))
+            .filter(|key| keys.contains(key) || self.oracle_key() == Some(*key))
             .or_else(|| keys.first().copied())
+            .or_else(|| self.oracle_key())
         {
             self.active = key;
         }
@@ -762,12 +767,7 @@ impl Workspace {
     // --- the panel ---------------------------------------------------------------
 
     /// Show one card in the panel: its text (To Do) or its real chat.
-    pub(crate) fn open_board_card(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_board_card(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(project) = self.boards.project.clone() else {
             return;
         };
@@ -805,7 +805,6 @@ impl Workspace {
         }
         self.sync_board_panel(cx);
         self.focus_board_panel();
-        let _ = window;
         cx.notify();
     }
 
@@ -819,9 +818,8 @@ impl Workspace {
         });
     }
 
-    /// A new To Do item at the top of To Do, open in the panel.
     /// Close the panel. Its text and chat draft are kept; the card keeps focus.
-    pub(crate) fn close_board_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_board_panel(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.boards.panel.take() else {
             return;
         };
@@ -847,7 +845,6 @@ impl Workspace {
             FocusNext::Card(panel.card.clone())
         });
         self.boards.closing = Some(panel);
-        let _ = window;
         cx.notify();
     }
 
@@ -1210,6 +1207,8 @@ impl Workspace {
                 || tile.outbox.first().is_some_and(|entry| {
                     entry.delivery == hermes_desktop_gpui::drafts::OutboxDelivery::Sending
                 });
+            // Any text at all: moving between cards must not lose a word just begun. Text not
+            // worth saving waits in memory only; it is never listed or written to disk.
             let keep = tile.submission.recovery().is_some()
                 || tile.optimistic.as_ref().is_some_and(|send| send.visible())
                 || !tile.draft.read(cx).text.is_empty()
@@ -1265,18 +1264,16 @@ impl Workspace {
         }
     }
 
-    /// Room for one more parked draft: the oldest board-parked one gives way.
-    fn make_parking_room(&mut self) -> bool {
+    /// Room for one more parked draft: the oldest one not worth saving gives way.
+    pub(super) fn make_parking_room(&mut self) -> bool {
         if self.parked_drafts.len() < 32 {
             return true;
         }
-        if let Some(index) = self.parked_drafts.iter().position(|draft| {
-            draft.board
-                && draft.text.is_empty()
-                && draft.unsettled.is_none()
-                && draft.optimistic.is_none()
-                && draft.outbox.is_empty()
-        }) {
+        if let Some(index) = self
+            .parked_drafts
+            .iter()
+            .position(|draft| !draft.worth_saving())
+        {
             self.parked_drafts.remove(index);
             return true;
         }
@@ -1587,13 +1584,8 @@ impl Workspace {
     }
 
     /// A card's own Merge…: its panel opens on the same confirmation the panel's button shows.
-    pub(crate) fn merge_from_card(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_board_card(id.clone(), window, cx);
+    pub(crate) fn merge_from_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_board_card(id.clone(), cx);
         self.begin_merge(id, cx);
     }
 
@@ -2374,9 +2366,9 @@ impl Workspace {
     }
 
     /// The connection dropped: nothing in flight will answer.
-    pub(super) fn board_disconnected(&mut self) {
+    pub(super) fn board_disconnected(&mut self, cx: &mut Context<Self>) {
         self.manager_disconnected();
-        self.oracle_disconnected();
+        self.oracle_disconnected(cx);
         self.boards.listing = None;
         self.boards.files.disconnected();
         self.boards.relist = false;
@@ -2435,8 +2427,8 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|id| self.pantheon.project(id).is_none());
         // Its project was deleted, Classic took over, or the gateway is gone
-        // (a brief reconnect keeps the board).
-        let gone = !matches!(self.boot, Boot::Ready | Boot::Reconnecting);
+        // (an outage keeps the board).
+        let gone = self.boot != Boot::Ready && !self.link_lost();
         if self.boards.open
             && (deleted
                 || self.classic
@@ -2703,7 +2695,7 @@ impl Workspace {
             return true;
         }
         if self.boards.panel.is_some() {
-            self.close_board_panel(window, cx);
+            self.close_board_panel(cx);
         } else {
             self.close_board(window, cx);
         }

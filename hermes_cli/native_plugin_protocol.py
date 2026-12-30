@@ -1,6 +1,7 @@
 """Native UI discovery and bounded worker execution. No plugin imports in the gateway."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import sys
 import tempfile
 from typing import Any
 
-from utils import fast_safe_load
+from utils import load_yaml_file_readonly
 
 LIMIT = 512 * 1024
 TIMEOUT = 3.0
@@ -29,7 +30,7 @@ def descriptor(directory: Path, key: str) -> dict[str, Any] | None:
     if not manifest.is_file() or manifest.stat().st_size > 64 * 1024:
         return None
     try:
-        raw = fast_safe_load(manifest.read_text(encoding='utf-8-sig')) or {}
+        raw = load_yaml_file_readonly(manifest) or {}  # every list poll asks; shared, so copy what leaves
         spec = raw.get('native_ui')
         if not isinstance(spec, dict) or type(spec.get('version')) is not int or spec['version'] != 1:
             return None
@@ -71,7 +72,8 @@ def descriptor(directory: Path, key: str) -> dict[str, Any] | None:
                        or not isinstance(route.get('path'), str) for route in routes)):
             return None
         return {'version': 1, 'id': native_id(key), 'name': str(raw.get('label') or raw.get('name') or key)[:120],
-                'contributions': contributions, 'poll_interval': interval, 'routes': routes, 'entry': entry}
+                'contributions': copy.deepcopy(contributions), 'poll_interval': interval,
+                'routes': copy.deepcopy(routes), 'entry': entry}
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 

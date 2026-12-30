@@ -57,6 +57,23 @@ def test_cmd_list_plain_compact_output(monkeypatch, capsys):
     assert "Search" not in out  # plain mode stays compact, no descriptions
 
 
+def test_cmd_list_marks_a_removed_plugin_once_per_line(monkeypatch, capsys):
+    from hermes_cli import plugins_cmd_catalog
+
+    entries = [("recalled", "1.0.0", "Recalled", "git", None, "recalled")]
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: entries)
+    monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: set())
+    monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: set())
+    monkeypatch.setattr(plugins_cmd_catalog, "resolved_removed_entries", list)
+    monkeypatch.setattr(plugins_cmd_catalog, "removed_annotation", lambda *_args: "malware")
+
+    plugins_cmd.cmd_list(_args())
+
+    out = capsys.readouterr().out
+    assert "recalled ✗" in out  # the table row
+    assert "✗ recalled was removed from the plugin catalog: malware" in out
+
+
 def test_discover_all_plugins_includes_entrypoint_plugins(monkeypatch, tmp_path):
     bundled_dir = tmp_path / "bundled"
     user_dir = tmp_path / "user"

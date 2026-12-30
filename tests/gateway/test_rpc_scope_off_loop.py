@@ -107,6 +107,7 @@ def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
     live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
     authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
     monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
+    monkeypatch.setattr(session_ancillary, "_home_subagents", lambda *a: None)  # persistence=None
     monkeypatch.setattr(session_ancillary, "control_snapshot", snapshot or (lambda authority, ref: {"revision": "r1"}))
     ref = SimpleNamespace(session_id="s1", profile_id="fixture")
     return session_ancillary, SimpleNamespace(authority=authority), ref, lock

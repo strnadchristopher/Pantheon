@@ -43,8 +43,20 @@ def prompt_cap_reached(agent, tokens):
     return type(cap) is int and 0 < cap <= tokens
 
 
-def should_compact(agent, engine, tokens):
-    if engine.should_compress(tokens):
+def cap_overrides_deferral(agent, engine, tokens):
+    """The cap beats "wait for real usage", except right after a compaction or a restored native checkpoint:
+    that estimate can be opaque ciphertext, so the provider prices one request first."""
+    return getattr(engine, "awaiting_real_usage_after_compression", False) is not True and prompt_cap_reached(agent, tokens)
+
+
+def should_compact(agent, engine, tokens, *, ignore_cooldown=False):
+    """``ignore_cooldown`` (provider-proven overflow) keeps the gate open through a summary cooldown or
+    rapid-refill pause, for engines whose ``should_compress`` accepts it."""
+    from agent.context_compressor_summary import accepts_keyword_argument
+    if ignore_cooldown and accepts_keyword_argument(engine.should_compress, "ignore_cooldown"):
+        if engine.should_compress(tokens, ignore_cooldown=True):
+            return True
+    elif engine.should_compress(tokens):
         return True
     # A plugin can choose an earlier trigger and report reasons to defer.
     from agent.context_engine import ContextEngine

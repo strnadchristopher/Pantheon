@@ -76,6 +76,12 @@ async def test_two_clients_share_one_active_list_pushed_on_every_change(tmp_path
             with sqlite3.connect(tmp_path / 'state.db') as db:
                 held = json.loads(db.execute("SELECT value FROM state_meta WHERE key='active_chats.v1'").fetchone()[0])
             assert [item['id'] for item in held['items']] == [second] and held['revision'] == revision
+            # Every client is told which chat a person closed, also one that was away and reads the list later.
+            assert pushed(env.frames)[-1]['closed'] == [first]
+            assert (await rpc(env.viewer, 'session.active_chats'))['closed'] == [first]
+            # Opening it anywhere takes it back.
+            assert (await rpc(env.viewer, 'session.active_chats.add', session_id=first))['closed'] == []
+            assert pushed(phone_frames)[-1]['closed'] == []
         finally:
             await phone.close()
 
@@ -179,8 +185,23 @@ async def test_deleting_or_archiving_a_chat_takes_it_out_of_active_everywhere(tm
             await rpc(env.viewer, 'session.mutate', session_id=archived, request_id='archive',
                       expected_revision=row.runtime_revision, operation='archive', payload={'archived': True})
             assert ids(pushed(phone_frames)[-1]) == [kept]
+            # Nobody closed it: a client still showing it keeps showing it.
+            assert pushed(phone_frames)[-1]['closed'] == []
         finally:
             await phone.close()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chat_read_from_the_archive_is_not_closed_again(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = chat(env, 'read-again', {'role': 'user', 'content': 'Read me later'})
+        await rpc(env.viewer, 'session.active_chats.add', session_id=sid)
+        await rpc(env.viewer, 'session.active_chats.remove', session_id=sid)
+        row = env.store.sessions.get(sid)
+        await rpc(env.viewer, 'session.mutate', session_id=sid, request_id='archive',
+                  expected_revision=row.runtime_revision, operation='archive', payload={'archived': True})
+        opened = await rpc(env.viewer, 'session.active_chats.add', session_id=sid)
+        assert (ids(opened), opened['closed']) == ([], [])
 
 
 @pytest.mark.asyncio

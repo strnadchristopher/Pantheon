@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -47,7 +48,7 @@ class StablePublicationTest(unittest.TestCase):
                 'case "$*" in\n'
                 '  "api repos/"*"git/ref/heads/main"*) echo "$GITHUB_SHA" ;;\n'
                 '  "api --paginate "*) echo "[]" ;;\n'
-                '  "release create "*) cp latest.json "$FIXTURE_PUBLISHED" ;;\n'
+                '  "release create "*) cp latest.json "$FIXTURE_PUBLISHED"; cp notes.md "$FIXTURE_PUBLISHED.notes"; echo "$*" > "$FIXTURE_PUBLISHED.args" ;;\n'
                 '  *) exit 91 ;;\n'
                 'esac\n',
                 encoding="utf-8",
@@ -96,6 +97,13 @@ class StablePublicationTest(unittest.TestCase):
             self.assertEqual(manifest["commit"], SHA)
             self.assertEqual(manifest["channel"], "stable")
             self.assertCountEqual(manifest["assets"], ("linux-x64-gpui", "win32-x64-gpui"))
+            cargo = tomllib.loads((ROOT / "apps/desktop-gpui/Cargo.toml").read_text(encoding="utf-8"))
+            version = cargo["package"]["version"]
+            args = Path(f"{published}.args").read_text(encoding="utf-8")
+            self.assertIn(f"release create fork-{BUILD} ", args)
+            self.assertIn(f"--title Pantheon {version} ", args)
+            notes = Path(f"{published}.notes").read_text(encoding="utf-8")
+            self.assertIn(f"Pantheon {version} stable, build {BUILD}, commit {SHA}.", notes)
 
 
 if __name__ == "__main__":

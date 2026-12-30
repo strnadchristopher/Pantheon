@@ -607,7 +607,7 @@ export default function CronPage() {
   });
 
   // Skills installed in the profile a job will run under, for the
-  // attach-skill selector (parity with `hermes cron edit --add-skill`).
+  // attach-skill selector (parity with `pantheon cron edit --add-skill`).
   // Keyed on the create-modal profile; the edit modal reuses the list —
   // a job's current skills are always shown even if not in it.
   const [availableSkills, setAvailableSkills] = useState<SkillInfo[]>([]);
@@ -709,7 +709,7 @@ export default function CronPage() {
       api.getModelOptions(resourceProfile).catch(() => null),
     ]).then(([skills, toolsets, options]) => {
       if (cancelled) return;
-      setAvailableSkills([...skills].sort((a, b) => a.name.localeCompare(b.name)));
+      setAvailableSkills(skills.filter((s) => !s.revoked).sort((a, b) => a.name.localeCompare(b.name)));
       setAvailableToolsets([...toolsets].sort((a, b) => a.name.localeCompare(b.name)));
       setModelOptions(options);
     });

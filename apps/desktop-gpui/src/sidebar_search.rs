@@ -4,6 +4,7 @@
 //! the ordinary list. Pinned chats that match lead the results.
 use super::Workspace;
 use crate::{
+    editor::Editor,
     probe,
     shell_widgets::tooltip_with,
     theme::Palette,
@@ -16,6 +17,26 @@ use std::time::Duration;
 const SEARCH_AFTER: Duration = Duration::from_millis(220);
 const QUERY_CHARS: usize = 200;
 
+/// The sidebar's own search field: typing searches every stored chat on the gateway and the list
+/// shows the results in place.
+pub(crate) struct SidebarSearch {
+    pub(crate) input: Entity<Editor>,
+    /// The query the sidebar's results answer ("" shows the ordinary list).
+    query: String,
+    /// Counts edits, so only the last one asks the gateway.
+    token: u64,
+}
+
+impl SidebarSearch {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            input: cx.new(|cx| Editor::new(cx, "Search chats", true)),
+            query: String::new(),
+            token: 0,
+        }
+    }
+}
+
 /// What the field's text asks for: trimmed and bounded; empty shows the ordinary list.
 pub(crate) fn sidebar_query(text: &str) -> String {
     text.trim().chars().take(QUERY_CHARS).collect()
@@ -23,27 +44,27 @@ pub(crate) fn sidebar_query(text: &str) -> String {
 
 impl Workspace {
     pub(super) fn sidebar_search_changed(&mut self, cx: &mut Context<Self>) {
-        let editor = self.sidebar_search.read(cx);
+        let editor = self.sidebar_search.input.read(cx);
         if editor.is_composing() {
             return;
         }
         let query = sidebar_query(&editor.text);
-        if query == self.sidebar_query {
+        if query == self.sidebar_search.query {
             return;
         }
-        self.sidebar_query = query.clone();
-        self.sidebar_search_token += 1;
+        self.sidebar_search.query = query.clone();
+        self.sidebar_search.token += 1;
         cx.notify();
         if query.is_empty() {
             return;
         }
-        let token = self.sidebar_search_token;
+        let token = self.sidebar_search.token;
         let generation = self.connection;
         cx.spawn(async move |app, cx| {
             cx.background_executor().timer(SEARCH_AFTER).await;
             let _ = app.update(cx, |app, cx| {
                 // Only the newest text asks, and only on the connection it was typed for.
-                if app.sidebar_search_token == token && app.connection == generation {
+                if app.sidebar_search.token == token && app.connection == generation {
                     app.run_history_search(Some(query), false, cx);
                 }
             });
@@ -53,16 +74,16 @@ impl Workspace {
 
     /// Whether the list shows search results now.
     pub(crate) fn sidebar_searching(&self) -> bool {
-        !self.sidebar_query.is_empty()
+        !self.sidebar_search.query.is_empty()
     }
 
     pub(crate) fn clear_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_search.update(cx, |editor, cx| {
+        self.sidebar_search.input.update(cx, |editor, cx| {
             editor.set_text(String::new(), cx);
             editor.focus.focus(window);
         });
-        self.sidebar_query.clear();
-        self.sidebar_search_token += 1;
+        self.sidebar_search.query.clear();
+        self.sidebar_search.token += 1;
         cx.notify();
     }
 
@@ -72,7 +93,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        crate::ui::tint_editor(&self.sidebar_search, palette, cx);
+        crate::ui::tint_editor(&self.sidebar_search.input, palette, cx);
         let searching = self.sidebar_searching();
         row()
             .id("sidebar-search")
@@ -90,7 +111,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .child(self.sidebar_search.clone()),
+                    .child(self.sidebar_search.input.clone()),
             )
             .when(searching, |field| {
                 field.child(
@@ -131,15 +152,18 @@ impl Workspace {
                 .text_size(px(12.))
                 .into_any_element()
         };
-        let current = self.history_query == self.sidebar_query;
-        if !current || (self.history_loading && self.history_rows.is_empty()) {
+        let current = self.history.query == self.sidebar_search.query;
+        if !current || (self.history.loading && self.history.rows.is_empty()) {
             return vec![note("Searching…".into())];
         }
-        if let Some(error) = &self.history_error {
+        if let Some(error) = &self.history.error {
             return vec![note(format!("Search failed. {error}"))];
         }
-        if self.history_rows.is_empty() {
-            return vec![note(format!("No chats match “{}”.", self.sidebar_query))];
+        if self.history.rows.is_empty() {
+            return vec![note(format!(
+                "No chats match “{}”.",
+                self.sidebar_search.query
+            ))];
         }
         let mut rows = vec![
             muted("Results", palette)
@@ -162,12 +186,12 @@ impl Workspace {
         cx: &App,
     ) -> serde_json::Value {
         serde_json::json!({
-            "text": self.sidebar_search.read(cx).text,
-            "query": self.sidebar_query,
-            "current": self.history_query == self.sidebar_query,
-            "loading": self.history_loading,
-            "results": self.history_rows.len(),
-            "focused": self.sidebar_search.read(cx).focus.is_focused(window),
+            "text": self.sidebar_search.input.read(cx).text,
+            "query": self.sidebar_search.query,
+            "current": self.history.query == self.sidebar_search.query,
+            "loading": self.history.loading,
+            "results": self.history.rows.len(),
+            "focused": self.sidebar_search.input.read(cx).focus.is_focused(window),
         })
     }
 }

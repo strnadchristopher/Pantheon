@@ -12,7 +12,7 @@ description: "跨所有平台的文字转语音与语音消息转录"
 Hermes Agent 支持跨所有消息平台的文字转语音（TTS）输出和语音消息转录（STT）。
 
 :::tip Nous 订阅用户
-使用 `hermes model` 配置模型，使用 `hermes tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
+使用 `pantheon model` 配置模型，使用 `pantheon tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
 :::
 
 ## 文字转语音（TTS）
@@ -186,7 +186,7 @@ tts:
 
 Piper 是来自 Open Home Foundation（Home Assistant 维护者）的快速本地神经网络 TTS 引擎。它完全在 CPU 上运行，支持 **44 种语言**的预训练声音，无需 API 密钥。
 
-**通过 `hermes tools` 安装** → Voice & TTS → Piper。Hermes 通过 PM 请求 `piper` extra，平台限制仍然适用。
+**通过 `pantheon tools` 安装** → Voice & TTS → Piper。Hermes 通过 PM 请求 `piper` extra，平台限制仍然适用。
 
 **切换至 Piper：**
 
@@ -317,7 +317,7 @@ tts:
 | 两三个通过 shell 管道串联的 CLI | **命令提供商** |
 | 仅有 Python SDK，没有 CLI | **插件** |
 | 你希望分块投递的流式字节（生成中的语音气泡） | **插件**（覆盖 `stream()`） |
-| `hermes setup` 使用的声音列表 API | **插件**（覆盖 `list_voices()`） |
+| `pantheon setup` 使用的声音列表 API | **插件**（覆盖 `list_voices()`） |
 | OAuth 刷新流程（非静态 bearer token） | **插件** |
 
 内置提供商始终优先，命令提供商优先于同名插件——因此插件可以安全地注册任何非内置名称，无需担心覆盖现有配置。
@@ -370,15 +370,15 @@ def register(ctx):
     ctx.register_tts_provider(MyTTSProvider())
 ```
 
-启用它（`hermes plugins enable my-tts`），将 `tts.provider` 指向它（在 `config.yaml` 中设置 `tts.provider: my-tts`），`text_to_speech` 工具将通过你的插件路由。
+启用它（`pantheon plugins enable my-tts`），将 `tts.provider` 指向它（在 `config.yaml` 中设置 `tts.provider: my-tts`），`text_to_speech` 工具将通过你的插件路由。
 
 #### 可选 hook
 
 在你的提供商类上覆盖以下方法以获得更丰富的集成：
 
-- `list_voices()` → 返回 `{id, display, language, gender, preview_url}` 字典列表，显示在 `hermes tools` 中。
+- `list_voices()` → 返回 `{id, display, language, gender, preview_url}` 字典列表，显示在 `pantheon tools` 中。
 - `list_models()` → 返回 `{id, display, languages, max_text_length}` 字典列表。
-- `get_setup_schema()` → 返回 `{name, badge, tag, env_vars: [{key, prompt, url}]}` 以驱动 `hermes tools` / `hermes setup` 中的选择器行。若不提供，插件仍可正常工作，但其在选择器中的行信息会很简略。
+- `get_setup_schema()` → 返回 `{name, badge, tag, env_vars: [{key, prompt, url}]}` 以驱动 `pantheon tools` / `pantheon setup` 中的选择器行。若不提供，插件仍可正常工作，但其在选择器中的行信息会很简略。
 - `stream(text, *, voice, model, format, **extra)` → 迭代器，产出音频字节用于流式投递（默认抛出 `NotImplementedError`）。
 - `voice_compatible` 属性 → 若你的输出与 Opus 兼容且 gateway 应将其作为语音气泡投递，则设为 `True`（默认 `False` = 普通音频附件）。
 

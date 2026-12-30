@@ -299,9 +299,12 @@ class WorkerControls:
                 _die_with_owner()
 
     def approval(self, data):
-        from approval.gate import ack_gateway_approval
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        from approval.gate import ack_gateway_approval, observe_gateway_settle
+        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
+                  'targets', 'why', 'timeout_s'}
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
+        observe_gateway_settle(self.route, data['request_id'], lambda reason: self.channel.send(
+            'prompt_settled', prompt_id=data['request_id'], timed_out=reason == 'timeout'))
         ack_gateway_approval(self.route, data['request_id'])
 
     def clarify(self, questions):
@@ -415,6 +418,8 @@ def execute(frame, channel, controls_in=None):
     if adopted['owner_epoch'] != scope['epoch']:
         raise RuntimeError('stale_epoch')
     store = RuntimeSessionStore(rpc, scope, outbox_dir(frame['home'], scope['execution_id']), adopted)
+    from agent.tool_dispatch_evidence import owner_requests_tool_dispatch
+    store.records_tool_dispatch = owner_requests_tool_dispatch(frame)
     from gateway.session_kanban import bind_worker_context
     bind_worker_context(frame)
     # Background processes a previous admission of this session started outlive that worker

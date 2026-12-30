@@ -7,9 +7,6 @@ from .common import (
 
 # A row's right-hand text, in the order the drawing side reads it (web read.ts): the bar is the last resort, so a row
 # that shows its own value never repeats the bar number.
-VALUE_KEYS = ("value", "price", "rating", "score", "meta", "badge")
-
-# The right-hand slot's fields, in the order the web reader reads them.
 VALUE_FIELDS = ("value", "price", "rating", "score", "meta", "badge")
 
 

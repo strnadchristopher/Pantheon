@@ -26,7 +26,7 @@ def probe(surface, scenario, directory):
     from cli import HermesCLI
     from persistence_assembly import open_persistence_reader
     from terminal_backends import process_registry as pr
-    from agent.completion_notices.rendering import format_process_notification
+    from agent.completion_notices.rendering import STALE_NOTICE_SILENCE_NOTE, format_process_notification
     from tui_gateway import server
 
     directory = Path(directory)
@@ -116,7 +116,8 @@ def probe(surface, scenario, directory):
                 raw = raw[:4] + [watch] + raw[4:8] + [delegation] + raw[8:]
                 for event in raw:
                     registry.completion_queue.put(event)
-            expected = [format_process_notification(event) for event in raw]
+            # A batch says the silence note once, so compare each notice without its own copy.
+            expected = [format_process_notification(event).removesuffix("\n" + STALE_NOTICE_SILENCE_NOTE) for event in raw]
             if scenario == 'foreign':
                 session['session_key'] = cli.session_id = 'another-owner'
                 server._sessions['actual-owner'] = {'session_key': 'backlog-owner'}
@@ -163,7 +164,7 @@ def probe(surface, scenario, directory):
                     'delegation_delivered_once': delegation_delivered,
                     'payload_order': [next((i for i, turn in enumerate(texts) if payload in turn), -1) for payload in expected],
                     'all_payloads_preserved': all(any(text in turn for turn in texts) for text in expected),
-                    'single_exact': texts == expected if count == 1 else None,
+                    'single_exact': texts == [format_process_notification(e) for e in raw] if count == 1 else None,
                     'queue_remaining': registry.completion_queue.qsize(),
                     'status_events': len(statuses)}
     finally:

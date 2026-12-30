@@ -1,6 +1,6 @@
 """The side-environment setup blocks shipped in the document skills, run as written.
 
-Each block picks ``$PY`` for the helper scripts: Hermes's PM environment when ``hermes`` is on
+Each block picks ``$PY`` for the helper scripts: Hermes's PM environment when ``pantheon`` is on
 PATH, otherwise a venv it builds and publishes under ``$HOME/.cache`` (a Docker sandbox has no
 Hermes). Every block is executed by bash against stub interpreters, so these tests need no
 network and no real pip.
@@ -33,7 +33,7 @@ pytestmark = [
 
 
 def _system_path():
-    """Only the directories of the POSIX tools the blocks use, so no real hermes/python leaks in."""
+    """Only the directories of the POSIX tools the blocks use, so no real pantheon/python leaks in."""
     return os.pathsep.join(dict.fromkeys(os.path.dirname(shutil.which(tool)) for tool in TOOLS))
 
 
@@ -45,7 +45,7 @@ def _setup_block(document, venv):
             continue
         lines = code.splitlines()
         start = next(i for i, line in enumerate(lines)
-                     if line.startswith(('python -c "import', "if command -v hermes")))
+                     if line.startswith(('python -c "import', "if command -v pantheon")))
         end = max(i for i, line in enumerate(lines) if line in ("fi", "export PY"))
         return "\n".join(lines[start:end + 1]) + "\n"
     raise AssertionError(f"{document}: no setup block publishes {venv}")
@@ -67,8 +67,8 @@ def _sandbox(tmp_path, *, hermes=None, before_stage=""):
     makes a stub venv. ``before_stage`` runs inside the block's ``$HOME/.cache`` right before it
     creates its private stage, i.e. after its own import check failed."""
     system_path = _system_path()
-    if shutil.which("hermes", path=system_path):
-        pytest.skip("a hermes on the system PATH would take the PM branch")
+    if shutil.which("pantheon", path=system_path):
+        pytest.skip("a pantheon on the system PATH would take the PM branch")
     home, stubs = tmp_path / "home", tmp_path / "stubs"
     home.mkdir()
     stubs.mkdir()
@@ -79,7 +79,7 @@ def _sandbox(tmp_path, *, hermes=None, before_stage=""):
         """))
     _script(stubs / "mktemp", f"{before_stage}\nexec {shlex.quote(shutil.which('mktemp'))} \"$@\"\n")
     if hermes is not None:
-        _script(stubs / "hermes", f"echo {hermes}\n")
+        _script(stubs / "pantheon", f"echo {hermes}\n")
     return home, {"HOME": str(home), "PATH": f"{stubs}{os.pathsep}{system_path}", "LC_ALL": "C"}
 
 

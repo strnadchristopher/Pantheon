@@ -10,6 +10,7 @@ Usage:
     python search_arxiv.py --id 2402.03300
     python search_arxiv.py --id 2402.03300,2401.12345
 """
+import re
 import sys
 import urllib.request
 import urllib.parse
@@ -66,7 +67,7 @@ def search(query=None, author=None, category=None, ids=None, max_results=5, sort
         title = entry.find('a:title', NS).text.strip().replace('\n', ' ')
         raw_id = entry.find('a:id', NS).text.strip()
         full_id = raw_id.split('/abs/')[-1] if '/abs/' in raw_id else raw_id
-        arxiv_id = full_id.split('v')[0]  # base ID for links
+        arxiv_id = re.sub(r'v[0-9]+$', '', full_id)  # base ID for links
         published = entry.find('a:published', NS).text[:10]
         updated = entry.find('a:updated', NS).text[:10]
         authors = ', '.join(a.find('a:name', NS).text for a in entry.findall('a:author', NS))

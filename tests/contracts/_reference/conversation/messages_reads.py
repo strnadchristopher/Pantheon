@@ -10,9 +10,11 @@ from dataclasses import replace
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
 from persistence.conversation.messages import (
+    ARTIFACT_TOOL_NAMES,
     CONTENT_JSON_PREFIX,
     AnchoredView,
     AnchoredWindow,
+    ArtifactRow,
     CompressionCooldown,
     ConversationMessage,
     ConversationPeer,
@@ -480,6 +482,19 @@ class MessageReadsMixin(MessageBase):
                 and isinstance(row.message.content, str)
                 and ("blocked" in row.message.content.lower() or "approval" in row.message.content.lower())]
         return iter(hits)
+
+    def artifact_rows(self, *, after: MessageId) -> Iterator[ArtifactRow]:
+        rows = []
+        for session_id, transcript in self._ns(self._backend.scope)["transcripts"].items():
+            for row in transcript.rows:
+                message = row.message
+                text = _content_text(message.content)
+                calls = json.dumps(list(message.tool_calls)) if message.tool_calls else None
+                delivers = any(mark in (text or "").lower() for mark in ("media:", "::preview{")) or "desktop_preview" in (calls or "").lower()
+                if row.id > after and (message.role == "assistant" and delivers
+                                       or message.role == "tool" and message.tool_name in ARTIFACT_TOOL_NAMES):
+                    rows.append(ArtifactRow(row.id, session_id, message.role, message.tool_name, text, calls, row.epoch))
+        return iter(sorted(rows, key=lambda row: row.id))
 
     def has_any_message(self) -> bool:
         scope = self._backend.scope

@@ -408,7 +408,7 @@ def _heal_dead_cwd(cwd: str) -> str:
 def _session_is_local_backend(session: dict | None) -> bool:
     """Whether THIS session's cwd can be stat'ed / git-probed here. A session bound to a named ssh profile never can,
     whatever the launch process runs (one multiplexed gateway serves many profiles), and a per-profile gateway
-    (``hermes -p x``) may set ``terminal.backend: ssh`` in config without ``TERMINAL_ENV``: an env-only check would
+    (``pantheon -p x``) may set ``terminal.backend: ssh`` in config without ``TERMINAL_ENV``: an env-only check would
     heal a live remote cwd to its nearest host ancestor (``/home``) and persist that."""
     if session and session.get("profile_home") and _bound_terminal_backend(session["profile_home"]) != "local":
         return False
@@ -702,8 +702,9 @@ _WORKDIR_MESSAGE_FIELDS = (
 def _new_message(msg: dict):
     """The transcript row a write takes for one live message dict: every key the store reads off the dict."""
     from persistence.conversation.messages import NewMessage
+    copied: dict[str, Any] = {field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS}
     return NewMessage(
-        role=msg.get("role", "unknown"), **{field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS},
+        role=msg.get("role", "unknown"), **copied,
         tool_calls=tuple(msg.get("tool_calls") or ()),
         platform_message_id=msg.get("platform_message_id") or msg.get("message_id"),
         compressed_summary=bool(msg.get("_compressed_summary")), observed=bool(msg.get("observed")),

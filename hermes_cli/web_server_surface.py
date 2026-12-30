@@ -3,7 +3,7 @@
 The host serving the app records its surface once on ``app.state.ui_surface``; unset, it reads
 as ``gateway`` on the gateway's own listener for native clients (the app has a
 ``gateway_runner``, as the lifespan choice reads) and ``dashboard`` elsewhere (the standalone
-``hermes dashboard`` and ``hermes serve``). Every surface-dependent decision reads this table
+``pantheon dashboard`` and ``pantheon serve``). Every surface-dependent decision reads this table
 instead of re-deriving it, and :func:`route_on` keeps a route off the surfaces that do not use
 it. ``auth_required`` is decided at runtime by the auth gate, so the private-launch predicate is
 a function over state, not a table field.
@@ -32,7 +32,8 @@ class SurfacePolicy:
     #: streams on this same origin (accepted by the loopback and gated upgrade gates alike).
     gateway_ticket: bool
     #: Behind the sign-in gate, a write that carries the session cookie (``/auth/logout`` included)
-    #: must come from this listener's own origin. Elsewhere the gate keeps main's rule.
+    #: must come from this listener's own origin. Elsewhere the gate refuses only writes the
+    #: browser marks as another page's.
     own_origin_cookie_writes: bool
     #: ``/api/webapp-access/*`` serves: native Desktop's Web Access pane calls the gateway's own
     #: listener (the private one, or the Webapp's when it is on).
@@ -63,7 +64,7 @@ POLICIES: dict[str, SurfacePolicy] = {
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "dashboard": SurfacePolicy(
         serves_spa=True, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,
-        own_origin_cookie_writes=False, web_access=False, browser_files=False,
+        own_origin_cookie_writes=True, web_access=False, browser_files=False,
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "gateway": SurfacePolicy(
         serves_spa=True, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,

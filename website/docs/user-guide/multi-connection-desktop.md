@@ -72,7 +72,7 @@ Rules worth knowing:
   (the *"Reachable"* toast) means chat will actually work — not just that the
   host pinged. In the Webapp, **Test** on an SSH row opens the same managed
   tunnel the gateway uses to reach that host, which starts (or reuses)
-  `hermes serve` on the remote machine without cleaning it up afterwards. It
+  `pantheon serve` on the remote machine without cleaning it up afterwards. It
   stops when you remove the connection or stop the gateway, or on its own after
   the remote idle timeout (`dashboard.ssh_isolated_idle_grace_s`, 15 minutes by
   default) while no client is connected and no work is running.
@@ -130,7 +130,7 @@ authentication; manage sign-in from the registered connection controls.
    - **Name** — required, unique; the "device name" shown everywhere this
      instance appears (placeholder: `Homelab`). Max 64 characters.
    - *Remote machine only:*
-     - **Machine URL** — the base URL of a running `hermes serve` backend,
+     - **Machine URL** — the base URL of a running `pantheon serve` backend,
        e.g. `http://homelab.lan:9119`. Reverse-proxy path prefixes work.
      - **Authentication** — choose **Session token** (the default) or **Sign in**:
        - **Session token** — paste the dashboard session token from the
@@ -153,16 +153,16 @@ authentication; manage sign-in from the registered connection controls.
        shell; on a `zsh` login shell the probe watchdog cannot kill the whole
        process group, so a hung probe's grandchildren may linger on the remote
        (bash/sh remotes reap them).
-     - **Hermes path (optional)** — full path to the `hermes` executable on
+     - **Hermes path (optional)** — full path to the `pantheon` executable on
        the remote (for example `/opt/hermes/bin/hermes`). Leave blank to
        auto-detect. Set it when the remote's non-interactive shell does not
        have `hermes` on its `PATH` and **Test** reports *"Hermes is not
        installed on the remote host"*; clearing the field restores
        auto-detection.
 
-     On a Linux or macOS host whose Hermes has `hermes gateway tickets`, the
-     app attaches to that host's own gateway (`hermes gateway attach --start`)
-     instead of starting a private `hermes serve --isolated` there. Chats then
+     On a Linux or macOS host whose Hermes has `pantheon gateway tickets`, the
+     app attaches to that host's own gateway (`pantheon gateway attach --start`)
+     instead of starting a private `pantheon serve --isolated` there. Chats then
      run in the host's gateway: they keep running when you quit Desktop or the
      SSH link drops, and Desktop picks them up again when it reconnects. An
      older Hermes without that command, and every Windows host, keeps the
@@ -182,7 +182,7 @@ Edit any non-local entry later with the pencil button, or remove it with the
 trash button — removal asks for confirmation and reminds you that *"The
 instance itself is not touched — you can add it again any time."*
 
-:::info The remote backend is a running `hermes serve` process
+:::info The remote backend is a running `pantheon serve` process
 Nothing here works unless the backend is actually up and reachable on the
 other machine. The desktop app attaches to it; it does not start it for you
 (except for SSH connections, where the app opens the tunnel and attaches to
@@ -230,11 +230,11 @@ Each `(connection, profile)` pair gets its own socket, and Desktop caches the
 gateway descriptor it dialed so the next open joins the same connection —
 background agents keep streaming while you look at another machine. Desktop
 never spawns or reaps a *remote* gateway; each one owns its own lifetime. For a
-**local** agent, the first open runs `hermes gateway ensure`, which attaches
+**local** agent, the first open runs `pantheon gateway ensure`, which attaches
 to that agent's running gateway or, when there is none, installs and starts a
 persistent per-agent gateway (a systemd/launchd service where one exists,
 otherwise a detached daemon). That gateway keeps running after you close the
-app — it has no idle shutdown — until you stop it with `hermes gateway stop`.
+app — it has no idle shutdown — until you stop it with `pantheon gateway stop`.
 
 Approval buttons route back to the session's owning backend, not whichever
 agent is currently selected. For a local secondary agent, Desktop can use
@@ -340,7 +340,7 @@ side effect of sharing one Desktop window.
 ## Updating every instance at once
 
 **Settings → Machines → Update all instances** (shown once more than one
-connection is registered) dispatches `hermes update` to every eligible
+connection is registered) dispatches `pantheon update` to every eligible
 connection in parallel:
 
 - **Local** updates through the app's own update pipeline (the same flow as
@@ -348,7 +348,7 @@ connection in parallel:
 - **Remote and SSH** connections are told to update themselves via their own
   backend — the update runs on *that* machine. An SSH connection attached to
   the host's gateway is skipped with a note: Desktop does not stop or restart
-  that gateway, so run `hermes update` on the host and Desktop reconnects when
+  that gateway, so run `pantheon update` on the host and Desktop reconnects when
   its gateway is back.
 - **Hermes Cloud** instances are skipped with a *"Managed by Hermes Cloud"*
   note: the platform manages their versions.
@@ -409,7 +409,7 @@ plugin's multi-machine roster is the reference consumer.
 ## Troubleshooting
 
 - **"Connection test failed"** — the backend isn't reachable at that URL from
-  this machine. Check that `hermes serve` is running on the remote host, the
+  this machine. Check that `pantheon serve` is running on the remote host, the
   port is open, and (for token auth) the token is current. Re-run **Test**
   after fixing.
 - **An agent shows but won't open** — run **Test** on its connection. The

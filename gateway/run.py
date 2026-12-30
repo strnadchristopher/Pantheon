@@ -6,7 +6,7 @@ Run via ``python -m gateway.run`` or ``python cli.py --gateway``."""
 # hermes_bootstrap must be the very first import (UTF-8 stdio on Windows; no-op on POSIX).
 try:
     import hermes_bootstrap
-except ModuleNotFoundError as exc:  # a partial ``hermes update`` can leave the bootstrap unregistered
+except ModuleNotFoundError as exc:  # a partial ``pantheon update`` can leave the bootstrap unregistered
     if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
         raise  # the bootstrap exists but cannot load: skipping it would skip PM activation
 
@@ -25,7 +25,7 @@ import threading
 import time
 import traceback
 from collections import OrderedDict
-from contextvars import Context, ContextVar, copy_context
+from contextvars import Context, copy_context
 from pathlib import Path
 from datetime import datetime
 from typing import Callable, Dict, Optional, Any, List, Tuple, cast
@@ -49,6 +49,7 @@ from gateway.run_session_housekeeping import (
     _collect_live_session_exclude_ids, _launch_sessions_dir, _profile_sessions_dir,
 )
 from gateway.run_common import _csv_or_list_to_set
+from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import _UnboundedThreadExecutor
@@ -198,7 +199,7 @@ def hygiene_compaction_recovered(
 def _hygiene_compression_timeout_message(
     *, total_exhausted: bool, elapsed: float, idle_timeout: float, progress_observed: bool) -> str:
     """Describe the host timeout that actually ended hygiene compression. Chat users cannot edit
-    model config, so the copy names /compress, /new and `hermes doctor`, never a config key or the
+    model config, so the copy names /compress, /new and `pantheon doctor`, never a config key or the
     raw second counts (those stay in the gateway log)."""
     lead = t("gateway.compress.hygiene_timeout")
     if total_exhausted:
@@ -1031,14 +1032,14 @@ def _is_fresh_gateway_interruption(
 
 
 def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
-                               history: Any = ()) -> str:
+                               history: Any = (), shown: Any = None) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
     An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
     ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
     message comes first, but a "continue" or a correction resumes the task (the restart notice promises
     that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
-    ``history`` names the calls sequence repair drops unseen; who can be asked is ``interactive``, never message text.
+    ``history`` and ``shown`` (the replay, default ``history``) decide which calls are named; who can be asked is ``interactive``, never message text.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
@@ -1068,12 +1069,12 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
         f"irreversible action, {unverifiable}")
     return (f"[System note: The previous turn was interrupted by {reason_phrase}; the gateway is now back online. "
             f"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it. "
-            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history)}]"
+            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history, shown)}]"
             + (f"\n\n{message}" if message else ""))
 
 
 def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
-                                    history: Any = ()) -> tuple[str, str]:
+                                    history: Any = (), shown: Any = None) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
 
     Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
@@ -1085,7 +1086,7 @@ def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history, shown=shown)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 
@@ -1150,9 +1151,9 @@ def _build_replay_entry(
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
     # Replay rewrites are view-only: keep the durable-row stamp so marker-only
-    # flushes skip rows already in state.db (#121462/#123462).
+    # flushes skip rows already in state.db (#121462/#123462), and the row version compaction tells an edit by.
     if msg.get("_db_persisted"):
-        entry["_db_persisted"] = True
+        entry.update({key: msg[key] for key in ("_db_persisted", "_db_row_snapshot") if msg.get(key)})
     # A merged user dict lost that stamp; this one is what ties it to its durable rows at compaction.
     # The other counts the rows the repair dropped behind a dict or folded into an assistant turn,
     # which this view cannot name either; the last names them for the commit.
@@ -1432,7 +1433,7 @@ def _planned_restart_notification_pending() -> bool:
 os.environ["_HERMES_GATEWAY"] = "1"
 
 from hermes_constants import get_hermes_home, get_hermes_home_override, get_process_hermes_home
-# The PROCESS's own home, never an import-time ContextVar: a multiplexed backend (``hermes serve``)
+# The PROCESS's own home, never an import-time ContextVar: a multiplexed backend (``pantheon serve``)
 # first imports this module lazily from a session's agent build, under that session's routed profile
 # override, and the import-time config bridge below would then latch the secondary's terminal.* and
 # settings into the launch process env for every later launch-profile turn.
@@ -1540,7 +1541,7 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     """Tick ``home`` this cycle unless ANOTHER gateway process owns it.
 
     Same stand-down the serve/Desktop ticker applies (``hermes_cli/web_server.py``): a host that
-    has not finished converging onto the one host gateway (``hermes gateway migrate --multiplex``)
+    has not finished converging onto the one host gateway (``pantheon gateway migrate --multiplex``)
     may still run profile B's own gateway, and without this both it and this process race B's
     ``cron/.tick.lock``. The lock stops a simultaneous double-run but not the race: when this
     process wins, B's delivery leaves through ``SharedRouteAdapters``/fail-closed instead of B's
@@ -1727,34 +1728,6 @@ def load_gateway_config_for_runner() -> "GatewayConfig":
     return scoped
 
 
-async def _discover_gateway_mcp_tools(config: object) -> None:
-    """Run startup MCP discovery with interactive OAuth suppressed (unattended gateways cannot
-    complete browser OAuth). Single-profile gateways keep the unscoped call; under multiplex, run
-    once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
-    progress lease and logging start/end per profile (#160479)."""
-    from hermes_startup_watchdog import report_startup_progress
-    from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.manager import discover_mcp_tools
-    from tools.mcp.runtime import discovery_pass_lease_seconds
-    loop = asyncio.get_running_loop()
-    with suppress_interactive_oauth():
-        if not getattr(config, "multiplex_profiles", False):
-            await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            return
-        lease_s = discovery_pass_lease_seconds()
-        for profile_name, profile_home in _multiplex_profile_homes(config):
-            report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
-            started = time.monotonic()
-            logger.info("MCP tool discovery starting for profile '%s'", profile_name)
-            try:
-                with _profile_runtime_scope(Path(profile_home)):
-                    await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
-            else:
-                logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
-
-
 def _platform_has_bot_credential(platform: "Platform", platform_config: "PlatformConfig") -> bool:
     """Return True when a token-authenticated platform has a usable bot credential; platforms not using
     ``PlatformConfig.token`` (Signal session paths, port-binding HTTP adapters) always return True."""
@@ -1922,7 +1895,7 @@ def _bridge_config_to_env(_cfg: dict) -> None:
         _bridge_auxiliary_config_to_env(_auxiliary_cfg)
     # config.yaml is the documented, authoritative source for these settings — it unconditionally wins over
     # .env values. Previously the guards below read `if X not in os.environ` and let stale .env entries
-    # (e.g. HERMES_MAX_ITERATIONS=60 written by an old `hermes setup` run) silently shadow the user's
+    # (e.g. HERMES_MAX_ITERATIONS=60 written by an old `pantheon setup` run) silently shadow the user's
     # current config. See PR #18413 / the 60-vs-500 max_turns incident.
     _agent_cfg = _cfg.get("agent", {})
     _bridge_max_turns_to_env(_agent_cfg)
@@ -1940,7 +1913,7 @@ def _bridge_config_to_env(_cfg: dict) -> None:
     _security_cfg = _cfg.get("security", {})
     if isinstance(_security_cfg, dict) and _security_cfg.get("redact_secrets") is not None:
         os.environ["HERMES_REDACT_SECRETS"] = str(_security_cfg["redact_secrets"]).lower()
-    # Media policy uses the shared bridge so standalone entrypoints (`hermes cron run`) match.
+    # Media policy uses the shared bridge so standalone entrypoints (`pantheon cron run`) match.
     _gateway_cfg = _cfg.get("gateway", {})
     if isinstance(_gateway_cfg, dict):
         from gateway.media_policy import apply_media_policy_env
@@ -1979,7 +1952,7 @@ if config_exists(_config_path) and not _home_elsewhere:  # elsewhere: that backe
             file=sys.stderr)
         print(
             "  Gateway will fall back to .env values, which may not match "
-            "your current config.yaml. Run `hermes doctor` to investigate.",
+            "your current config.yaml. Run `pantheon doctor` to investigate.",
             file=sys.stderr)
 
 # IPv4 preference must apply before any HTTP clients are created.
@@ -2043,6 +2016,7 @@ from gateway.run_notifications import GatewayNotificationsMixin
 from gateway.run_inbound import GatewayInboundMixin
 from gateway.run_goals import GatewayGoalsMixin
 from gateway.run_agent_cache import GatewayAgentCacheMixin
+from gateway.run_mcp_startup import _discover_gateway_mcp_tools
 from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
 from gateway.run_plugin_rewire import GatewayPluginRewireMixin
 from gateway.platforms.base import (
@@ -2924,9 +2898,7 @@ def _normalize_empty_agent_response(
         # Persistence failures: suggesting /reset would destroy context without fixing storage.
         failure_reason = str(agent_result.get("failure_reason") or "")
         if failure_reason.startswith("session_persistence_failed") or "session storage" in error_str:
-            if failure_reason.endswith(":disk") or "disk" in error_str:
-                return t("gateway.errors.session_storage_unavailable_disk")
-            return t("gateway.errors.session_storage_unavailable")
+            return storage_failure_reply(agent_result, failure_reason, error_str)
         if is_overflow:
             return _context_overflow_reply()
         # Raw exception text (class names, JSON bodies, URLs) stays in the gateway log.
@@ -3475,7 +3447,7 @@ class GatewayRunner(
     def _update_runtime_status(self, gateway_state: Optional[str] = None, exit_reason: Optional[str] = None) -> None:
         if getattr(self, "_startup_cleanup_only", False):
             return  # cleanup of a start that never ran keeps its startup verdict (startup_failed)
-        # ``active_work`` names each unit only while draining — that is when an observer (``hermes
+        # ``active_work`` names each unit only while draining — that is when an observer (``pantheon
         # update``) needs to know WHAT holds the gateway open; a per-turn write would be wasted I/O.
         active_work = self._describe_active_work() if gateway_state == "draining" else None
         _write_runtime_status_quiet(
@@ -4014,11 +3986,11 @@ def _run_planned_stop_watcher(
     stop_event: threading.Event, runner, loop: asyncio.AbstractEventLoop, shutdown_handler, *,
     poll_interval: float = 0.5) -> None:
     """Poll for the planned-stop marker and trigger graceful shutdown (Windows lacks
-    ``add_signal_handler``, so ``hermes gateway stop`` would never drain). Runs everywhere; on POSIX
+    ``add_signal_handler``, so ``pantheon gateway stop`` would never drain). Runs everywhere; on POSIX
     the signal handler consumes the marker first and ``_running``/``_draining`` guard re-triggers.
 
     On Windows, ``asyncio.add_signal_handler`` raises NotImplementedError for SIGTERM/SIGINT, so the
-    standard signal-driven shutdown path never runs when ``hermes gateway stop`` signals the gateway. The
+    standard signal-driven shutdown path never runs when ``pantheon gateway stop`` signals the gateway. The
     consequence is that the drain loop is skipped — in-flight agent sessions are killed mid-turn and
     ``resume_pending`` is never set, so the next gateway boot has no idea those sessions need to be
     auto-resumed (issue #33778, v0.13.0 session-resume feature broken on native Windows).
@@ -4101,18 +4073,6 @@ def _housekeeping_plugin_update_check() -> None:
     maybe_run_gateway_check(log=logger)
 
 
-_HOUSEKEEPING_RUNNER: ContextVar[Any] = ContextVar("_HOUSEKEEPING_RUNNER", default=None)
-
-
-def _run_state_db_maintenance_with_runner(launch: Optional[tuple[Path, Path]] = None, runner=None) -> None:
-    """Bind *runner* via ContextVar while preserving the single-positional-arg call to ``_housekeeping_state_db_maintenance``."""
-    token = _HOUSEKEEPING_RUNNER.set(runner)
-    try:
-        _housekeeping_state_db_maintenance(launch)
-    finally:
-        _HOUSEKEEPING_RUNNER.reset(token)
-
-
 def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None, *, runner=None) -> None:
     """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
     by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
@@ -4133,10 +4093,8 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     from session_retention import run_auto_archive, run_auto_prune_and_vacuum
     scope = profile_scope()
     if runner is None:
-        runner = _HOUSEKEEPING_RUNNER.get()
-        if runner is None:
-            from gateway import run_api
-            runner = getattr(run_api, "_ACTIVE_RUNNER", None)
+        from gateway import run_api
+        runner = getattr(run_api, "_ACTIVE_RUNNER", None)
     store = open_persistence(scope, eager=True)
     try:
         if _sess_cfg.get("auto_archive", False):
@@ -4220,12 +4178,11 @@ def _start_gateway_housekeeping(
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
-        housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
-        maybe_post_auto_prune_prompt)
+        HOURLY_FILE_CHORES, housekeeping_settled_results, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
-        # ``hermes gateway status`` / ``/api/status`` warn when it ages past 2x ``interval`` with the
+        # ``pantheon gateway status`` / ``/api/status`` warn when it ages past 2x ``interval`` with the
         # PID alive — the thread (or a chore blocked on the loop) wedged (#113372). Runs first so a
         # wedged chore stops the NEXT stamp instead of a slow one delaying this tick's.
         (1, "Runtime heartbeat", _write_runtime_status_quiet)]
@@ -4235,8 +4192,7 @@ def _start_gateway_housekeeping(
         chores.append((1, DRAIN_LABEL, lambda: _drain_restart_safe_cron_deliveries(adapters, loop, runner)))
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
-        (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", housekeeping_paste_sweep)]
+        *((60, name, chore) for name, chore in HOURLY_FILE_CHORES)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
@@ -4252,7 +4208,7 @@ def _start_gateway_housekeeping(
             runner,
             # Default-bound now, i.e. OUTSIDE any profile scope: this is the launch home's override.
             lambda _launch=_launch_sessions_dir(getattr(runner, "config", None)), _r=runner:
-                _run_state_db_maintenance_with_runner(_launch, _r))),
+                _housekeeping_state_db_maintenance(_launch, runner=_r))),
         # Due-gated inside: the first tick after startup runs an overdue check, not tick 60.
         # Per served profile: plugins dir, last-run marker and plugins.auto_apply are all the
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
@@ -4334,7 +4290,7 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
     On timeout shutdown proceeds and the daemon thread is left to finish or die.
 
     Teardown is per served profile, under that profile's runtime scope — the mirror of startup
-    discovery (``_discover_mcp_tools_for_profiles``) and of the periodic reconcile chore. A
+    discovery (``_discover_gateway_mcp_tools``) and of the periodic reconcile chore. A
     server's close path reads its own config/credentials at call time, so an unscoped shutdown on
     a bare thread resolved every served profile's teardown against the LAUNCH home. The trailing
     wildcard call (under the launch profile's own scope) stops the shared loop and reaps anything
@@ -4408,7 +4364,7 @@ def _replace_target_belongs_to_other_profile(existing_pid: int) -> bool:
     by exact PID + start-time; live argv can never PROVE ownership (no HERMES_HOME), it is only a
     consistency check. Missing, legacy, conflicting or unprovable identity → refuse (fail closed)."""
     # Multiplex-only: the ONE host gateway serving this profile IS this profile's gateway, whatever
-    # home launched it — `hermes -p X gateway run --replace` means "replace the process serving X".
+    # home launched it — `pantheon -p X gateway run --replace` means "replace the process serving X".
     # Argv and HERMES_HOME can never prove that (the host singleton runs one home's argv while
     # serving every profile), so the live served set answers first; everything below stays the
     # fail-closed rule for a host with no usable record.
@@ -4435,7 +4391,7 @@ def _replace_target_belongs_to_other_profile(existing_pid: int) -> bool:
     # Exclusion evidence comes from the RAW registration record, not the liveness-validated probe.
     # ``get_running_pid`` (any flags) returns None whenever a record fails validation — start-time mismatch
     # after PID-reuse checks, argv drift, lock hiccups — which is exactly when a healthy standalone gateway
-    # (no service supervisor — e.g. `hermes gateway run` on Windows) is at risk: its PID never joins the
+    # (no service supervisor — e.g. `pantheon gateway run` on Windows) is at risk: its PID never joins the
     # exclusion set and the sweep hard-kills it. On Windows SIGTERM is TerminateProcess, so the gateway's
     # planned-stop watcher never gets a chance to drain. Reading the raw pidfile + lock records (no
     # validation, no unlink side effects) is strictly safer for a KILL exclusion list: a stale recorded PID
@@ -4561,7 +4517,7 @@ def _start_gateway_make_restart_signal_handler(runner):
         # systemd's `reload` verb (ExecReload=kill -USR1) lands here too; say so, because operators
         # expect `reload` to mean an in-process config reload, not a drain-and-relaunch (#117267).
         logger.info(
-            "SIGUSR1 received (systemctl reload / hermes gateway restart): performing a graceful "
+            "SIGUSR1 received (systemctl reload / pantheon gateway restart): performing a graceful "
             "gateway restart — drain active turns, exit, supervisor relaunches. Not an in-process "
             "config reload.")
         runner.request_restart(detached=False, via_service=True)
@@ -4711,7 +4667,7 @@ def _refuse_second_host_gateway(owner) -> None:
         f"   second one (it would double-bind this profile's platforms).\n"
         f"   Fold every profile onto the owner:  {_migrate_command()}\n"
         f"   Or stop the other gateway first, then start this one.\n"
-        f"   Or start one anyway (skips the host-lock check):  hermes gateway run --force\n"
+        f"   Or start one anyway (skips the host-lock check):  pantheon gateway run --force\n"
         f"   (--replace does not skip this check; it only replaces an owner that serves this profile.)")
     logger.error("Refusing to start a second gateway on this host: %s", who)
     print(message)

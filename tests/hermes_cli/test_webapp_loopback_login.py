@@ -6,14 +6,14 @@ gateway-hosted Webapp (``ui_surface="webapp"``, ``auth_required=False``,
 ``withhold_session_token=True`` — i.e. ``private_launch(app.state)``) must NEVER mint or
 accept browser login cookies even when dashboard auth providers (e.g. ``dashboard.basic_auth``
 or OAuth) are configured:
-  - ``GET /login`` renders ``hermes webapp`` launch-link guidance with no login form or cookies
+  - ``GET /login`` renders ``pantheon webapp`` launch-link guidance with no login form or cookies
   - ``GET /api/auth/providers`` answers ``{"providers": []}`` when authenticated (and stays 401
     unauthenticated on loopback)
   - ``POST /auth/password-login``, ``GET /auth/login``, and ``GET /auth/callback`` refuse
-    browser cookie sign-ins cleanly (403 with ``hermes webapp`` guidance) and set no cookies
+    browser cookie sign-ins cleanly (403 with ``pantheon webapp`` guidance) and set no cookies
   - replaying valid provider + sign-in cookies (with no ``Origin`` header) returns 401 on
     ``/api/auth/me``, ``/api/profiles``, and ``/api/webapp/socket-ticket?socket=host-terminal``
-  - ``hermes webapp`` launch-link tokens, gated non-loopback password/OAuth logins, and
+  - ``pantheon webapp`` launch-link tokens, gated non-loopback password/OAuth logins, and
     standalone loopback dashboards continue to work unchanged
 """
 from __future__ import annotations
@@ -127,7 +127,7 @@ def test_loopback_webapp_login_page_explains_hermes_webapp_without_forms(loopbac
         assert page.status_code == 200
         assert "no-store" in page.headers.get("cache-control", "")
         assert "set-cookie" not in page.headers
-        assert "hermes webapp" in page.text
+        assert "pantheon webapp" in page.text
         assert "<form" not in page.text
         assert "provider-form" not in page.text
         assert "provider-btn" not in page.text
@@ -166,7 +166,7 @@ def test_loopback_webapp_password_login_refuses_without_setting_cookies(loopback
             json={"provider": "basic", "username": USER, "password": PASSWORD, "next": "/"},
         )
         assert resp.status_code == 403, resp.text
-        assert "hermes webapp" in resp.json()["detail"]
+        assert "pantheon webapp" in resp.json()["detail"]
         assert "set-cookie" not in resp.headers
         assert not any(name.startswith("hermes_session_at") or name.startswith("hermes_session_rt")
                        for name in browser.cookies.keys())
@@ -177,7 +177,7 @@ def test_loopback_webapp_oauth_login_start_refuses_without_setting_cookies(loopb
     browser = loopback_webapp.browser()
     resp = browser.get(f"/auth/login?provider={provider}", follow_redirects=False)
     assert resp.status_code == 403, resp.text
-    assert "hermes webapp" in resp.json()["detail"]
+    assert "pantheon webapp" in resp.json()["detail"]
     assert "location" not in resp.headers
     assert "set-cookie" not in resp.headers
     assert not dict(browser.cookies)
@@ -210,7 +210,7 @@ def test_loopback_webapp_oauth_callback_refuses_without_setting_cookies(loopback
             browser.cookies.set(f"hermes_session_pkce_{gw}", extra_cookie)
         resp = browser.get(f"/auth/callback?code=stub_code&state={real_state}", follow_redirects=False)
         assert resp.status_code == 403, resp.text
-        assert "hermes webapp" in resp.json()["detail"]
+        assert "pantheon webapp" in resp.json()["detail"]
         assert "location" not in resp.headers
         assert "set-cookie" not in resp.headers
         assert not any(name.startswith("hermes_session_at") or name.startswith("hermes_session_rt")
@@ -322,7 +322,7 @@ def test_standalone_loopback_dashboard_is_unaffected(loopback_webapp, monkeypatc
     page = browser.get("/login")
     assert page.status_code == 200
     assert '<form class="provider-form" data-provider="basic"' in page.text
-    assert "Open with hermes webapp" not in page.text
+    assert "Open with pantheon webapp" not in page.text
 
     token_headers = {"X-Hermes-Session-Token": _TOKEN}
     providers = browser.get("/api/auth/providers", headers=token_headers).json()["providers"]
@@ -334,7 +334,7 @@ def test_standalone_loopback_dashboard_is_unaffected(loopback_webapp, monkeypatc
 
 def test_gateway_dashboard_mount_loopback_webapp_stays_launch_link_only(tmp_path, monkeypatch):
     """Real GatewayDashboardMount on 127.0.0.1 sets private_launch=True, refuses browser cookie
-    sign-ins with hermes webapp guidance, and authorizes launch-link tokens."""
+    sign-ins with pantheon webapp guidance, and authorizes launch-link tokens."""
     from gateway.run_api import GatewayDashboardMount
     from gateway.webapp_listener import WebappMount
     from hermes_cli import web_server, webapp_sign_in
@@ -368,7 +368,7 @@ def test_gateway_dashboard_mount_loopback_webapp_stays_launch_link_only(tmp_path
             async with httpx.AsyncClient(transport=transport, base_url=WEBAPP) as client:
                 login_page = await client.get("/login")
                 assert login_page.status_code == 200
-                assert "hermes webapp" in login_page.text
+                assert "pantheon webapp" in login_page.text
                 assert "<form" not in login_page.text
                 assert "set-cookie" not in login_page.headers
 
@@ -381,12 +381,12 @@ def test_gateway_dashboard_mount_loopback_webapp_stays_launch_link_only(tmp_path
                     json={"provider": "basic", "username": USER, "password": PASSWORD, "next": "/"},
                 )
                 assert pw.status_code == 403, pw.text
-                assert "hermes webapp" in pw.json()["detail"]
+                assert "pantheon webapp" in pw.json()["detail"]
                 assert "set-cookie" not in pw.headers
 
                 oauth_start = await client.get("/auth/login?provider=basic", follow_redirects=False)
                 assert oauth_start.status_code == 403, oauth_start.text
-                assert "hermes webapp" in oauth_start.json()["detail"]
+                assert "pantheon webapp" in oauth_start.json()["detail"]
                 assert "set-cookie" not in oauth_start.headers
 
                 assert (await client.get("/api/profiles")).status_code == 401

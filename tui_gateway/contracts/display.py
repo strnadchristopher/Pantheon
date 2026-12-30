@@ -32,6 +32,7 @@ class DisplayLease(Result):
     since: float
     epoch: int
     reason: str = ""
+    screen: str = "desktop"  # the DisplayScreen id the holder controls
 
 
 class DisplayImageSwitch(Result):
@@ -40,6 +41,15 @@ class DisplayImageSwitch(Result):
     current_image: str
     target_image: str
     containers: int
+
+
+class DisplayScreen(Result):
+    """One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that
+    is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs."""
+
+    id: str
+    display: str | None = None
+    missing: str | None = None
 
 
 class DisplayStatus(Result):
@@ -61,6 +71,7 @@ class DisplayStatus(Result):
     memory_limit_mb: int | None = None
     placement: str = "gateway"  # "gateway" | "terminal:<backend>" — where Xvnc runs (bot_desktop.placement)
     image_switch: DisplayImageSwitch | None = None  # a default-image switch the pane may approve (docker placement)
+    screens: list[DisplayScreen] = []  # the agent's own browser first
     lease: DisplayLease
     profile_key: str
 
@@ -101,12 +112,15 @@ method("display.stop", params=DisplayStopParams, result=DisplayStopResult,
 
 class DisplayObserveParams(ProfileParams):
     viewer_id: str | None = None  # an id THIS connection minted earlier keeps its identity across a reconnect
+    screen: str | None = None  # a DisplayScreen id; omitted: the first of ``screens``
+    session_id: str | None = None  # bring the browser tab this chat drives to the front
 
 
 class DisplayObserveResult(DisplayStatus):
     ticket: str
     path: str
     viewer_id: str
+    screen: str
 
 
 method("display.observe", params=DisplayObserveParams, result=DisplayObserveResult,
@@ -177,7 +191,7 @@ class DisplayStatusPayload(DisplayStatus, Payload):
 
 
 event("display.status", DisplayStatusPayload,
-      doc="This profile's screen started or stopped (also for transitions made outside hermes serve).")
+      doc="This profile's screen started or stopped (also for transitions made outside pantheon serve).")
 
 
 class DisplayLeasePayload(Payload):

@@ -98,21 +98,13 @@ def test_fetch_models_with_pricing_copies_billing_mode_for_nous_only(monkeypatch
 
 
 
-def test_resolve_nous_pricing_credentials_normalizes_either_suffix(monkeypatch):
-    """``/v1`` on the override is optional and must not change the result."""
-    monkeypatch.setattr(
-        "hermes_cli.auth.resolve_nous_runtime_credentials", lambda: None
-    )
-    for override in (
-        "https://stg-inference-api.nousresearch.com",
-        "https://stg-inference-api.nousresearch.com/",
-        "https://stg-inference-api.nousresearch.com/v1",
-        "https://stg-inference-api.nousresearch.com/v1/",
-    ):
-        monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", override)
-        assert models_pricing._resolve_nous_pricing_credentials()[1] == (
-            "https://stg-inference-api.nousresearch.com"
-        )
+def test_nous_pricing_uses_the_public_route_and_key_only(monkeypatch):
+    """The operator's key prices the public API; another endpoint needs a named provider, so it gets no key."""
+    monkeypatch.setenv("NOUS_API_KEY", "sk-test")
+    monkeypatch.delenv("NOUS_INFERENCE_BASE_URL", raising=False)
+    assert models_pricing._resolve_nous_pricing_credentials() == ("sk-test", "https://inference-api.nousresearch.com")
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", "https://stg-inference-api.nousresearch.com/v1")
+    assert models_pricing._resolve_nous_pricing_credentials() == ("", "")
 
 
 def test_a_failed_catalog_fetch_is_not_cached_forever(monkeypatch):

@@ -20,12 +20,14 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
+from agent.compression_marker import elide
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, is_network_accessible,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from datetime import UTC
 
 logger = logging.getLogger(__name__)
@@ -92,7 +94,7 @@ def _render_template(template: str, payload: dict[str, Any]) -> str:
                 return f"{{{key}}}"
             value = value.get(part, f"{{{key}}}")
         if isinstance(value, (dict, list)):
-            return json.dumps(value, sort_keys=True)[:2000]
+            return elide(json.dumps(value, sort_keys=True), DEFAULT_RESULT_SIZE_CHARS)
         return str(value)
 
     return _TEMPLATE_KEY_RE.sub(_resolve, template)
@@ -313,7 +315,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
                 "notification": notification, "resource": notification.get("resource", ""),
                 "change_type": notification.get("changeType", ""),
                 "subscription_id": notification.get("subscriptionId", "")})
-        rendered = json.dumps(notification, indent=2, sort_keys=True)[:4000]
+        rendered = elide(json.dumps(notification, indent=2, sort_keys=True), DEFAULT_RESULT_SIZE_CHARS)
         return f"Microsoft Graph change notification:\n\n```json\n{rendered}\n```"
 
     async def _schedule_notification(self, notification: dict[str, Any], event: MessageEvent) -> None:
@@ -328,7 +330,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
                 self._unbound_pipeline_warned = True
                 logger.warning("[msgraph_webhook] The Teams meeting pipeline is enabled for this profile but is not "
                                "loaded, so Graph notifications are acknowledged and not processed (never sent to "
-                               "the agent). `hermes plugins list` shows why; under plugins.isolation: host it "
+                               "the agent). `pantheon plugins list` shows why; under plugins.isolation: host it "
                                "needs plugins.isolation: in_process.")
             return
         await self._admit_notification(event)

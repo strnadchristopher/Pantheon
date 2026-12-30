@@ -38,7 +38,8 @@ mod unix_impl {
         remote::{
             auth::Failure,
             transport::{
-                DeflateStreamCodec, plugin_frame, plugin_route, workflow_route, ws_request,
+                DeflateStreamCodec, plugin_error_code, plugin_frame, plugin_route, wire_message,
+                workflow_route, ws_request,
             },
         },
         wire::Identity,
@@ -598,7 +599,7 @@ mod unix_impl {
                 obj.insert("id".to_owned(), json!(id));
             }
             let text = framed.to_string();
-            decode_with_hints(text.as_bytes(), false, Some(hints))
+            decode_with_hints(text.as_bytes(), Some(hints))
                 .map_err(|_| "Invalid gateway frame".to_owned())
         };
 
@@ -690,7 +691,7 @@ mod unix_impl {
                                         _ => {}
                                     }
                                 }
-                                match decode_with_hints(line.as_bytes(), false, Some(&hints)) {
+                                match decode_with_hints(line.as_bytes(), Some(&hints)) {
                                     Ok(Some(Incoming::Disconnected(reason))) => return Err(reason),
                                     Ok(Some(decoded)) => enqueue(decoded, line.len())?,
                                     Ok(None) => {}
@@ -790,13 +791,11 @@ mod unix_impl {
                         let is_special = frame.contains("\"http_get\"")
                             || frame.contains("\"http_post\"")
                             || frame.contains("\"http_put\"")
+                            || frame.contains("\"http_delete\"")
                             || frame.contains("\"native_plugin\"")
                             || (frame.contains("\"audio\"") && !frame.contains("\"jsonrpc\""));
                         if !is_special {
-                            let msg = match codec.as_mut() {
-                                Some(c) => Message::Binary(c.encode(&frame).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-                                None => Message::Text(frame.into()),
-                            };
+                            let msg = wire_message(codec.as_mut(), frame).map_err(|_| "Invalid gateway frame".to_owned())?;
                             socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
                             continue;
                         }
@@ -819,10 +818,7 @@ mod unix_impl {
                             match plugin_frame(&value, &endpoint.profile_name, &endpoint.profile_id) {
                                 Ok(Some(rpc_frame)) => {
                                     let text = rpc_frame.to_string();
-                                    let msg = match codec.as_mut() {
-                                        Some(c) => Message::Binary(c.encode(&text).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-                                        None => Message::Text(text.into()),
-                                    };
+                                    let msg = wire_message(codec.as_mut(), text).map_err(|_| "Invalid gateway frame".to_owned())?;
                                     socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
                                 }
                                 Ok(None) if reads.len() < 4 => {
@@ -839,7 +835,7 @@ mod unix_impl {
                                     enqueue(Incoming::Reply { id, reply: Reply::Refused("plugin_request_refused".into()) }, 64)?;
                                 }
                             }
-                        } else if ["http_get", "http_post", "http_put"].iter().any(|k| value.get(*k).is_some()) {
+                        } else if ["http_get", "http_post", "http_put", "http_delete"].iter().any(|k| value.get(*k).is_some()) {
                             let Some(id) = value["id"].as_u64() else { continue; };
                             if reads.len() >= 4 {
                                 enqueue(Incoming::Reply { id, reply: Reply::Refused("gateway_busy".into()) }, 64)?;
@@ -851,17 +847,14 @@ mod unix_impl {
                                 });
                             }
                         } else {
-                            let msg = match codec.as_mut() {
-                                Some(c) => Message::Binary(c.encode(&frame).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-                                None => Message::Text(frame.into()),
-                            };
+                            let msg = wire_message(codec.as_mut(), frame).map_err(|_| "Invalid gateway frame".to_owned())?;
                             socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
                         }
                     }
                     reply = reads.join_next(), if !reads.is_empty() => {
                         if let Some(Ok((_id, reply_val))) = reply {
                             let text = reply_val.to_string();
-                            if let Ok(Some(decoded)) = decode_with_hints(text.as_bytes(), false, Some(&hints)) {
+                            if let Ok(Some(decoded)) = decode_with_hints(text.as_bytes(), Some(&hints)) {
                                 enqueue(decoded, text.len())?;
                             }
                         }
@@ -973,29 +966,7 @@ mod unix_impl {
         {
             Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
             Err((error, _)) => {
-                let msg = match error {
-                    Failure::Http(403) => "plugin_disabled",
-                    Failure::Http(404)
-                        if frame["native_plugin"]["plugin"] == "hermes-genui"
-                            && frame["native_plugin"]["route"]["path"]
-                                .as_str()
-                                .is_some_and(|p| p.starts_with("/blocks/")) =>
-                    {
-                        "board_unavailable"
-                    }
-                    Failure::Http(404) => "plugin_unavailable",
-                    Failure::Http(405) => "plugin_route_unavailable",
-                    Failure::Http(502) => "plugin_failed",
-                    Failure::Http(504) => "plugin_timeout",
-                    Failure::SignInRequired
-                    | Failure::Network
-                    | Failure::Http(_)
-                    | Failure::ImageAccessDenied
-                    | Failure::InvalidResponse
-                    | Failure::CredentialStore
-                    | Failure::LoginTimeout
-                    | Failure::InvalidCallback => "gateway_read_failed",
-                };
+                let msg = plugin_error_code(&error, &frame, "gateway_read_failed");
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":msg}})
             }
         };
@@ -1126,6 +1097,13 @@ mod unix_impl {
         }
     }
 
+    async fn send_closed_frame(audio_tx: &Sender<(Incoming, usize)>, stream_id: u64, reason: &str) {
+        let v = json!({"audio_in":"closed","stream":stream_id,"reason":reason});
+        if let Some(a) = crate::voice::parse(&v) {
+            let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
+        }
+    }
+
     async fn run_audio_stream(
         endpoint: LocalEndpoint,
         stream_id: u64,
@@ -1141,10 +1119,7 @@ mod unix_impl {
                 .ok()
                 .flatten();
         let Some(ticket) = ticket else {
-            let v = json!({"audio_in":"closed","stream":stream_id,"reason":"ticket_unavailable"});
-            if let Some(a) = crate::voice::parse(&v) {
-                let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-            }
+            send_closed_frame(&audio_tx, stream_id, "ticket_unavailable").await;
             return;
         };
         let qs = {
@@ -1176,10 +1151,7 @@ mod unix_impl {
         )
         .await
         else {
-            let v = json!({"audio_in":"closed","stream":stream_id,"reason":"stream_failed"});
-            if let Some(a) = crate::voice::parse(&v) {
-                let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-            }
+            send_closed_frame(&audio_tx, stream_id, "stream_failed").await;
             return;
         };
         if resp
@@ -1188,10 +1160,7 @@ mod unix_impl {
             .and_then(|v| v.to_str().ok())
             != Some(PROTOCOL)
         {
-            let v = json!({"audio_in":"closed","stream":stream_id,"reason":"protocol_mismatch"});
-            if let Some(a) = crate::voice::parse(&v) {
-                let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-            }
+            send_closed_frame(&audio_tx, stream_id, "protocol_mismatch").await;
             return;
         }
         let mut reason = "closed";
@@ -1234,10 +1203,7 @@ mod unix_impl {
             }
         }
         let _ = ws.close(None).await;
-        let v = json!({"audio_in":"closed","stream":stream_id,"reason":reason});
-        if let Some(a) = crate::voice::parse(&v) {
-            let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-        }
+        send_closed_frame(&audio_tx, stream_id, reason).await;
     }
 
     #[cfg(test)]

@@ -12,6 +12,7 @@ import time
 from fixture import (PANE_BOARDS, PANE_FLOW, PANE_LEFT, PANE_MEDIA, PANE_MEDIA_SIZE, PANE_MIDDLE,
                      PANE_QUOTE, PANE_RIGHT, PANE_TAIL, quadrant_png)
 from parity_driver import apply_rect, require
+from session_canvas_acceptance import open_chat
 from transcript_acceptance import wheel
 
 # The pasted picture: four flat quadrants, so the thumbnail's pixels can be read back.
@@ -61,11 +62,6 @@ def contained_text(frame, name, what):
     require(len(shaped) <= max(1, len(text) // 6),
             f"{what}: {len(shaped)} lines for {len(text)} characters (glyph-per-line wrap)")
     return box
-
-
-def open_chat(window, session):
-    window.click("stored:" + session, from_edge=(18, 18))
-    return window.state(session=session, refreshing=False)
 
 
 def boards_loaded(frame):

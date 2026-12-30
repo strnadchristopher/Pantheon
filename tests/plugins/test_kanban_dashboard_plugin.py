@@ -1234,6 +1234,19 @@ def test_touch_card_tap_opens_instead_of_dragging():
     assert "PASS" in result.stdout
 
 
+def test_task_deletes_name_the_board_on_screen():
+    """Single and bulk deletes carry the selected board; without it the server deletes from its 'current' board."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    bundle = Path(__file__).resolve().parents[2] / "plugins" / "kanban" / "dashboard" / "dist" / "index.js"
+    probe = Path(__file__).parent / "fixtures" / "kanban_delete_board_probe.js"
+    result = subprocess.run([node, str(probe), str(bundle)], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert json.loads(result.stdout) == [
+        ["DELETE", f"/api/tasks/{task}?board=side"] for task in ("t1", "t2", "t3")]
+
+
 # Run clock: current run start, not first-ever start
 # ---------------------------------------------------------------------------
 

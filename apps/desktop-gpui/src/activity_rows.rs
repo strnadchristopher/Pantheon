@@ -3,6 +3,7 @@ pub(crate) mod tool_ui;
 
 // Compact, expandable transcript activity. Machine-authored notices never become user bubbles.
 use crate::{
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{column, muted, row},
     workspace::Workspace,
@@ -21,6 +22,8 @@ use std::{
 pub(crate) struct Presentation {
     pub probe: Option<crate::probe::Probe>,
     pub highlighting: Option<Entity<crate::highlighting::Highlighting>>,
+    /// The chat tile the rows belong to: a file path in them opens that chat's file.
+    pub tile: Option<u64>,
 }
 
 #[derive(Default)]
@@ -60,22 +63,19 @@ mod failed_turn_tests {
     }
 }
 
-fn expanded(id: &str, cx: &App) -> bool {
+/// Whether the reader opened (or, for thinking, flipped) this row.
+pub(crate) fn expanded(id: &str, cx: &App) -> bool {
     cx.try_global::<ExpandedRows>()
         .is_some_and(|state| state.0.contains(id))
 }
 
-pub(super) fn reduced_motion() -> bool {
-    crate::shell_widgets::reduced_motion()
-}
+const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(150);
 
-fn transition(id: &str, cx: &App) -> Option<bool> {
-    let open = expanded(id, cx);
-    let closing = cx
-        .try_global::<ExpandedRows>()
-        .and_then(|s| s.1.get(id))
-        .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(180));
-    (open || (closing && !reduced_motion())).then_some(open)
+/// Whether the reader opened this row just now, not on an earlier visit to it.
+fn arriving(id: &str, cx: &App) -> bool {
+    cx.try_global::<ExpandedRows>()
+        .and_then(|state| state.1.get(id))
+        .is_some_and(|at| at.elapsed() < ARRIVAL)
 }
 
 fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
@@ -85,7 +85,6 @@ fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
     format!("activity-result-{:?}-{}", cx.entity_id(), hasher.finish())
 }
 
-/// Stable integration contract for the transcript lane.
 pub fn render_background_result(
     msg: &Message,
     palette: &Palette,
@@ -143,8 +142,8 @@ pub fn render_background_result(
         )
         || kind == "failed_turn";
     let label = match kind {
-        "async_delegation_complete" if failed => "Thrall failed",
-        "async_delegation_complete" => "Thrall finished",
+        "async_delegation_complete" if failed => "Subagent failed",
+        "async_delegation_complete" => "Subagent finished",
         "process_complete" => "Background process finished",
         "model_switch" => "Model changed",
         "auto_continue" => "Turn resumed",
@@ -231,9 +230,10 @@ pub fn render_background_result(
                         hermes_desktop_gpui::markdown::parse(&msg.text())
                             .iter()
                             .map(|block| {
-                                crate::ui::render_md_block(block, palette, None, None, false, None)
+                                crate::ui::render_md_block(block, palette, None, None, &[], None)
                             }),
-                    ),
+                    )
+                    .scrollbar(palette),
             )
         })
         .into_any_element()
@@ -266,14 +266,9 @@ pub(crate) fn tool_details_id(scope: u64, messages: &[Message], index: usize) ->
     format!("tool-{scope}-{call}")
 }
 
-/// Whether the reader opened (or, for thinking, flipped) this row.
-pub(crate) fn is_open(id: &str, cx: &App) -> bool {
-    expanded(id, cx)
-}
-
-/// A tool line's details, inline under it while open (and while it folds
-/// away): the call's arguments and its output, in the transcript's
-/// inspectable tool view.
+/// A tool line's details, inline under it while open: what it was asked and
+/// what came back. They take their full height at once and fade in, so the
+/// list lays them out a single time and nothing above them moves.
 pub(crate) fn tool_details(
     scope: u64,
     messages: &[Message],
@@ -283,7 +278,9 @@ pub(crate) fn tool_details(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let id = tool_details_id(scope, messages, index);
-    let opening = transition(&id, cx)?;
+    if !expanded(&id, cx) {
+        return None;
+    }
     let call: ToolCall = tool_call(messages, index);
     let details = tool_ui::details(
         &id,
@@ -294,39 +291,25 @@ pub(crate) fn tool_details(
         presentation,
         cx,
     );
-    let frame = div().w_full().min_w_0().pt(px(4.)).pb(px(8.)).pl(px(22.));
-    if reduced_motion() {
-        return Some(frame.child(details).into_any_element());
+    let frame = div()
+        .w_full()
+        .min_w_0()
+        .pt(px(8.))
+        .pb(px(12.))
+        .pl(px(22.))
+        .child(details);
+    if crate::shell_widgets::reduced_motion() || !arriving(&id, cx) {
+        return Some(frame.into_any_element());
     }
     Some(
         frame
-            .child(
-                div()
-                    .w_full()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(details)
-                    .with_animation(
-                        SharedString::from(format!("{id}-expand-{opening}")),
-                        Animation::new(std::time::Duration::from_millis(180))
-                            .with_easing(ease_out_quint()),
-                        move |v, t| v.max_h(px(600. * if opening { t } else { 1. - t })),
-                    ),
+            .with_animation(
+                SharedString::from(format!("{id}-arrive")),
+                Animation::new(ARRIVAL).with_easing(ease_out_quint()),
+                |v, t| v.opacity(t),
             )
             .into_any_element(),
     )
-}
-
-/// A thinking row; `expand` is the "Expand thinking" setting.
-pub(crate) fn render_thinking(
-    message: &Message,
-    id: &str,
-    expand: bool,
-    palette: Palette,
-    presentation: &Presentation,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    tool_ui::thinking(message, id, expand, palette, presentation, cx)
 }
 
 /// Forgets which thinking rows the reader flipped: a new setting applies to

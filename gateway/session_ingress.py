@@ -1,11 +1,13 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import time
 from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
 from gateway.session_envelope import restore_native
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
@@ -102,7 +104,7 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else pause_notice(authority, receipt.ref, 'unknown_execution')
+        return None if status == 'terminal' else await _redelivered_unknown(authority, admissions, receipt, row)
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:
@@ -128,9 +130,6 @@ def _marker_adopters(authority):
     return adopters
 
 
-_MARKER_FIELDS = ('_gateway_active_turn_session_key', '_gateway_active_turn_token')
-
-
 async def _hand_over_turn_marker(authority, admission_id, event):
     """The executed turn's durable active-turn marker outlives the handler, as the in-process
     turn's does on main, and is released only once its reply is in the delivery ledger (or nothing
@@ -154,7 +153,7 @@ async def _hand_over_turn_marker(authority, admission_id, event):
 
 
 def _move_marker(source, target):
-    for name in _MARKER_FIELDS:
+    for name in TURN_MARKER_ATTRS:
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
             delattr(source, name)
@@ -244,8 +243,8 @@ async def fire_post_delivery(authority, admission_id):
     taken = _registry(authority, 'post_delivery').pop(admission_id, None)
     if taken is None:
         return
-    from gateway.platforms.base import _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS, _split_post_delivery_entry
-    from gateway.platforms.base_post_delivery import run_post_delivery_callback
+    from gateway.platforms.base import _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS
+    from gateway.platforms.base_post_delivery import _split_post_delivery_entry, run_post_delivery_callback
     callback = _split_post_delivery_entry(taken[2])[1]
     with await _execution_scope(authority, None):  # off-turn: the owning profile's scope
         await run_post_delivery_callback(callback, _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
@@ -256,14 +255,39 @@ async def _release_turn_marker(authority, event):
         await authority.runner._clear_durable_active_turn(event)
 
 
+# A pause only the user can lift (/discard, /reset) is repeated on a later message once this
+# long has passed, so a chat that looks dead says why again (#147820). Transient pauses lift
+# on their own and stay once per episode.
+_PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
+_TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
+
+
+async def _redelivered_unknown(authority, admissions, receipt, row):
+    """A redelivered message whose own turn was lost (e.g. before startup recovery reached it): a chat
+    message settles here, exactly once, and the settlement tells the chat. Only a turn that keeps the
+    pause (held, or batched with a Desktop/TUI/API row) is answered with the pause, after re-reading
+    the exact admission and generation: a concurrent drain or recovery may have settled it since (and
+    told the chat itself), so it pauses only while it is still that same unknown execution."""
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    if await settle_unattended_unknown(authority, receipt.ref):
+        return None
+    now = admissions.get(admission_id=receipt.admission_id)
+    if now is None or now.status != 'unknown' or now.generation != row.generation:
+        return None
+    return pause_notice(authority, receipt.ref, 'unknown_execution')
+
+
 def pause_notice(authority, ref, reason):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
-    restart, or a head the preflight refused). Tell the platform user once per pause episode
-    through the ordinary reply path; later messages onto the same pause are admitted silently."""
+    restart, or a head the preflight refused). Tell the platform user through the ordinary
+    reply path: once per episode for a transient pause, else again on a later message every
+    ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
     live = authority.sessions[ref.session_id]
-    if live.pause_notified:
+    now = time.monotonic()
+    if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS
+                                or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
         return None
-    live.pause_notified = True
+    live.pause_notified_at = now
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
         return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'
@@ -347,6 +371,7 @@ async def execute_admission(authority, ref, row):
     from gateway.session_api_turn import api_execution, prepare_api_execution
     from gateway.session_results import execution_result
     is_api = live.source.platform == Platform.API_SERVER
+    event._drain_claim = (authority, ref, row)  # for that drain gate (gateway/session_claim_return.py)
     if not (event.internal or is_api or live.source.platform == Platform.LOCAL):
         # The claim on a chat route (native or a viewer's submit): a /new before the turn resolves
         # its session must not move it onto the fresh conversation (main's /new cancelled its task).
@@ -374,7 +399,8 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            response = await authority.runner._handle_message(event)
+            with _wait_evidence(authority, ref, row, live.source, event):
+                response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
                 # No TurnRunner result means the handler answered without executing the turn.
@@ -420,6 +446,49 @@ async def execute_admission(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+
+
+def _wait_evidence(authority, ref, row, source, event):
+    """Bind the claim's network-wait evidence sink (``agent/turn_wait_evidence.py``) for its turn.
+
+    Bound only for a native foreground Telegram message. Every other row (API, internal,
+    automation, a restart-recovered row with no native envelope) binds nothing, so its wait stays
+    unrecorded rather than misattributed. The sink writes under this claim's exact owner epoch and
+    generation and answers only for the turn's own top-level agent on this conversation's lineage:
+    the variable reaches subagent threads and detached forks too (``copy_context``; a background
+    review or plugin fork keeps the platform, session id and depth 0, so ``_turn_origin`` marks it),
+    and ``bind_turn`` binds nothing on a single-profile gateway, so neither ambient scope nor a global
+    current session decides it."""
+    from gateway.config import Platform
+    if (source.platform != Platform.TELEGRAM or 'native_text_v1' not in row['payload'] or event.internal
+            or not isinstance(row.get('generation'), int)):
+        return nullcontext()
+    from contextlib import contextmanager
+    from agent.turn_wait_evidence import WaitBinding, admission_wait
+    store = authority_persistence(authority)
+    epoch, admission_id, generation, owner = authority.epoch, row['admission_id'], row['generation'], ref.session_id
+
+    def owns(agent):
+        return (getattr(agent, 'platform', None) == Platform.TELEGRAM.value
+                and not getattr(agent, '_turn_origin', None)
+                and not int(getattr(agent, '_delegate_depth', 0) or 0)
+                and authority.logical_owner(getattr(agent, 'session_id', None)) == owner)
+
+    binding = WaitBinding(
+        owns=owns,
+        record=lambda first, deadline: store.admissions.record_wait(
+            epoch=epoch, admission_id=admission_id, generation=generation, first_observed_at=first,
+            deadline_at=deadline),
+        clear=lambda: store.admissions.clear_wait(epoch=epoch, admission_id=admission_id, generation=generation))
+
+    @contextmanager
+    def bound():
+        token = admission_wait.set(binding)
+        try:
+            yield
+        finally:
+            admission_wait.reset(token)
+    return bound()
 
 
 def _launch_body_if_launch_owner(authority):

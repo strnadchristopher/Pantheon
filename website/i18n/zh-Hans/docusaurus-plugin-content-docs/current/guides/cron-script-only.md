@@ -97,7 +97,7 @@ agent 可以用与创建任务相同的方式暂停、恢复、编辑和删除�
 >
 > **Hermes：** *（调用 `cronjob(action='pause', job_id='abc123')`）*
 >
-> 已暂停。说"重新开启"或执行 `hermes cron resume abc123` 可恢复。
+> 已暂停。说"重新开启"或执行 `pantheon cron resume abc123` 可恢复。
 
 > **你：** 改成每 15 分钟一次
 >
@@ -123,15 +123,15 @@ EOF
 chmod +x ~/.hermes/scripts/memory-watchdog.sh
 
 # 2. 调度任务
-hermes cron create "every 5m" \
+pantheon cron create "every 5m" \
   --no-agent \
   --script memory-watchdog.sh \
   --deliver telegram \
   --name "memory-watchdog"
 
 # 3. 验证
-hermes cron list
-hermes cron run <job_id>    # 触发一次以测试
+pantheon cron list
+pantheon cron run <job_id>    # 触发一次以测试
 ```
 
 就这些。无 prompt（提示词），无技能，无模型。
@@ -174,14 +174,14 @@ uv venv ~/venvs/hermes-reporting --python 3.11
 uv pip install --python ~/venvs/hermes-reporting/bin/python openpyxl
 
 # 2. 用该解释器调度任务。
-hermes cron create "0 8 * * *" \
+pantheon cron create "0 8 * * *" \
   --no-agent \
   --script daily-report.py \
   --interpreter ~/venvs/hermes-reporting/bin/python \
   --deliver telegram
 ```
 
-与 `--model` 一样，这是用户自有的设置：通过 `hermes cron create/edit` 设置；agent 的 `cronjob` 工具无法设置它。
+与 `--model` 一样，这是用户自有的设置：通过 `pantheon cron create/edit` 设置；agent 的 `cronjob` 工具无法设置它。
 
 规则：
 
@@ -191,17 +191,17 @@ hermes cron create "0 8 * * *" \
 - 仅对 **Python 脚本**生效。`.sh` / `.bash` 始终用 bash 运行，不受影响。
 - 这是任务级设置；当 `script` 或 `monitor_script` 是 Python 文件时都会使用它。
 - 解释器在**运行时**校验，而非创建时——cron 任务是长期存在的，venv 可能在你创建任务和它真正触发之间被重建或移动。缺失或不可执行的解释器会产生一个清晰的脚本失败，像其他错误一样被投递。
-- 之后想清除它：`hermes cron edit <job_id> --interpreter ""`。
+- 之后想清除它：`pantheon cron edit <job_id> --interpreter ""`。
 
 ## 计划语法
 
 与所有其他 cron 任务相同：
 
 ```bash
-hermes cron create "every 5m"        # 间隔
-hermes cron create "every 2h"
-hermes cron create "0 9 * * *"       # 标准 cron：每天上午 9 点
-hermes cron create "30m"             # 单次：30 分钟后运行一次
+pantheon cron create "every 5m"        # 间隔
+pantheon cron create "every 2h"
+pantheon cron create "0 9 * * *"       # 标准 cron：每天上午 9 点
+pantheon cron create "30m"             # 单次：30 分钟后运行一次
 ```
 
 完整语法请参阅 [cron 功能参考](../user-guide/features/cron.md)。
@@ -225,13 +225,13 @@ hermes cron create "30m"             # 单次：30 分钟后运行一次
 ## 编辑与生命周期
 
 ```bash
-hermes cron list                                    # 查看所有任务
-hermes cron pause <job_id>                          # 停止触发，保留定义
-hermes cron resume <job_id>
-hermes cron edit <job_id> --schedule "every 10m"    # 调整频率
-hermes cron edit <job_id> --agent                   # 切换为 LLM 模式
-hermes cron edit <job_id> --no-agent --script …     # 切换回无 agent 模式
-hermes cron remove <job_id>                         # 删除任务
+pantheon cron list                                    # 查看所有任务
+pantheon cron pause <job_id>                          # 停止触发，保留定义
+pantheon cron resume <job_id>
+pantheon cron edit <job_id> --schedule "every 10m"    # 调整频率
+pantheon cron edit <job_id> --agent                   # 切换为 LLM 模式
+pantheon cron edit <job_id> --no-agent --script …     # 切换回无 agent 模式
+pantheon cron remove <job_id>                         # 删除任务
 ```
 
 所有适用于 LLM 任务的操作（暂停、恢复、手动触发、投递目标变更）同样适用于无 agent 任务。
@@ -251,7 +251,7 @@ df -h / /home 2>/dev/null | awk -v t="$THRESHOLD" '
 EOF
 chmod +x ~/.hermes/scripts/disk-alert.sh
 
-hermes cron create "*/15 * * * *" \
+pantheon cron create "*/15 * * * *" \
   --no-agent \
   --script disk-alert.sh \
   --deliver telegram \

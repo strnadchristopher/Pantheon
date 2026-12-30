@@ -23,7 +23,7 @@ import pytest
 from gateway import status, status_inline_source
 from gateway.status import looks_like_gateway_command_line, looks_like_gateway_runtime_command_line
 from gateway.status_inline_source import inline_bootstrap_argv
-from hermes_cli import _launchers, venv_sync
+from hermes_cli import _launchers, fork_runtime_services, venv_sync
 from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
 
 ROOT = Path("/opt/Hermes Agent/hermes-agent")
@@ -43,6 +43,13 @@ def _payload_launcher(argv: list[str]) -> list[str]:
     return [PY, *launch, *argv]
 
 
+def _staged_release(argv: list[str]) -> list[str]:
+    """The command a build switch writes for a unit that was installed from the generated source launcher."""
+    installed = _launchers.runtime_command(ROOT, argv, python=PY, home="/home/me/.hermes")
+    unit = fork_runtime_services.Unit("hermes-gateway.service", "inactive", 0, 0, "", tuple(installed), ())
+    return fork_runtime_services._dropin(unit, Path("/opt/releases/abc"), unit.argv)["argv"]
+
+
 def _forms(argv: list[str]) -> dict[str, list[str]]:
     forms = {
         "store-launcher": _launchers.runtime_command(ROOT, argv, python=Path(PY)),
@@ -53,6 +60,8 @@ def _forms(argv: list[str]) -> dict[str, list[str]]:
             "hermes_cli.main"),
         "payload-launcher": _payload_launcher(argv),
     }
+    if argv[:2] == ["gateway", "run"]:
+        forms["staged-release"] = _staged_release(argv)
     # A launch through a published launcher that synced dependencies first re-enters it via exec().
     for name in ("launcher-script", "cmd-launcher"):
         forms[f"venv-reentry-{name}"] = venv_sync.relaunch_command(
@@ -61,7 +70,7 @@ def _forms(argv: list[str]) -> dict[str, list[str]]:
 
 
 @pytest.mark.parametrize("join", _JOINS)
-@pytest.mark.parametrize("form", _forms([]))
+@pytest.mark.parametrize("form", _forms(["gateway", "run"]))
 def test_bootstrap_launched_gateway_is_a_gateway(form: str, join: str) -> None:
     command_line = _JOINS[join]([str(t) for t in _forms(["gateway", "run", "--replace"])[form]])
     assert looks_like_gateway_command_line(command_line)

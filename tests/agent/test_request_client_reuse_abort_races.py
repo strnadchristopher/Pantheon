@@ -190,7 +190,10 @@ def test_relay_managed_close_failure_poisons_request_client(tmp_path, monkeypatc
             )
 
     assert stream.close_calls == 1
-    assert abort_reasons == [(request_client, "interrupt_stream_close_failed")]
+    # The interrupt monitor may land its own abort of the same client first; the owner's poison must still follow.
+    owner_aborts = [entry for entry in abort_reasons if entry[1] != "stream_interrupt_abort"]
+    assert owner_aborts == [(request_client, "interrupt_stream_close_failed")]
+    assert all(client is request_client for client, _ in abort_reasons)
 
 
 def test_stale_abort_is_atomic_with_holder_read(monkeypatch):

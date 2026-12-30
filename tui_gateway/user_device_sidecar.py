@@ -1,6 +1,6 @@
 """The user's computer for a legacy sidecar session.
 
-A Desktop remote connection to a backend with no session authority (a standalone ``hermes
+A Desktop remote connection to a backend with no session authority (a standalone ``pantheon
 dashboard``: ``tui_gateway/ws.py::_authority_connection`` returns None and requests go to the
 legacy ``server.dispatch``) runs its agent here, not in ``gateway/``. It gets the same sticky,
 withdrawable device routes (``gateway.user_device_bridge``: one table, one declare/withdraw path)

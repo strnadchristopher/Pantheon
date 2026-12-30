@@ -9,8 +9,8 @@ Two data sources:
 
 2. The unified Hermes Skills Index at ``website/static/api/skills-index.json``,
    built twice daily by ``scripts/build_skills_index.py`` (workflow
-   ``.github/workflows/skills-index.yml``). Covers skills.sh, ClawHub, browse.sh,
-   LobeHub, well-known endpoints, and the GitHub taps
+   ``.github/workflows/skills-index.yml``). Covers browse.sh, LobeHub,
+   well-known endpoints, and the GitHub taps
    (openai/skills, anthropics/skills, huggingface/skills, VoltAgent, etc.).
 
 Legacy fallback: if the unified index is missing AND ``skills/index-cache/``
@@ -27,6 +27,7 @@ from datetime import datetime, timezone, UTC
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO_ROOT)
 import hermes_yaml as yaml
+from scripts.ci.validate_deploy_index import is_retired
 
 LOCAL_SKILL_DIRS = [
     ("skills", "built-in"),
@@ -171,32 +172,32 @@ def _docs_page_path(rel_dir: str, source_label: str) -> str:
 
 
 def _install_command(source: str, identifier: str, name: str) -> str:
-    """Build the ``hermes skills install …`` command for a unified-index entry.
+    """Build the ``pantheon skills install …`` command for a unified-index entry.
 
     These show up in the SkillCard panel so users can copy-paste them. We try
     to use the most idiomatic identifier per source.
     """
     if not identifier:
-        return f"hermes skills install {name}"
+        return f"pantheon skills install {name}"
     src = source.lower()
     if src in {"official", "built-in", "optional"}:
         # OptionalSkillSource emits identifiers like "official/security/1password"
-        return f"hermes skills install {identifier}"
+        return f"pantheon skills install {identifier}"
     if src in {"skills.sh", "skills-sh"}:
         # Already wrapped as "skills-sh/owner/repo/skill" by the source
-        return f"hermes skills install {identifier}"
+        return f"pantheon skills install {identifier}"
     if src == "clawhub":
-        return f"hermes skills install clawhub/{identifier}"
+        return f"pantheon skills install clawhub/{identifier}"
     if src == "browse-sh":
         # Identifier already includes the "browse-sh/" prefix from BrowseShSource
-        return f"hermes skills install {identifier}"
+        return f"pantheon skills install {identifier}"
     if src == "lobehub":
-        return f"hermes skills install {identifier}"
+        return f"pantheon skills install {identifier}"
     if src == "github":
-        return f"hermes skills install {identifier}"
+        return f"pantheon skills install {identifier}"
     if src == "well-known":
-        return f"hermes skills install {identifier}"
-    return f"hermes skills install {identifier}"
+        return f"pantheon skills install {identifier}"
+    return f"pantheon skills install {identifier}"
 
 
 def _source_url(source: str, identifier: str, extra: dict) -> str:
@@ -353,7 +354,7 @@ def extract_local_skills():
                 # 1-based curated hero rank; the site and the app rotate through these.
                 **({"featured": featured.index(rel_id) + 1} if rel_id in featured else {}),
                 "installIdentifier": install_identifier,
-                "installCmd": f"hermes skills install {install_identifier}",
+                "installCmd": f"pantheon skills install {install_identifier}",
             })
 
     return skills
@@ -382,7 +383,7 @@ def extract_unified_index_skills():
         return None, None
 
     try:
-        with open(UNIFIED_INDEX_PATH, encoding="utf-8") as f:
+        with open(UNIFIED_INDEX_PATH, encoding="utf-8-sig") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError) as e:
         print(f"[extract-skills] Failed to read unified index: {e}")
@@ -391,16 +392,24 @@ def extract_unified_index_skills():
     if not isinstance(data, dict) or "skills" not in data:
         return None, None
 
+    retained = []
+    dropped = False
+    for entry in data.get("skills", []):
+        if not isinstance(entry, dict):
+            continue
+        if is_retired(entry):
+            dropped = True
+            continue
+        retained.append(entry)
+
     meta = {
         "indexGeneratedAt": data.get("generated_at", ""),
-        "indexSkillCount": data.get("skill_count", 0),
+        "indexSkillCount": len(retained) if dropped else data.get("skill_count", 0),
         "indexVersion": data.get("version", 0),
     }
 
     out = []
-    for entry in data.get("skills", []):
-        if not isinstance(entry, dict):
-            continue
+    for entry in retained:
         source_id = (entry.get("source") or "").lower()
         identifier = entry.get("identifier", "") or ""
         name = entry.get("name") or identifier.split("/")[-1] or "unknown"
@@ -464,7 +473,7 @@ def extract_unified_index_skills():
             "docsPath": "",
             "identifier": identifier,
             "installCmd": install_cmd,
-            "installIdentifier": install_cmd.removeprefix("hermes skills install "),
+            "installIdentifier": install_cmd.removeprefix("pantheon skills install "),
             "sourceUrl": source_url,
         })
 

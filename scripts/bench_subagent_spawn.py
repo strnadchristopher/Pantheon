@@ -130,11 +130,8 @@ def run_benchmark(*, runs: int, prewarm: bool, pause_between_s: float) -> dict:
 
                 # Wait briefly after parent init when prewarm=True so background slots finish filling.
                 if prewarm:
-                    try:
-                        from agent.subagents.prewarm import wait_for_idle_prewarm
-                        wait_for_idle_prewarm(timeout=5.0)
-                    except ImportError:
-                        time.sleep(0.1)
+                    from agent.subagents.prewarm import wait_for_idle_prewarm
+                    wait_for_idle_prewarm(timeout=5.0)
 
                 samples: list[dict] = []
                 wall_times_ms: list[float] = []
@@ -154,11 +151,7 @@ def run_benchmark(*, runs: int, prewarm: bool, pause_between_s: float) -> dict:
                     samples.append(results[0]["phase_timings"])
                     if prewarm and pause_between_s > 0 and idx + 1 < runs:
                         # Give background refill a short realistic think gap between parent delegations.
-                        try:
-                            from agent.subagents.prewarm import wait_for_idle_prewarm
-                            wait_for_idle_prewarm(timeout=pause_between_s)
-                        except ImportError:
-                            time.sleep(pause_between_s)
+                        wait_for_idle_prewarm(timeout=pause_between_s)
 
                 parent.close()
                 db.close()
@@ -210,7 +203,7 @@ def main() -> int:
         out["after_warm"] = run_benchmark(runs=args.runs, prewarm=True, pause_between_s=max(0.0, args.pause_ms / 1000.0))
 
     if args.json:
-        # Omit per-sample dump unless verbose
+        # Omit per-sample dump
         compact = {
             k: {sk: sv for sk, sv in v.items() if sk != "samples"}
             for k, v in out.items()

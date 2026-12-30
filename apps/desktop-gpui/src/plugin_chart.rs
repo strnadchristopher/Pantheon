@@ -3,7 +3,8 @@
 //! empty plot space or Esc lets it go. The chosen mark stays lit while the rest
 //! dim, easing over 150 ms (at once when motion is reduced). With the chart
 //! focused, the arrow keys walk the marks.
-use super::widgets::{card, compact, dot, fade, glow, mono, nice, paint_series, series_color};
+use super::design::card;
+use super::widgets::{compact, dot, fade, glow, mono, nice, paint_series, series_color};
 use crate::{
     probe::Probe,
     shell_widgets::{SWITCH_MOTION, ease_out, reduced_motion},
@@ -159,6 +160,8 @@ pub(super) struct Chart {
     pub kind: String,
     pub labels: Vec<String>,
     pub series: Vec<Series>,
+    /// Inside a block card (a calculator's curve): no second card around it.
+    pub inset: bool,
     pub palette: Palette,
     pub probe: Option<Probe>,
 }
@@ -173,8 +176,7 @@ impl RenderOnce for Chart {
             .copied()
             .collect();
         if values.is_empty() {
-            return card(palette)
-                .p(px(16.))
+            return frame(self.inset, palette)
                 .gap(px(8.))
                 .child(header(&self, None, palette))
                 .child(
@@ -223,13 +225,12 @@ impl RenderOnce for Chart {
         let keys = state.clone();
         let clear = state.clone();
         let escape = state.clone();
-        card(palette)
+        frame(self.inset, palette)
             .track_focus(&focus)
             .when(crate::ui::keyboard_focus(), |c| {
                 c.focus(move |s| s.border_color(palette.ink.opacity(0.28)))
             })
-            .p(px(16.))
-            .gap(px(18.))
+            .gap(px(16.))
             .child(header(
                 &self,
                 lit.map(|m| (m, if was.is_none() { t } else { 1. })),
@@ -258,6 +259,20 @@ impl RenderOnce for Chart {
                     cx.propagate();
                 }
             })
+    }
+}
+
+/// The chart's own card, or a plain column when it already sits in one.
+fn frame(inset: bool, palette: Palette) -> Div {
+    if inset {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .border_1()
+            .border_color(transparent_black())
+    } else {
+        card(palette)
     }
 }
 
@@ -400,13 +415,11 @@ fn header(chart: &Chart, lit: Option<(Mark, f32)>, palette: Palette) -> Div {
                                 .rounded(px(2.5))
                                 .bg(series_color(i, palette)),
                         )
-                        .child(
-                            div()
-                                .text_size(crate::theme::scaled(11.5))
-                                .line_height(crate::theme::scaled(20.))
-                                .text_color(palette.muted)
-                                .child(strip_unit(&s.name, unit)),
-                        )
+                        .child(super::design::words(
+                            strip_unit(&s.name, unit),
+                            super::design::Type::Caption,
+                            palette,
+                        ))
                 }))
                 .into_any_element(),
         ),
@@ -423,21 +436,17 @@ fn header(chart: &Chart, lit: Option<(Mark, f32)>, palette: Palette) -> Div {
                 .min_w_0()
                 .items_baseline()
                 .gap(px(7.))
-                .child(
-                    div()
-                        .text_size(crate::theme::scaled(14.))
-                        .line_height(crate::theme::scaled(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.ink)
-                        .child(chart.title.clone()),
-                )
+                .child(super::design::words(
+                    chart.title.clone(),
+                    super::design::Type::Title,
+                    palette,
+                ))
                 .when(!unit.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .text_size(crate::theme::scaled(11.5))
-                            .text_color(palette.muted)
-                            .child(unit.clone()),
-                    )
+                    r.child(super::design::words(
+                        unit.clone(),
+                        super::design::Type::Caption,
+                        palette,
+                    ))
                 }),
         )
         .children(right)
@@ -767,7 +776,7 @@ fn bar(c: &Ctx, m: Mark, top: f32, bottom: f32, up: bool) -> Div {
         .min_h(px(2.))
         .when(up, |b| b.rounded_t(px(5.)))
         .when(!up, |b| b.rounded_b(px(5.)))
-        .bg(fade(180., color.opacity(a), color.opacity(0.62 * a)))
+        .bg(color.opacity(a))
         .when(g > 0., |b| b.shadow(glow(color.opacity(0.45 * g), 14.)))
 }
 /// One piece of a stack, itself a hit target.
@@ -944,7 +953,7 @@ fn hbar(c: &Ctx, chart: &Chart) -> AnyElement {
                                             .min_w(px(6.))
                                             .w(relative((v.max(0.) / max) as f32))
                                             .rounded_full()
-                                            .bg(fade(90., color.opacity(0.7 * a), color.opacity(a)))
+                                            .bg(color.opacity(a))
                                             .when(g > 0., |b| {
                                                 b.shadow(glow(color.opacity(0.45 * g), 12.))
                                             }),

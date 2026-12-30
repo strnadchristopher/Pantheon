@@ -84,6 +84,13 @@ def _cwd_fallback_marker(session_id: str) -> str:
     return f"__HERMES_CWDFB_{session_id}__"
 
 
+def _unmatched(marker: str) -> str:
+    """*marker* for use inside a single-quoted string of the wrapper: the shell prints it whole, but the
+    script's own text never contains it. ``pgrep -af`` and ``ps`` print that text into the command's output,
+    where a verbatim marker was read back as a real one (a cwd of ``%s``, with the output line cut out)."""
+    return f"{marker[:6]}''{marker[6:]}"
+
+
 def _cd_with_fallback(quoted_cwd: str, fallback_marker: str) -> str:
     """The wrapper's ``cd``. A cwd removed inside the sandbox made it ``exit 126`` on every later
     command (#62169); instead walk up to the nearest existing ancestor, then ``$HOME``, then ``/``
@@ -98,7 +105,7 @@ def _cd_with_fallback(quoted_cwd: str, fallback_marker: str) -> str:
         '  case $__hermes_d in /*/*|[!/]*/*) __hermes_d=${__hermes_d%/*};; /?*) __hermes_d=/;; *) __hermes_d=;; esac\n'
         'done\n'
         '[ -n "$__hermes_d" ] || builtin cd -- "$HOME" 2>/dev/null || builtin cd / || exit 126\n'
-        f"printf '\\n{fallback_marker}%s{fallback_marker}\\n' \"$(pwd -P)\"; }}")
+        f"printf '\\n{_unmatched(fallback_marker)}%s{_unmatched(fallback_marker)}\\n' \"$(pwd -P)\"; }}")
 
 
 def _pipe_marker(session_id: str) -> str:
@@ -112,6 +119,7 @@ def _pipe_marker_printf(marker: str) -> str:
     passed. The array holds each segment's own status and is captured before anything
     else runs.
     """
+    marker = _unmatched(marker)
     return f"printf '\\n{marker}%s{marker}\\n' \"${{__hermes_ps[*]-}}\""
 
 
@@ -139,6 +147,7 @@ def _cwd_marker_printf(marker: str) -> str:
     Uses ``builtin cd -P .`` + ``$PWD`` (preserving ``OLDPWD``) to avoid a ``$(pwd -P)``
     subshell fork on every command, falling back to ``$(pwd -P)`` only if the directory
     is unenterable (e.g. deleted mid-command)."""
+    marker = _unmatched(marker)
     return (
         '__hermes_opwd=${OLDPWD-}; '
         f"if builtin cd -P . 2>/dev/null; then builtin printf '\\n{marker}%s{marker}\\n' \"$PWD\"; "

@@ -9,6 +9,7 @@ states and the out-of-turns state also expanded.
 """
 import time
 
+from genui_gallery_acceptance import send
 from parity_driver import require
 
 
@@ -28,12 +29,6 @@ def journey(window, out, log):
         time.sleep(0.15)
         window.png(out / name)
 
-    def send(text):
-        window.click("draft")
-        window.ids.type_ascii(text)
-        window.state(draft=text)
-        window.ids.key("Return")
-
     def expanded(name):
         window.click("activity-goal")
         window.wait(lambda f: "goal" in f["state"]["activityStack"]["expanded"]
@@ -42,7 +37,7 @@ def journey(window, out, log):
         window.click("activity-goal")
         window.wait(lambda f: "goal" not in f["state"]["activityStack"]["expanded"], "the goal row did not collapse")
 
-    send("fixture goal")
+    send(window, "fixture goal")
     frame = window.wait(lambda f: goal(f).get("state") == "waitingOnYou" and not f["state"]["running"]
                         and "activity-goal" in f["anchors"], "the goal did not wait on the user")
     require(is_goal(frame, state="waitingOnYou", label="Goal waiting on you", turns="3/250 turns",
@@ -50,7 +45,7 @@ def journey(window, out, log):
     shot("goal-waiting-on-you.png")
     expanded("goal-waiting-on-you-expanded.png")
 
-    send("I signed in over VNC")
+    send(window, "I signed in over VNC")
     window.wait(lambda f: goal(f).get("state") == "checking" and f["state"]["running"],
                 "the reply did not re-check the blocker")
     shot("goal-checking.png")

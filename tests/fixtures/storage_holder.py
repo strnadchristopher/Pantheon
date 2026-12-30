@@ -19,6 +19,34 @@ def raw_holder(store):
     return _sqlite_store(store).holder()
 
 
+def while_writer_mutex_held(store, monkeypatch, read):
+    """Run ``read()`` while another thread holds *store*'s writer mutex, with the holder's shared read pool
+    exhausted so a read served from the store's own handle would wait on that mutex; assert it did not wait and return
+    ``read()``'s result."""
+    import threading
+
+    holder = raw_holder(store)
+    monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
+    held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
+
+    def hold_writer():
+        with holder._lock:
+            held.set()
+            if not read_done.wait(10):
+                timed_out.set()
+
+    writer = threading.Thread(target=hold_writer, daemon=True)
+    writer.start()
+    try:
+        assert held.wait(10)
+        result = read()
+    finally:
+        read_done.set()
+        writer.join(10)
+    assert not timed_out.is_set(), "the read waited for the writer mutex"
+    return result
+
+
 def omit_session_list_revision(conn):
     """Make a test store predate the derived list revision before simulating old schema."""
     from persistence.sqlite._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS

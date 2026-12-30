@@ -155,9 +155,8 @@ impl Probe {
             let rects: BTreeMap<_, _> = anchors
                 .iter()
                 .filter_map(|(key, anchor)| {
-                    (key.starts_with("session-pane/")
-                        || matches!(key.as_str(), "rightbar-panel" | "plugin-workspace"))
-                    .then_some((key, &anchor["rect"]))
+                    (key.starts_with("session-pane/") || key == "plugin-workspace")
+                        .then_some((key, &anchor["rect"]))
                 })
                 .collect();
             let sample = json!({

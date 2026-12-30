@@ -211,6 +211,12 @@ _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request exceeds the maximum size",
 )
 
+# Mask response caps, except tool/function history and shared request/response limits.
+_RESPONSE_SIZE = re.compile(
+    r"(?<!tool )(?<!function )(?<!function_response\.)(?<!request/)(?<!request and )(?<!request or )"
+    r"\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:size|body|payload|content[- ]length)\b"
+    r"(?:(?:\s+size)?(?:\s+is)?(?:\s+\d+)?\s+(?:too (?:large|big)|exceeds?(?: the limit)?)\b)?")
+
 # Request-BODY byte caps that byte-limited gateways report as a 400 (not 413) in wordings the exact list
 # above misses: "RequestSize(bytes): 34021227, Limit(bytes): 33554432", "request body too large, must be
 # less than 20MB" (Novita), "Request size exceeds the limit of {0}" (Z.AI). Without a match they fell to
@@ -374,6 +380,14 @@ CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER = "model is not supported when using code
 # Claude plan without the model in its allowance (Fable on a Pro or Team standard seat with no usage
 # credits). Anthropic sends it as a 429, but no wait fixes it: another login whose plan includes the model does.
 CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER = "usage credits are required for this model"
+# The same refusal as a structured code from the Claude subscription transport (credits_required /
+# out_of_credits): on a subscription seat it means this plan cannot run the model, which another seat may.
+_CLAUDE_SEAT_CREDIT_CODES = frozenset({"credits_required", "out_of_credits"})
+
+
+def _claude_plan_refuses_model(c) -> bool:
+    return CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in c.msg or (
+        c.code in _CLAUDE_SEAT_CREDIT_CODES and c.provider_slug == "claude-subscription-directsdk-experimental")
 
 # Account gating of the model itself ("The model X is not supported for this account"); an id carries a
 # digit, separator or quote, so a feature or parameter named first is not gating.
@@ -1080,17 +1094,18 @@ def _by_error_code(c: _Ctx) -> Optional[Verdict]:
 def _by_message(c: _Ctx) -> Optional[Verdict]:
     """Message patterns when no status code settled it; status-less usage
     limits get the same disambiguation as 402."""
-    head = _first_match(c.msg, _MESSAGE_HEAD_RULES)
+    size_text = _RESPONSE_SIZE.sub(" ", c.msg)
+    head = _first_match(size_text, _MESSAGE_HEAD_RULES)
     if head is not None:
         return head
-    if _is_byte_size_limit_message(c.msg):
+    if _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
     if any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_RATE_LIMIT if _has_usage_limit_transient_signal(c.msg, c.body, c.headers) else _V_BILLING
     if _account_gates_model(c.msg):
         return _V_MODEL_ENTITLEMENT
     usage_limit = any(p in c.msg for p in _USAGE_LIMIT_PATTERNS)
-    return _classify_402(c.msg, dict) if usage_limit else _first_match(c.msg, _MESSAGE_TAIL_RULES)
+    return _classify_402(c.msg, dict) if usage_limit else _first_match(size_text, _MESSAGE_TAIL_RULES)
 
 
 def _by_transport(c: _Ctx) -> Optional[Verdict]:
@@ -1352,11 +1367,11 @@ def _status_429(c: _Ctx) -> Verdict:
     # A structured billing code is decisive: LiteLLM stamps
     # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
     # this handler always returns, so _by_error_code never sees the code.
+    # A Claude plan that lacks the model: rotate to a login whose plan has it, never wait on this one.
+    if _claude_plan_refuses_model(c):
+        return _V_MODEL_ENTITLEMENT
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
-    # A Claude plan that lacks the model: rotate to a login whose plan has it, never wait on this one.
-    if CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in c.msg:
-        return _V_MODEL_ENTITLEMENT
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
@@ -1392,7 +1407,7 @@ def _status_5xx(c: _Ctx) -> Verdict:
     validation = any(p in c.msg for p in _REQUEST_VALIDATION_PATTERNS) or c.code in _5XX_VALIDATION_CODES
     if validation and not _is_server_injected_param_rejection(c.msg, c.provider_slug):
         return _V_FORMAT_ERROR
-    return _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_SERVER_ERROR
+    return _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_SERVER_ERROR
 
 
 def _is_nous_route(c: _Ctx) -> bool:
@@ -1481,7 +1496,7 @@ def _classify_400(c: _Ctx) -> Verdict:
         return verdict
     # Codex ChatGPT-account model rejection: exact normalized text only, so arbitrary 400s never
     # rotate. Before request-validation, whose "not supported" wording would abort as format_error (#71970).
-    if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg or CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in msg:
+    if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg or _claude_plan_refuses_model(c):
         return _V_MODEL_ENTITLEMENT
     # Invalid encrypted reasoning replay blob (OpenAI Responses); before
     # overflow because "encrypted content … could not be verified" trips it.
@@ -1520,7 +1535,8 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_ROLE_ALTERNATION
     # Body byte cap before the invalid-body and token-overflow rules: Novita tags it
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
-    if _is_byte_size_limit_message(msg):
+    size_text = _RESPONSE_SIZE.sub(" ", msg)
+    if _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
     # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
     # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede
@@ -1549,14 +1565,15 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    verdict = _first_match(msg, _400_TAIL_RULES)
+    verdict = _first_match(size_text, _400_TAIL_RULES)
     if verdict is not None:
         return verdict
     # Generic 400 + large session → probable overflow (Anthropic can return a
     # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
     body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    if is_generic and c.large_session(0.4, 80000, 80):
+    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
+    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
         return _V_CONTEXT_OVERFLOW
     return _V_FORMAT_ERROR
 
@@ -1630,8 +1647,8 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT, 413: lambda c: _V_PAYLOAD_TOO_LARGE,
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
-    503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
-    529: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
+    503: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
+    529: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
 }
 
 

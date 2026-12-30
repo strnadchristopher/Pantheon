@@ -5,7 +5,6 @@ use crate::{
     workspace::{Boot, Tile, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::wire::PromptKind;
 
 #[path = "strike.rs"]
 mod strike;
@@ -128,13 +127,7 @@ impl Workspace {
             row()
                 .gap(px(4.))
                 .max_w(px(160.))
-                .child(crate::theme::icon(
-                    "folder",
-                    "",
-                    ink,
-                    12.,
-                    self.portal_icons,
-                ))
+                .child(crate::theme::icon("folder", ink, 12.))
                 .child(
                     div()
                         .min_w_0()
@@ -144,11 +137,6 @@ impl Workspace {
                         .child(name.to_owned()),
                 ),
         )
-    }
-
-    pub(crate) fn composer_compact(&self, tile: &Tile, cx: &App) -> bool {
-        let _ = (tile, cx);
-        true
     }
 
     pub(crate) fn composer(
@@ -163,17 +151,12 @@ impl Workspace {
         } else {
             None
         };
-        let disabled = tile.staging
+        let disabled = tile.files_block_send()
             || tile.draft.read(cx).is_composing()
-            || tile
-                .images
-                .iter()
-                .any(|image| image.uploading || image.error.is_some())
             || !self.can_send_tile(tile)
-            || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
+            || (tile.draft.read(cx).text.trim().is_empty() && tile.own_images().next().is_none());
         let key = tile.key;
         let width = tile.composer_width.clone();
-        let top = tile.composer_top.clone();
         let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
         let inset = if !landing && self.tight_composer {
@@ -194,7 +177,10 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
-        let active = self.turn_active(tile);
+        // The update bar is the textbox's top edge while it shows; the turn's glow waits for it.
+        let update = self.backend_update_bar(key == self.active, inset, palette, cx);
+        let updating = update.is_some();
+        let active = self.turn_active(tile) && !updating;
         column()
             .relative()
             .w_full()
@@ -202,10 +188,10 @@ impl Workspace {
             .px(px(0.))
             .gap(px(8.))
             .when(!self.is_home(tile), |view| {
-                view.child(self.status_stack(tile, palette, cx))
+                view.children(self.status_stack(tile, palette, cx))
             })
-            .children(self.voice_panel(tile, palette, cx))
             .children(self.turn_retry_panel(tile, palette, cx))
+            .children(self.usage_hold_link(tile, palette, cx))
             .when_some(self.media_guidance(tile), |composer, guidance| {
                 composer.child(
                     muted(guidance, palette)
@@ -216,10 +202,11 @@ impl Workspace {
                 )
             })
             .when_some(tile.notice.clone(), |view, notice| {
+                let quiet = tile.quiet_notice.as_ref() == Some(&notice);
                 view.child(
                     muted(notice, palette)
                         .relative()
-                        .text_color(palette.error)
+                        .when(!quiet, |line| line.text_color(palette.error))
                         .children(probe::region(&probe, "composer-notice", None)),
                 )
             })
@@ -252,7 +239,7 @@ impl Workspace {
                 },
             )
             .when(
-                self.boot != Boot::Reconnecting
+                self.boot == Boot::Ready
                     && tile.stored.is_some()
                     && tile.session.is_none()
                     && !tile.refreshing,
@@ -264,7 +251,7 @@ impl Workspace {
                 },
             )
             .children(
-                Self::queued_previews(&tile.pending)
+                Self::queued_previews(&tile.pending, tile.transcript_view())
                     .into_iter()
                     .enumerate()
                     .map(|(index, preview)| {
@@ -284,102 +271,18 @@ impl Workspace {
                             .text_ellipsis()
                     }),
             )
-            .children(tile.prompts.iter().take(3).map(|prompt| {
-                let label = if prompt.kind == PromptKind::Approval {
-                    "Approval required"
-                } else {
-                    "Clarification needed"
-                };
-                let detail = if prompt.kind == PromptKind::Approval {
-                    prompt.command.as_ref().or(prompt.description.as_ref())
-                } else {
-                    prompt.question.as_ref()
-                }
-                .cloned()
-                .unwrap_or_default();
-                let embedded = prompt.multi_select != Some(true) && prompt.edit.is_none();
-                let can_answer = !tile.refreshing && tile.answering.is_none() && embedded;
-                column()
-                    .bg(palette.elevated)
-                    .rounded(px(if crate::mvp::MVP { 0. } else { 6. }))
-                    .p(px(12.))
-                    .gap(px(8.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                    .child(div().child(detail))
-                    .when(!embedded, |card| {
-                        card.child(muted("Answer this prompt in Hermes Desktop.", palette))
-                    })
-                    .when(can_answer, |card| {
-                        if prompt.kind == PromptKind::Clarify && prompt.choices.is_empty() {
-                            let id = prompt.prompt_id.clone();
-                            let answer_id = id.clone();
-                            return card.child(
-                                row()
-                                    .gap(px(8.))
-                                    .child(div().flex_1().child(tile.clarify.clone()))
-                                    .child(button("answer", "Answer", palette).on_click(
-                                        cx.listener(move |app, _, _, cx| {
-                                            app.send_clarification(answer_id.clone(), cx)
-                                        }),
-                                    ))
-                                    .child(button("skip-answer", "Skip", palette).on_click(
-                                        cx.listener(move |app, _, _, cx| {
-                                            app.answer(id.clone(), String::new(), cx)
-                                        }),
-                                    )),
-                            );
-                        }
-                        card.child(row().gap(px(6.)).flex_wrap().children(
-                            prompt.choices.iter().enumerate().map(|(index, choice)| {
-                                let id = prompt.prompt_id.clone();
-                                let choice = choice.clone();
-                                let label = match (prompt.kind, choice.as_str()) {
-                                    (PromptKind::Approval, "once") => "Allow once",
-                                    (PromptKind::Approval, "session") => "Allow for session",
-                                    (PromptKind::Approval, "always") => "Always allow",
-                                    (PromptKind::Approval, "deny") => "Deny",
-                                    _ => choice.as_str(),
-                                }
-                                .to_owned();
-                                button(
-                                    SharedString::from(format!("choice:{id}:{index}")),
-                                    label,
-                                    palette,
-                                )
-                                .relative()
-                                .children(probe::region(
-                                    &probe,
-                                    format!("composer-prompt/{choice}"),
-                                    None,
-                                ))
-                                .on_click(cx.listener(
-                                    move |app, _, _, cx| app.answer(id.clone(), choice.clone(), cx),
-                                ))
-                            }),
-                        ))
-                    })
-            }))
-            // A fixed-height footer keeps activity changes from moving the transcript.
+            .children(self.prompt_cards(tile, palette, cx))
             .child(
-                div().relative().w_full().h(px(32.)).flex_none().child(
-                    div()
-                        .absolute()
-                        .right(px(8.))
-                        .max_w(relative(1.))
-                        .bottom(px(2.))
-                        .child(self.activity_bar(tile, palette, cx)),
-                ),
-            )
-            .child(
-                // The textbox is just a textbox: Thralls live in the activity roster.
-                column().w_full().child(
+                // Running subagents are one bar on the textbox's top edge, never a row each.
+                self.composer_dock(
+                    tile,
+                    update,
                     column()
                         .w_full()
                         .relative()
                         .child(
                             canvas(
                                 move |bounds, window, _| {
-                                    top.set(bounds.top());
                                     let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
                                     width.set(bounds.size.width);
                                     if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
@@ -405,7 +308,7 @@ impl Workspace {
                         // A board card held over this composer drops its reference here.
                         .child(self.composer_drop_region(key).absolute().inset_0())
                         .border_t_1()
-                        .border_color(palette.line.opacity(0.55))
+                        .border_color(palette.line.opacity(if updating { 0. } else { 0.55 }))
                         .when(palette.glass, |card| {
                             card.bg(palette.elevated.opacity(0.28))
                         })
@@ -432,7 +335,7 @@ impl Workspace {
                         }))
                         .py(px(12.))
                         .gap(px(10.))
-                        .when(!tile.images.is_empty(), |card| {
+                        .when(tile.shown_images().next().is_some(), |card| {
                             card.child(self.attachment_chips(tile, palette, cx))
                         })
                         .when(cfg!(windows) && palette.dark && palette.glass, |card| {
@@ -487,13 +390,7 @@ impl Workspace {
                                         .flex_none()
                                         .px(px(0.))
                                         .justify_center()
-                                        .child(crate::theme::icon(
-                                            "plus",
-                                            "+",
-                                            palette.muted,
-                                            18.,
-                                            self.portal_icons,
-                                        ))
+                                        .child(crate::theme::icon("plus", palette.muted, 18.))
                                         .tooltip(move |_, cx| hint("Attach files", palette, cx))
                                         .relative()
                                         .children(probe::region(&probe, "composer-attach", None))
@@ -506,7 +403,7 @@ impl Workspace {
                                 .children(self.composer_context_meter(tile, palette, cx))
                                 .child(div().flex_auto().min_w_0())
                                 .children(instruments.take())
-                                .when(tile.running, |footer| {
+                                .when(self.turn_shown(tile), |footer| {
                                     let label = if tile.interrupting {
                                         "Stopping…"
                                     } else {
@@ -565,7 +462,7 @@ impl Workspace {
                                                     role: "button",
                                                     name: label.into(),
                                                     focus: tile.stop_focus.clone(),
-                                                    disabled: tile.interrupting,
+                                                    disabled: tile.interrupting || !tile.running,
                                                 }),
                                             ))
                                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -597,7 +494,6 @@ impl Workspace {
                                                 cx,
                                             )
                                         })
-                                        .relative()
                                         .track_focus(&tile.send_focus)
                                         .children(probe::region(
                                             &probe,
@@ -638,6 +534,8 @@ impl Workspace {
                                         }),
                                 ),
                         ),
+                    palette,
+                    cx,
                 ),
             )
             .children(self.subscription_menu(tile, palette, compact, cx))

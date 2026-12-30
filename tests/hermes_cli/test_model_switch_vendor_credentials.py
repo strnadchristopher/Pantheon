@@ -94,7 +94,7 @@ def test_explicit_xiaomi_still_reports_missing_credentials():
 
     assert result.success is False
     assert result.target_provider == "xiaomi"
-    assert "hermes auth add xiaomi" in result.error_message
+    assert "pantheon auth add xiaomi" in result.error_message
     assert "XIAOMI_API_KEY is not configured" in result.error_message
 
 

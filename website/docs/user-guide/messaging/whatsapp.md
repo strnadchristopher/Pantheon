@@ -8,7 +8,7 @@ description: "Set up Hermes Agent as a WhatsApp bot via the built-in Baileys bri
 
 Hermes connects to WhatsApp through a built-in bridge based on **Baileys**. This works by emulating a WhatsApp Web session — **not** through the official WhatsApp Business API. No Meta developer account or Business verification is required.
 
-> Run `hermes gateway setup` and pick **WhatsApp** for a guided walk-through.
+> Run `pantheon gateway setup` and pick **WhatsApp** for a guided walk-through.
 
 :::tip Two WhatsApp integrations
 This page is for the **Baileys bridge** — quick to set up, personal accounts, no public URL needed, ban risk.
@@ -36,7 +36,7 @@ loop means WhatsApp refused the WhatsApp Web build, not that the account logged 
 ## Multiple agents {#multiple-profiles}
 
 The host multiplexer can serve a separate paired WhatsApp session for each agent.
-Run `hermes -p work whatsapp` to pair a secondary agent, then enable WhatsApp
+Run `pantheon -p work whatsapp` to pair a secondary agent, then enable WhatsApp
 for that agent. An enabled agent without `creds.json` is skipped with the
 `whatsapp_unpaired` status and its pairing command.
 
@@ -46,7 +46,7 @@ record claims, and saves it in its own `platforms/whatsapp/bridge_port` file for
 subsequent starts. Operators can pre-create that file with a port number; delete
 it to have a new port allocated. The launch agent uses port 3000 unless it
 already has that file (from serving as a secondary), in which case its gateway
-and `hermes send --to whatsapp:<chat_id>` both keep using the recorded port.
+and `pantheon send --to whatsapp:<chat_id>` both keep using the recorded port.
 
 A secondary adopts a bridge already running on its port only when its own
 session pidfile identifies that process (pid, kernel start time, and the port it
@@ -55,7 +55,7 @@ what a gateway crash leaves behind. An unhealthy one is reaped by that same
 identity and restarted. Any other process bound on the port is a fatal error
 for that agent only. Set `platforms.whatsapp.extra.bridge_port` to a
 distinct free port, or stop the process holding it. Other
-agents continue running. `hermes gateway status --profile work` reports the
+agents continue running. `pantheon gateway status --profile work` reports the
 agent's own WhatsApp adapter rather than shared ingress.
 
 Agents that each run their own gateway, rather than one multiplexed gateway,
@@ -75,7 +75,7 @@ adopted and never stopped: the second agent's WhatsApp fails to start with
 `whatsapp_bridge_foreign_session`, naming the port and the other session. A
 process that holds the port but does not answer `/health` in time is left
 running too, and WhatsApp fails with the retryable
-`whatsapp_bridge_unresponsive`. `hermes send --to whatsapp:<chat_id>` and cron
+`whatsapp_bridge_unresponsive`. `pantheon send --to whatsapp:<chat_id>` and cron
 delivery check the same field and send nothing through another agent's bridge
 or through one whose `/health` fails. If you
 override `session_path`, keep it distinct per agent, or the agents share one
@@ -103,7 +103,7 @@ token. A listener that fails the proof (another agent's bridge, which holds
 its own token, or an impostor) is never stopped by port: once this session's
 own bridge has been stopped by its pidfile, a listener still holding the port
 fails WhatsApp with `whatsapp_bridge_foreign_session`. Every newly spawned
-bridge gets a fresh secret. Cron and `hermes send` deliveries read the same
+bridge gets a fresh secret. Cron and `pantheon send` deliveries read the same
 file; they never create it, and a session that has not yet been started by the
 gateway reports `No WhatsApp bridge token`. A bridge launched by hand without
 `HERMES_WHATSAPP_BRIDGE_TOKEN` refuses to serve.
@@ -130,7 +130,7 @@ also need an installed Chrome or Edge browser with access to that account's pass
 ## Step 1: Run the Setup Wizard
 
 ```bash
-hermes whatsapp
+pantheon whatsapp
 ```
 
 The wizard will:
@@ -155,7 +155,7 @@ If WhatsApp requests a passkey after the QR scan, run the interactive setup with
 the path to your installed Chrome or Edge executable:
 
 ```text
-hermes whatsapp --passkey-browser "/absolute/path/to/browser"
+pantheon whatsapp --passkey-browser "/absolute/path/to/browser"
 ```
 
 The path above is a placeholder; replace it with the actual browser executable
@@ -196,7 +196,7 @@ After getting the number:
 
 1. Install WhatsApp on a phone (or use WhatsApp Business app with dual-SIM)
 2. Register the new number with WhatsApp
-3. Run `hermes whatsapp` and scan the QR code from that WhatsApp account
+3. Run `pantheon whatsapp` and scan the QR code from that WhatsApp account
 
 ---
 
@@ -254,9 +254,9 @@ turn reuses that transcript).
 Then start the gateway:
 
 ```bash
-hermes gateway              # Foreground
-hermes gateway install      # Install as a user service
-sudo hermes gateway install --system   # Linux only: boot-time system service
+pantheon gateway              # Foreground
+pantheon gateway install      # Install as a user service
+sudo pantheon gateway install --system   # Linux only: boot-time system service
 ```
 
 The gateway starts the WhatsApp bridge automatically using the saved session.
@@ -280,7 +280,7 @@ If the session breaks (phone reset, WhatsApp update, manually unlinked), you'll 
 errors in the gateway logs. To fix it:
 
 ```bash
-hermes whatsapp
+pantheon whatsapp
 ```
 
 This generates a fresh QR code. Scan it again and the session is re-established. The gateway
@@ -307,10 +307,10 @@ Hermes never deletes the session for it:
   Consecutive 405s back off from 3 seconds up to 5 minutes between attempts, each one looking the
   build up again, so the bridge recovers by itself once a source reports the new build. The
   bridge's `/health` reports `waVersion`, `waVersionSource` and `versionRefusals`.
-- **Pairing** (`hermes whatsapp`, dashboard): stops at once with WhatsApp's close code and the build
+- **Pairing** (`pantheon whatsapp`, dashboard): stops at once with WhatsApp's close code and the build
   it tried, instead of waiting for a QR that never comes.
 
-If automatic resolution keeps getting 405, update Hermes first (`hermes update`). As an emergency
+If automatic resolution keeps getting 405, update Hermes first (`pantheon update`). As an emergency
 control you can pin the build in the agent's `config.yaml`:
 
 ```yaml
@@ -327,8 +327,8 @@ whatsapp:
 - It belongs to that agent only: other agents keep their own value or automatic resolution.
 - A malformed value stops the WhatsApp connection (gateway status `whatsapp_web_version_invalid`)
   or pairing with an error naming the expected format. Nothing connects with a guessed build.
-- Changes reach the gateway bridge on the next gateway restart (`hermes gateway restart`) and
-  pairing on the next `hermes whatsapp` or dashboard pairing run.
+- Changes reach the gateway bridge on the next gateway restart (`pantheon gateway restart`) and
+  pairing on the next `pantheon whatsapp` or dashboard pairing run.
 - A pin goes stale the next time WhatsApp raises its minimum build. Remove it once automatic
   resolution connects again.
 
@@ -456,7 +456,7 @@ platforms:
   `/sethome`, and never get the `/sethome` prompt. Send `/whoami` from your own phone to get the
   exact ID to list.
 
-`hermes whatsapp` prints a warning pointing here when bot mode allows everyone and no home channel is set.
+`pantheon whatsapp` prints a warning pointing here when bot mode allows everyone and no home channel is set.
 
 ---
 
@@ -465,15 +465,15 @@ platforms:
 | Problem | Solution |
 |---------|----------|
 | **QR code not scanning** | Ensure terminal is wide enough (60+ columns). Try a different terminal. Make sure you're scanning from the correct WhatsApp account (bot number, not personal). |
-| **Pairing stops with "WhatsApp closed the connection before linking (405 …)"** | WhatsApp refused the connection before showing a QR (405 usually means it rejected this WhatsApp Web build). Run `hermes whatsapp` again; if it repeats, run `hermes update` and retry, or pin a current build with [`whatsapp.web_version`](#whatsapp-web-version). |
-| **`bridge.log` repeats "WhatsApp refused WhatsApp Web … (405 …)"** | The session is fine; do not re-pair. Run `hermes update`, or pin a current build with [`whatsapp.web_version`](#whatsapp-web-version) and restart the gateway. |
-| **QR code expires** | QR codes refresh every ~20 seconds. If it times out, restart `hermes whatsapp`. |
+| **Pairing stops with "WhatsApp closed the connection before linking (405 …)"** | WhatsApp refused the connection before showing a QR (405 usually means it rejected this WhatsApp Web build). Run `pantheon whatsapp` again; if it repeats, run `pantheon update` and retry, or pin a current build with [`whatsapp.web_version`](#whatsapp-web-version). |
+| **`bridge.log` repeats "WhatsApp refused WhatsApp Web … (405 …)"** | The session is fine; do not re-pair. Run `pantheon update`, or pin a current build with [`whatsapp.web_version`](#whatsapp-web-version) and restart the gateway. |
+| **QR code expires** | QR codes refresh every ~20 seconds. If it times out, restart `pantheon whatsapp`. |
 | **Session not persisting** | Check that `~/.hermes/platforms/whatsapp/session` exists and is writable. If containerized, mount it as a persistent volume. |
-| **Logged out unexpectedly** | WhatsApp unlinks devices after long inactivity. Keep the phone on and connected to the network, then re-pair with `hermes whatsapp` if needed. |
+| **Logged out unexpectedly** | WhatsApp unlinks devices after long inactivity. Keep the phone on and connected to the network, then re-pair with `pantheon whatsapp` if needed. |
 | **Bridge crashes or reconnect loops** | Restart the gateway and update Hermes. For a 405 loop see [WhatsApp Web version](#whatsapp-web-version); re-pair only if the log says the session logged out. |
 | **Bot stops working after WhatsApp update** | Update Hermes to get the latest bridge version. Re-pair only if the log says the session logged out. |
-| **`bridge.log` says "WhatsApp cannot decrypt incoming messages … (Bad MAC)"** | The socket is up but the paired session no longer decrypts what contacts send (repeated `Bad MAC` / `No session record` with no successful decrypt since). The dashboard and desktop app show WhatsApp as `retrying` with this message, and the bridge's `/health` reports `healthy: false` with a `decrypt` block. Re-pair from the dashboard or run `hermes whatsapp`; the warning clears by itself if a message decrypts again. |
-| **macOS: "Node.js not installed" but node works in terminal** | launchd services don't inherit your shell PATH. Run `hermes gateway install` to re-snapshot your current PATH into the plist, then `hermes gateway start`. See the [Gateway Service docs](./index.md#macos-launchd) for details. |
+| **`bridge.log` says "WhatsApp cannot decrypt incoming messages … (Bad MAC)"** | The socket is up but the paired session no longer decrypts what contacts send (repeated `Bad MAC` / `No session record` with no successful decrypt since). The dashboard and desktop app show WhatsApp as `retrying` with this message, and the bridge's `/health` reports `healthy: false` with a `decrypt` block. Re-pair from the dashboard or run `pantheon whatsapp`; the warning clears by itself if a message decrypts again. |
+| **macOS: "Node.js not installed" but node works in terminal** | launchd services don't inherit your shell PATH. Run `pantheon gateway install` to re-snapshot your current PATH into the plist, then `pantheon gateway start`. See the [Gateway Service docs](./index.md#macos-launchd) for details. |
 | **Messages not being received** | Verify `WHATSAPP_ALLOWED_USERS` includes the sender's number (with country code, no `+` or spaces), or set it to `*` to allow everyone. Set `WHATSAPP_DEBUG=true` in `.env` and restart the gateway to see raw message events in `bridge.log`. |
 | **Bot replies to strangers with a pairing code** | Set `whatsapp.unauthorized_dm_behavior: ignore` in `~/.hermes/config.yaml` if you want unauthorized DMs to be silently ignored instead. |
 

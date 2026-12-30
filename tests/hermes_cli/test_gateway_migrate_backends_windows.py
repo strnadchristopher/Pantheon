@@ -1,4 +1,4 @@
-"""Windows facts for ``hermes gateway migrate --backends``: which Task Scheduler task or Startup-folder
+"""Windows facts for ``pantheon gateway migrate --backends``: which Task Scheduler task or Startup-folder
 entry starts an old backend, the ``hermes.exe`` launcher collapsed into its backend child, and printed
 steps that run as typed in PowerShell and Command Prompt. Pure inputs only (a ``schtasks /Query /XML``
 dump, a process table, files in a temporary Startup folder); nothing here needs Windows."""
@@ -24,7 +24,7 @@ from tests.hermes_cli.test_gateway_migrate_backends_apply import (
 
 @pytest.fixture(autouse=True)
 def _standard_root(monkeypatch):
-    """The homes here stand for the user's standard Hermes root, so steps say `hermes -p NAME`; the root
+    """The homes here stand for the user's standard Hermes root, so steps say `pantheon -p NAME`; the root
     pin for any other root is tested in test_gateway_migrate_backends_root_pin.py."""
     monkeypatch.setattr("hermes_cli.gateway_migrate_backends_plan._is_standard_root", lambda root: True)
 
@@ -91,15 +91,15 @@ def test_startup_folder_entries_are_found_by_the_exact_command_they_start(tmp_pa
     lnk.write_bytes(_lnk(_EXE, _ARGS))
     (tmp_path / "other port.lnk").write_bytes(_lnk(_EXE, "dashboard --no-open --host 0.0.0.0 --port 9200"))
     (tmp_path / "fewer args.lnk").write_bytes(_lnk(_EXE, "dashboard"))
-    (tmp_path / "gateway.vbs").write_text('CreateObject("WScript.Shell").Run "hermes gateway run", 0')
-    (tmp_path / "notes.txt").write_text(f"hermes {_ARGS}")
+    (tmp_path / "gateway.vbs").write_text('CreateObject("WScript.Shell").Run "pantheon gateway run", 0')
+    (tmp_path / "notes.txt").write_text(f"pantheon {_ARGS}")
     assert gw.lnk_command(lnk.read_bytes()) == [_EXE, *_ARGS.split()]
     assert gw.startup_entries_running(_BACKEND, dirs=[tmp_path, tmp_path / "missing"]) == [lnk]
 
 
 def test_a_script_in_the_startup_folder_is_matched_by_its_whole_command(tmp_path):
     vbs = tmp_path / "dash.vbs"
-    vbs.write_text(f'CreateObject("WScript.Shell").Run "hermes {_ARGS}", 0')
+    vbs.write_text(f'CreateObject("WScript.Shell").Run "pantheon {_ARGS}", 0')
     (tmp_path / "dash9200.cmd").write_text(f'@"{_EXE}" dashboard --no-open --host 0.0.0.0 --port 9200\r\n')
     assert gw.startup_entries_running(_BACKEND, dirs=[tmp_path]) == [vbs]
 
@@ -118,7 +118,7 @@ def test_two_matching_startup_entries_name_none_and_the_steps_ask_the_operator(t
     assert not any(s.startswith("move ") for s in steps)
 
 
-_H = "hermes -p default"  # a bare `hermes` would follow a sticky `hermes profile use` choice
+_H = "pantheon -p default"  # a bare `hermes` would follow a sticky `pantheon profile use` choice
 _TAIL = [f"{_H} gateway status", f"# then by what it prints: 'Gateway is not running' (no service installed) -> "
          f"{_H} gateway install; 'No gateway process detected' -> {_H} gateway start; 'Gateway process running' or "
          f"'Running manually' -> {_H} gateway restart", "# the gateway takes a few seconds to serve the address: if the next line prints 'The gateway is "
@@ -130,8 +130,8 @@ def test_windows_steps_name_the_profile_and_copy_an_accepted_public_url(tmp_path
     steps = gw.manual_steps("127.0.0.1", 9120, _item(pid=42), home=str(profile),
                             public_url=("https://dash.example", None))
     assert not any("dash.example" in s for s in steps)
-    assert any("into webapp.public_url: open config.yaml with hermes -p work config edit" in s for s in steps)
-    assert all(s.startswith(("hermes -p work ", "taskkill", "#")) for s in steps)
+    assert any("into webapp.public_url: open config.yaml with pantheon -p work config edit" in s for s in steps)
+    assert all(s.startswith(("pantheon -p work ", "taskkill", "#")) for s in steps)
     refused = gw.manual_steps("127.0.0.1", 9120, _item(pid=42), public_url=(None, "The old backend's public URL"))
     assert any("not a URL the gateway accepts" in s for s in refused)
 
@@ -167,7 +167,7 @@ def test_steps_never_use_posix_only_syntax_and_name_env_keys_without_values(tmp_
         joined = "\n".join(steps)
         assert "&&" not in joined and "chmod" not in joined and "sudo" not in joined
         assert steps[0].startswith("# these lines set HERMES_HOME")  # a home that is no profile: pinned per line
-        pinned = plan_mod.pin_hermes_home(str(tmp_path), "hermes", powershell=True)
+        pinned = plan_mod.pin_hermes_home(str(tmp_path), "pantheon", powershell=True)
         assert steps[-len(_TAIL):] == [s.replace(_H, pinned) for s in _TAIL]
         assert f"HERMES_DASHBOARD_BASIC_AUTH_PASSWORD from the old backend's environment into {tmp_path / '.env'}" \
             in joined
@@ -309,7 +309,7 @@ def test_a_task_of_another_install_with_the_same_arguments_is_not_named():
 
 def test_a_backend_found_without_wmic_gets_its_profile_home_from_its_exact_argv(tmp_path, monkeypatch):
     """The no-wmic scan reads exact args with psutil, but the shared home resolver re-read argv with the
-    dashboard reader, which has no Windows implementation: `hermes -p work serve` under a root-pinned
+    dashboard reader, which has no Windows implementation: `pantheon -p work serve` under a root-pinned
     environment resolved to the root, not profiles/work."""
     from hermes_cli import dashboard_procs, main_dashboard
     from hermes_cli import gateway_migrate_backends as gmb

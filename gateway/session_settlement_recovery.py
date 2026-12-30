@@ -2,6 +2,7 @@
 import asyncio
 import logging
 
+from gateway import usage_hold
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
@@ -108,7 +109,7 @@ def completion_payload(row, settled, response, captured):
     return complete
 
 
-def _publish_completion(authority, live, ref, row, settled, response, captured, unsaved=None):
+def _publish_completion(authority, live, ref, row, settled, response, captured, unsaved=None, stop=None):
     """Thread-safe half of terminal publication; the caller holds the stream lock. No SQLite write
     happens here: loop-side readers wait on this lock, so it never spans storage I/O. ``unsaved`` is
     the notice of a reply the full disk would not let settlement store (``_settle_when_space_returns``)."""
@@ -130,9 +131,14 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
     if isinstance(surface := complete.get('error_surface'), dict) and surface.get('kind'):
         # G4: the logins that could take this turn instead (a spent or signed-out subscription).
         from gateway.session_subscriptions import failure_alternatives
-        if alternatives := failure_alternatives(authority, surface):
+        if alternatives := failure_alternatives(authority, surface, spent=(stop or {}).get('spent')):
             complete['error_surface'] = {**surface, 'alternatives': alternatives}
+    hold = (stop or {}).get('hold')
+    if hold:
+        complete['error_surface'] = {**complete['error_surface'], 'usage_hold_id': hold['hold_id']}
     live.event_stream.publish(ref.session_id, complete)
+    if hold:
+        authority.usage_holds.publish(ref.session_id, hold)
     # G3: every client's row for this chat shows the reply's first line without re-listing.
     from gateway import session_latest
     session_latest.forget(authority, ref.session_id)
@@ -160,13 +166,13 @@ def owner_stop_notice(captured, outcome, row=None):
     notice = {_INTERRUPT_REASON_GATEWAY_RESTART: RESTART_INTERRUPT_NOTICE,
               _INTERRUPT_REASON_GATEWAY_SHUTDOWN: SHUTDOWN_INTERRUPT_NOTICE}.get(cause)
     if notice is not None and row is not None:
+        from gateway import session_restart_resume as restart_resume
+        if restart_resume.resumable(captured, outcome, row):
+            return restart_resume.RESUMING_NOTICE
         from gateway.session_unattended_unknown import is_unattended
         if is_unattended(row):
             from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
             return AUTOMATION_INTERRUPTED_NOTICE
-        from gateway import session_restart_resume as restart_resume
-        if restart_resume.resumable(captured, outcome, row):
-            return restart_resume.RESUMING_NOTICE
     return notice
 
 
@@ -214,11 +220,15 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
         settlement['settled'], settlement['response'] = finish_result(
             authority_persistence(authority), epoch=authority.epoch, row=row, response=response, outcome=outcome,
             result=captured, prepared=prepared, transfers=transfers)
+        # A spent subscription opens its hold before the drain can claim the next input.
+        stop = None if settlement.get('shown') else usage_hold.after_settlement(
+            authority, live, ref, row, settlement['settled'], settlement['response'], captured)
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
             live.shown.pop(admission_id, None)  # the committed row answers its readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
-                _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
+                _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured,
+                                    stop=stop)
     finally:
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
@@ -430,7 +440,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             waiter_replies(authority).pop(admission_id, None)
             # Taken on every exit, so a turn that never settled leaves no reset for a later one.
             reset = authority.deferred_resets.pop(live.route, None)
-        await authority._run_deferred_reset(live.route, reset)
+        await _run_deferred_reset(live.route, reset)
         from gateway.session_ingress import deliver_settled, fire_post_delivery
         await deliver_settled(authority, admission_id)
         await fire_post_delivery(authority, admission_id)
@@ -474,3 +484,14 @@ def release_media_after_delivery(authority, row):
 async def _collect_queued_media(authority, queue):
     while queue:
         await asyncio.to_thread(_release_media, authority, queue.pop(0))
+
+
+async def _run_deferred_reset(route, reset):
+    """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
+    waiter wakes: a delivery retry or the next DM then reads the fresh target."""
+    if reset is not None:
+        try:
+            await reset()
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)

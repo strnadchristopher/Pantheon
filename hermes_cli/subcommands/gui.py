@@ -1,4 +1,4 @@
-"""``hermes desktop`` (alias ``hermes gui``) subcommand parser."""
+"""``pantheon desktop`` (alias ``pantheon gui``) subcommand parser."""
 
 from __future__ import annotations
 
@@ -18,5 +18,5 @@ def build_gui_parser(subparsers, *, cmd_gui: Callable) -> None:
         help="Print the installed client's executable path and exit")
     gui_parser.add_argument(
         "client_args", nargs=argparse.REMAINDER,
-        help="Arguments passed to the client after `--` (e.g. `hermes desktop -- --python PATH`)")
+        help="Arguments passed to the client after `--` (e.g. `pantheon desktop -- --python PATH`)")
     gui_parser.set_defaults(func=cmd_gui)

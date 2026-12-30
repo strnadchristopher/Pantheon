@@ -14,7 +14,7 @@ from persistence.core.identity import JsonValue, MessageId, SessionId
 
 from .messages_base import MessageBase
 from .transcript_store import (
-    _display_key, _placed, _StoredRow, conversation_dicts, dedupe_display, display_slots, rows_of,
+    _display_key, _placed, _StoredRow, conversation_dicts, dedupe_display, display_slots, resume_lineage, rows_of,
 )
 
 # The text markers a stored row that can hold a compaction handoff carries (the store's ``instr`` probes).
@@ -39,8 +39,13 @@ def _paged(message: dict[str, Any], position: int, durable: int) -> PagedMessage
 class StoredReadsMixin(MessageBase):
     """The reads ``session.transcript`` and the picker make without attaching; none changes a stored row."""
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._snapshot()
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._unpinned() if pinned_only else self._snapshot()
+
+    @contextmanager
+    def _unpinned(self) -> Iterator[ReadCheck]:
+        # Nothing here can be pinned, so a pinned-only snapshot never claims one generation.
+        yield ReadCheck(lambda: False, pinned=False)
 
     @contextmanager
     def _snapshot(self) -> Iterator[ReadCheck]:
@@ -60,6 +65,10 @@ class StoredReadsMixin(MessageBase):
 
     def ensure_display_index(self, session_id: SessionId) -> bool:
         return True
+
+    def display_fingerprint(self, session_id: SessionId) -> tuple:
+        ids = resume_lineage(self._backend, self._backend.scope, str(session_id))
+        return (tuple(ids), hash(repr(rows_of(self._backend, self._backend.scope, ids))))
 
     def display_generations(self, session_id: SessionId, lineage_ids: Sequence[SessionId]) -> tuple[PagedMessage, ...]:
         first_ids: dict[int, int] = {}

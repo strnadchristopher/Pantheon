@@ -1,4 +1,4 @@
-"""On-demand worktree + branch reclaim (``hermes worktree`` / ``/worktree prune``).
+"""On-demand worktree + branch reclaim (``pantheon worktree`` / ``/worktree prune``).
 
 The startup pruner (``cli._prune_stale_worktrees``) is conservative and silent — clean, fully
 merged scratch past an age tier only. This module also reclaims trees whose only "dirt" is
@@ -84,7 +84,7 @@ def _git(args: list, cwd: str, timeout: int = 15) -> subprocess.CompletedProcess
 def _tree_size_mb(path: Path, timeout: int = 30) -> Optional[int]:
     """Cheap directory size via ``du -sm`` — best-effort, None on failure or timeout. Not
     ``subprocess.run``: its post-kill ``wait()`` never returns for a ``du`` stuck in uninterruptible
-    disk I/O, so the caller (a ``hermes -w`` launch, the cron prune thread) would hang with it."""
+    disk I/O, so the caller (a ``pantheon -w`` launch, the cron prune thread) would hang with it."""
     from hermes_cli._subprocess_compat import bounded_probe_run
 
     try:
@@ -97,16 +97,17 @@ def _tree_size_mb(path: Path, timeout: int = 30) -> Optional[int]:
 def _dirty_split(path: str) -> tuple[bool, list[str]]:
     """(has_tracked_modifications, untracked_paths) — tracked = real work, untracked = archivable."""
     try:
-        result = _git(["status", "--porcelain", "--untracked-files=normal"], cwd=path, timeout=10)
+        # -z: without it git C-quotes names with spaces or non-ASCII, and the archiver can't find them.
+        result = _git(["status", "--porcelain", "-z", "--untracked-files=normal"], cwd=path, timeout=10)
         if result.returncode != 0:
             return True, []  # fail safe: treat as real work
-        lines = [line for line in result.stdout.splitlines() if line.strip()]
-        untracked = [line[3:].strip() for line in lines if line.startswith("??")]
-        if len(untracked) == len(lines):
+        entries = [entry for entry in result.stdout.split("\0") if entry]
+        untracked = [entry[3:] for entry in entries if entry.startswith("?? ")]
+        if len(untracked) == len(entries):
             from hermes_cli.worktree_retention import hidden_index_edits
             if hidden_index_edits(path):  # skip-worktree / assume-unchanged edits
                 return True, []
-        return len(untracked) != len(lines), untracked
+        return len(untracked) != len(entries), untracked
     except Exception:
         return True, []
 
@@ -119,8 +120,11 @@ def _archive_untracked(tree: Path, untracked: list[str]) -> Optional[Path]:
     try:
         for rel in untracked:
             src = tree / rel
-            if not src.exists() or src.is_symlink():
+            if src.is_symlink():
                 continue
+            if not src.exists():  # misread name or a race: not proof there is nothing to save
+                logger.warning("Could not find untracked file %r in %s; keeping the tree", rel, tree)
+                return None
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 shutil.copytree(src, dest / rel, dirs_exist_ok=True)
@@ -167,7 +171,7 @@ def _classify_tree(_ops, repo_root: str, entry: Path, merge_cache, remote_heads)
 def audit_external_trees(repo_root: str) -> list[ExternalTreeRecord]:
     """List linked worktrees registered OUTSIDE ``.worktrees/``.
 
-    ``hermes -w`` scratch trees all live under ``<repo>/.worktrees/``, but
+    ``pantheon -w`` scratch trees all live under ``<repo>/.worktrees/``, but
     ``git worktree list --porcelain`` also knows about trees the user (or
     another tool) registered elsewhere. Those are someone else's state, so
     the reclaim paths never touch them — but hiding them entirely makes the

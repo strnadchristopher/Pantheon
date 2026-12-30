@@ -48,7 +48,7 @@ The full set of keys:
 | `timeout` | `300` | Seconds Hermes waits for an approval reply before timing out. |
 | `discord_prompt_timeout` | `300` | Seconds Discord's interactive buttons (approvals, clarify, update and slash-command prompts) stay clickable; minimum 30. See [Discord](./messaging/discord.md). |
 | `cron_mode` | `deny` | How [cron jobs](./features/cron.md) behave headlessly when they trigger a dangerous-command prompt. `deny` blocks the command (the agent must find another path); `approve` auto-approves everything in cron context, unless the cron run is also a `-q` session whose `single_query_mode` is `deny`: when contexts stack, any `deny` blocks. |
-| `single_query_mode` | `deny` | How one-shot [`hermes chat -q`](./cli.md) sessions behave when they trigger a dangerous-command prompt. A `-q` session runs a single turn and exits with no user waiting to answer prompts; `deny` blocks the command (the agent must find another path), `approve` auto-approves everything in single-query context, unless the run is also a cron job whose `cron_mode` is `deny` or, outside cron, on an unattended platform or in a turn Hermes started by itself while `unattended_mode` is `deny`: when contexts stack, any `deny` blocks. Mirrors `cron_mode`. |
+| `single_query_mode` | `deny` | How one-shot [`pantheon chat -q`](./cli.md) sessions behave when they trigger a dangerous-command prompt. A `-q` session runs a single turn and exits with no user waiting to answer prompts; `deny` blocks the command (the agent must find another path), `approve` auto-approves everything in single-query context, unless the run is also a cron job whose `cron_mode` is `deny` or, outside cron, on an unattended platform or in a turn Hermes started by itself while `unattended_mode` is `deny`: when contexts stack, any `deny` blocks. Mirrors `cron_mode`. |
 | `unattended_mode` | `deny` | How sessions on unattended programmatic platforms (webhook, msgraph_webhook, api_server) behave when they trigger a dangerous-command prompt. These surfaces have no human who can answer `/approve`, so instead of blocking for the full approval timeout, `deny` blocks the command instantly (the agent must find another path) and `approve` auto-approves everything in unattended context, unless the run is also a `-q` session whose `single_query_mode` is `deny`. A cron job follows `cron_mode`, not `unattended_mode`, even on these platforms. Exception: an api_server session whose client can answer the card (`/v1/runs` and streaming chat completions, via `POST /v1/runs/{id}/approval`) still gets the approval request. The same mode governs a turn Hermes starts by itself in a chat or local session: a [Kanban](./features/kanban.md) card's completion waking its subscriber (`notify+wake` / `wake`), a background process's notification and an async delegation's result. Nobody typed those turns, so they never post an approval card. A person's steer joining such a turn makes it attended again. Mirrors `cron_mode`. |
 | `approvers` | `["*"]` | Who may answer a pending approval from a messaging chat. `["*"]`: any admitted member. `[]` or a list of user ids: the requester, those ids and the platform admins only — see [Who can answer an approval in a shared chat](#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers). |
 | `approvers_only` | `false` | Opt-in for independent approval of dangerous commands: the requester is not automatically trusted, only explicitly listed ids or chat-scope admins may approve. Deny remains available to admitted members. Use a finite `approvers` list (not `["*"]`). |
@@ -69,7 +69,7 @@ Setting `approvals.mode: off` disables all safety prompts. Use only in trusted e
 
 YOLO mode bypasses **all** dangerous command approval prompts for the current session. It can be activated three ways:
 
-1. **CLI flag**: Start a session with `hermes --yolo` or `hermes chat --yolo`
+1. **CLI flag**: Start a session with `pantheon --yolo` or `pantheon chat --yolo`
 2. **Slash command**: Type `/yolo` during a session to toggle it on/off
 3. **Environment variable**: Set `HERMES_YOLO_MODE=1`
 
@@ -98,7 +98,7 @@ YOLO mode disables **all** dangerous command safety checks for the session — *
 
 YOLO and `approvals.mode: off` also skip the [`trust: untrusted`](../reference/mcp-config-reference.md) MCP prompt: a write-capable tool on an untrusted server runs without asking, with each source's usual reach. `/yolo` covers only the chat it was typed in (another chat is still asked); `--yolo` and `HERMES_YOLO_MODE` cover the sessions of the Hermes process they were given to; `approvals.mode: off` covers every chat and cron job of that agent. They do **not** skip:
 
-- **An MCP server's spend limit.** A call that would take the chat past a declared [`spend_limit`](./features/mcp.md#tool-costs-and-spend-limits) still asks, and where nobody can answer (a cron job, `hermes chat -q`) it is refused. The limit is a budget you set, not a safety prompt.
+- **An MCP server's spend limit.** A call that would take the chat past a declared [`spend_limit`](./features/mcp.md#tool-costs-and-spend-limits) still asks, and where nobody can answer (a cron job, `pantheon chat -q`) it is refused. The limit is a budget you set, not a safety prompt.
 - **Questions from an MCP server** ([elicitation](./features/mcp.md#mcp-elicitation-support)), which ask you for input rather than for permission.
 - **Payment-card fill prompts** from the [credential vault](./features/credential-vault.md#paying-and-filling-addresses), which hand a card to a page, and MCP event subscriptions, which install a standing trigger.
 
@@ -259,7 +259,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 ### Remote repository writes with nobody present
 
 A turn a person asked for merges, publishes and pushes with no prompt: an attended session, or your own
-`hermes chat -q`. A turn Hermes started by itself (a cron job, a webhook/API or other unattended platform
+`pantheon chat -q`. A turn Hermes started by itself (a cron job, a webhook/API or other unattended platform
 session, or a turn a Kanban wake, a background process or a delegation result started), when its
 `cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
@@ -268,11 +268,11 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
 
-A `-q` run counts as yours unless a Hermes turn launched it. A `hermes chat -q` that a Hermes turn
+A `-q` run counts as yours unless a Hermes turn launched it. A `pantheon chat -q` that a Hermes turn
 ran (from its terminal tool, a background process, `execute_code` or a delegate) and every
 [Kanban](./features/kanban.md) worker is that turn's request, not yours: under
 `single_query_mode: deny` it refuses the writes above too, so a woken turn cannot get a merge through
-by running `hermes chat -q "merge PR 5"`. The terminal tool stamps each command it runs, and the `-q`
+by running `pantheon chat -q "merge PR 5"`. The terminal tool stamps each command it runs, and the `-q`
 reads only its own environment, never the processes above it, so a `-q` you type in your own shell
 is always yours. Under a pseudo-terminal such a Hermes-launched `-q` still runs single-query instead
 of opening an interactive session. A command that deliberately strips the stamp is not caught.
@@ -388,18 +388,18 @@ These patterns are loaded at startup and silently approved in all future session
 Entries can be exact command text, a shell-style glob (`podman *`), or a
 dangerous-pattern rule key such as `script execution via heredoc` (the key shown
 in the approval prompt). Rule keys are honored on every surface, including
-unattended ones: a cron job, `hermes chat -q` run or webhook session under
+unattended ones: a cron job, `pantheon chat -q` run or webhook session under
 `cron_mode`/`single_query_mode`/`unattended_mode: deny` still runs a command whose
 detected rule key is in `command_allowlist`.
 
 The setting must be a list of strings. Legacy installs that stored a list as a
 quoted YAML/JSON string recover that list at load time and log a warning to
-re-save it with `hermes config edit`. Other malformed values are ignored with
+re-save it with `pantheon config edit`. Other malformed values are ignored with
 a warning; they never become per-character approvals. Loading does not rewrite
 your configuration file.
 
 :::tip
-Use `hermes config edit` to review or remove patterns from your permanent allowlist.
+Use `pantheon config edit` to review or remove patterns from your permanent allowlist.
 :::
 
 :::caution
@@ -409,15 +409,15 @@ already running stays approved in that session until it next writes the file
 removed it for safety reasons, restart.
 :::
 
-### Mining Approval History (`hermes approvals suggest`)
+### Mining Approval History (`pantheon approvals suggest`)
 
 Instead of answering the same prompt session after session, you can mine your
 past approval decisions into allowlist proposals:
 
 ```bash
-hermes approvals suggest            # dry run — prints a numbered proposal
-hermes approvals suggest --apply 1,3  # merge picks into command_allowlist
-hermes approvals suggest --json     # machine-readable output
+pantheon approvals suggest            # dry run — prints a numbered proposal
+pantheon approvals suggest --apply 1,3  # merge picks into command_allowlist
+pantheon approvals suggest --json     # machine-readable output
 ```
 
 The command scans the session database (`~/.hermes/state.db`) for
@@ -453,7 +453,7 @@ Safety rules:
   `/opt/…/docker`, `/usr/local/bin/docker` (user-owned under Homebrew) and
   `/usr/bin/../../tmp/docker` are not proposed. Everything else is never proposed, no
   matter how often you approved it: recursive deletes, `sudo` with privilege flags, force pushes,
-  reverse shells, gateway restarts and `hermes update`, changes to approval
+  reverse shells, gateway restarts and `pantheon update`, changes to approval
   settings, uninstalls, inline interpreter and shell `-c` code, every hardline
   class, and any class added later until someone reviews it. `rm -rf build/`
   approved 100 times still never yields an `rm` entry.
@@ -529,7 +529,7 @@ Unset the variable to restore unrestricted writes (subject to the protected-path
 
 ### Cron and other Hermes state
 
-Do not ask the agent to `patch` `~/.hermes/cron/jobs.json` directly. Use the `cronjob_manage` tool, [`hermes cron`](./features/cron.md), or `/cron` — they update the job store through the supported API. The same applies to other Hermes control files when write safety blocks direct edits.
+Do not ask the agent to `patch` `~/.hermes/cron/jobs.json` directly. Use the `cronjob_manage` tool, [`pantheon cron`](./features/cron.md), or `/cron` — they update the job store through the supported API. The same applies to other Hermes control files when write safety blocks direct edits.
 
 :::note Defense-in-depth, not a hard boundary
 Write guards apply to `write_file` and `patch` only, with one exception: the Windows NT/device-namespace row is also enforced on reads — `read_file`, `search_files`, `@file:`/`@folder:` context references and the ACP file bridge all refuse those paths on the raw string, before anything resolves them. The `terminal` tool runs as the same OS user and can still `cat` or overwrite denied paths via shell commands. The denylist reduces accidental damage and gives models a clear stop signal; it does not sandbox a hostile or compromised agent.
@@ -591,7 +591,7 @@ For more flexible authorization, Hermes includes a code-based pairing system. In
 
 1. An unknown user sends a DM to the bot
 2. The bot replies with an 8-character pairing code
-3. The bot owner runs `hermes pairing approve <platform> <code>` on the CLI
+3. The bot owner runs `pantheon pairing approve <platform> <code>` on the CLI
 4. The user is permanently approved for that platform
 
 Control how unauthorized direct messages are handled in `~/.hermes/config.yaml`:
@@ -626,16 +626,16 @@ whatsapp:
 
 ```bash
 # List pending and approved users
-hermes pairing list
+pantheon pairing list
 
 # Approve a pairing code
-hermes pairing approve telegram ABC12DEF
+pantheon pairing approve telegram ABC12DEF
 
 # Revoke a user's access
-hermes pairing revoke telegram 123456789
+pantheon pairing revoke telegram 123456789
 
 # Clear all pending codes
-hermes pairing clear-pending
+pantheon pairing clear-pending
 ```
 
 :::tip Docker users: run pairing commands as the `hermes` user
@@ -647,7 +647,7 @@ cannot read them — the approval is silently ignored ([#10270][i10270]).
 Always pass `-u hermes`:
 
 ```bash
-docker exec -u hermes hermes-agent hermes pairing approve telegram ABC12DEF
+docker exec -u hermes hermes-agent pantheon pairing approve telegram ABC12DEF
 ```
 
 If you already ran the command as root and the user is still unauthorized,
@@ -809,7 +809,7 @@ auth:
   adopt_external_logins: false   # default: true
 ```
 
-With the switch off Hermes never reads or refreshes those files: the `claude_code` credential-pool row disappears, `hermes auth list` prints one line saying so, and the log carries one INFO line per process. Only automatic adoption is affected — `hermes auth add openai-codex` still asks before importing an existing Codex CLI login. Automatic recovery also only repairs the credential Hermes already holds: a Codex CLI/Desktop login into a different ChatGPT workspace is refused with a warning (re-authenticate with `hermes auth add openai-codex`), and a login you complete while recovery is running is never overwritten. Add your own logins with `hermes auth add anthropic` / `hermes auth add openai-codex`.
+With the switch off Hermes never reads or refreshes those files: the `claude_code` credential-pool row disappears, `pantheon auth list` prints one line saying so, and the log carries one INFO line per process. Only automatic adoption is affected — `pantheon auth add openai-codex` still asks before importing an existing Codex CLI login. Automatic recovery also only repairs the credential Hermes already holds: a Codex CLI/Desktop login into a different ChatGPT workspace is refused with a warning (re-authenticate with `pantheon auth add openai-codex`), and a login you complete while recovery is running is never overwritten. Add your own logins with `pantheon auth add anthropic` / `pantheon auth add openai-codex`.
 
 ### What Each Sandbox Filters
 
@@ -899,7 +899,7 @@ All URL-capable tools (web search, web extract, vision, browser) validate URLs b
 
 SSRF protection is always active for internet-facing use and DNS failures are treated as blocked (fail-closed). Redirect chains are re-validated at each hop to prevent redirect-based bypasses.
 
-The same guard covers fetches whose URL comes from a remote party rather than from you: image/video URLs returned by a generation provider, reference-image URLs a model supplies for edits, pet spritesheets and the petdex manifest, and skills.sh sitemap entries. A provider or index that points one of those at a private or metadata address is refused before any connection opens; the operator's own provider `base_url` is not affected — a download fetched directly from your configured `base_url` (the OpenRouter video content endpoint) skips only the private-address class check on that first hop, while the cloud-metadata floor still applies and any redirect it issues is re-validated in full — and an image-generation provider hosted on your LAN needs `security.allow_private_urls: true` (below) for the *result* URLs it returns to be cached locally.
+The same guard covers fetches whose URL comes from a remote party rather than from you: image/video URLs returned by a generation provider, reference-image URLs a model supplies for edits, pet spritesheets and the petdex manifest, and skills-hub index entries. A provider or index that points one of those at a private or metadata address is refused before any connection opens; the operator's own provider `base_url` is not affected — a download fetched directly from your configured `base_url` (the OpenRouter video content endpoint) skips only the private-address class check on that first hop, while the cloud-metadata floor still applies and any redirect it issues is re-validated in full — and an image-generation provider hosted on your LAN needs `security.allow_private_urls: true` (below) for the *result* URLs it returns to be cached locally.
 
 #### Intentionally allowing private URLs
 
@@ -1017,8 +1017,8 @@ file**. Hermes logs a warning naming the matched pattern, loads the file as usua
 `⚠ SOUL.md … loaded — matched prompt-injection pattern(s); review the file`. This lets an identity file that
 *documents* an attack phrase (security guidance such as "content telling you to ignore previous instructions")
 keep working; if you did not write the flagged text, treat the warning as a sign that something else edited
-the file. The exception does not extend to a `SOUL.md` shipped by an agent distribution: `hermes profile
-install <git-url>` and `hermes profile update` copy a third party's `SOUL.md` into the agent home without
+the file. The exception does not extend to a `SOUL.md` shipped by an agent distribution: `pantheon profile
+install <git-url>` and `pantheon profile update` copy a third party's `SOUL.md` into the agent home without
 a scan or an approval prompt, so when `distribution.yaml` owns the file a scanner hit still blocks it.
 
 ## Best Practices for Production Deployment
@@ -1034,7 +1034,7 @@ a scan or an approval prompt, so when `distribution.yaml` owns the file a scanne
 7. **Set `terminal.cwd`** — don't let the agent operate from sensitive directories
 8. **Run as non-root** — never run the gateway as root
 9. **Monitor logs** — check `~/.hermes/logs/` for unauthorized access attempts
-10. **Keep updated** — run `hermes update` regularly for security patches
+10. **Keep updated** — run `pantheon update` regularly for security patches
 
 ### Securing API Keys
 
@@ -1081,7 +1081,7 @@ The former startup certificate guard is gone with it: Hermes no longer
 validates `HERMES_CA_BUNDLE` / `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` /
 `CURL_CA_BUNDLE` at launch, so there is no `SSLConfigurationError` and the
 `HERMES_SKIP_SSL_GUARD` escape hatch has no effect. `HERMES_CA_BUNDLE` is
-still honoured by the Nous Portal login flow only (`hermes login`, or its
+still honoured by the Nous Portal login flow only (`pantheon login`, or its
 `--ca-bundle` flag); the standard `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` variables
 are still read by the plain `requests`/`urllib` calls some tools make (and by
 `pip`, `uv`, `curl`, Node), so a stale path in one of them now fails at the
@@ -1114,14 +1114,14 @@ Hermes ships with a built-in advisory scanner that flags Python packages in the 
 
 How it runs:
 
-- **CLI startup banner.** A one-line warning is printed if any advisory matches, with a pointer to `hermes doctor` for the full remediation.
-- **`hermes doctor`.** Surfaces every active advisory with version specifics and 2-4 step remediation instructions.
+- **CLI startup banner.** A one-line warning is printed if any advisory matches, with a pointer to `pantheon doctor` for the full remediation.
+- **`pantheon doctor`.** Surfaces every active advisory with version specifics and 2-4 step remediation instructions.
 - **Gateway startup.** Logged to `gateway.log`; the first interactive message gets a short operator banner.
 
 Each advisory carries a stable id. Once you have read and acted on it you can dismiss it for good:
 
 ```bash
-hermes doctor --ack <advisory-id>
+pantheon doctor --ack <advisory-id>
 ```
 
 The ack is persisted to `config.security.acked_advisories` and survives restart. Old advisories are intentionally **not** removed from the catalog — leaving them in place keeps fresh installs warned about historically poisoned versions that might still be cached in a private mirror.
@@ -1160,7 +1160,7 @@ constraints and exact pins remain binding.
 To disable on-demand installations, run:
 
 ```bash
-hermes config set security.allow_lazy_installs false
+pantheon config set security.allow_lazy_installs false
 ```
 
 Already installed dependencies remain usable. Explicit PM install commands
@@ -1170,7 +1170,7 @@ names. This setting is not a blanket ban on explicit plugin admission or
 manual package-manager commands. The official Docker image also disables
 on-demand installs through its internal environment policy.
 
-For missing dependencies, use `hermes tools` and `hermes doctor` to identify
+For missing dependencies, use `pantheon tools` and `pantheon doctor` to identify
 the requirement. Do not run pip against a signed payload or the system Python.
 See [Package management](../reference/package-management.md) for installation
 ownership, diagnostics, and command boundaries.

@@ -72,7 +72,7 @@ def desktop_userdata_dir() -> Path:
 
 
 def source_built_gui_artifacts(hermes_home: Path) -> list[Path]:
-    """Electron build artifacts an earlier, upstream-style ``hermes desktop`` left inside the checkout
+    """Electron build artifacts an earlier, upstream-style ``pantheon desktop`` left inside the checkout
     (upstream's ``apps/desktop`` layout under ``hermes-agent/``). Pantheon builds none, but uninstall
     still removes them. The workspace-root node_modules is shared with the TUI, dashboard and other
     workspaces, so only the desktop workspace's own dependencies belong to GUI removal."""
@@ -83,7 +83,7 @@ def source_built_gui_artifacts(hermes_home: Path) -> list[Path]:
 
 
 def desktop_install_record() -> Path:
-    """Where ``hermes update`` records the installed ``Hermes.app`` copies it keeps current. The apps
+    """Where ``pantheon update`` records the installed ``Hermes.app`` copies it keeps current. The apps
     are machine-wide, so the record sits under the default root whichever profile runs; deleting it
     is what stops an uninstalled app from being put back by the next update."""
     from hermes_constants import get_default_hermes_root

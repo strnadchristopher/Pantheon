@@ -5,6 +5,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from persistence.authority.vocabulary import STEERING
 from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
@@ -127,7 +128,7 @@ SCHEMA_VERSION = 35
 # state_meta key ``fts_storage_version``. The main schema version advances
 # freely on open (so future migrations always land); the FTS *layout* only
 # reaches the current version when a DB is either born fresh or explicitly
-# optimized via ``hermes sessions optimize-storage``. A legacy DB sits at
+# optimized via ``pantheon sessions optimize-storage``. A legacy DB sits at
 # layout 0 (marker absent) with a working inline index until the user opts in.
 #   1 = v23 external-content layout with a tool-row-excluded trigram
 #   2 = trigram also excludes structured tool_calls JSON
@@ -175,6 +176,11 @@ def local_policy_target_expr(value_col: str = 'value') -> str:
     """Routed target of a local-policy receipt; idx_state_meta_local_policy_target is built from it."""
     return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
 
+
+# A webhook chat's signed ingress admission: what ``webhook_ingress_payloads`` asks for, and what its index holds.
+WEBHOOK_CHAT_ID_SQL = "json_extract(payload_json, '$.native_text_v1.source.chat_id')"
+WEBHOOK_INGRESS_SQL = ("json_extract(payload_json, '$.native_text_v1.source.platform')='webhook' "
+                       "AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL")
 
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -291,6 +297,13 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_call_uid TEXT
 );
 
+CREATE TABLE IF NOT EXISTS tool_attempts (
+    request_row INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    call_uid TEXT NOT NULL,
+    attempt_uid TEXT NOT NULL,
+    PRIMARY KEY (request_row, call_uid, attempt_uid)
+);
+
 CREATE TABLE IF NOT EXISTS session_model_usage (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
@@ -345,6 +358,18 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
     ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Every webhook reply looks up its ingress admission by chat id, on the gateway loop; without this it parsed
+-- the JSON of every stored admission. Partial and built from the same literals as the query.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_webhook_chat
+    ON session_admissions({WEBHOOK_CHAT_ID_SQL}) WHERE {WEBHOOK_INGRESS_SQL};
+-- Settled rows stay for good, so the lookups below scanned a table that only grows. Open rows are a handful:
+-- a query meets the partial index only when it repeats ``status != 'terminal'`` itself.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_open
+    ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
+    ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -590,7 +615,7 @@ BEFORE DELETE ON sessions
 WHEN EXISTS (SELECT 1 FROM session_admissions WHERE target_session_id = old.id)
   OR EXISTS (SELECT 1 FROM worker_executions WHERE session_id = old.id)
 BEGIN
-    SELECT RAISE(ABORT, 'Refused to delete a session that has gateway runtime history: state.db was upgraded by a newer Hermes, and this older Hermes cannot delete such sessions. Downgrading is unsupported. Run hermes update to go back to the newer release, or restore the pre-update snapshot: https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release');
+    SELECT RAISE(ABORT, 'Refused to delete a session that has gateway runtime history: state.db was upgraded by a newer Hermes, and this older Hermes cannot delete such sessions. Downgrading is unsupported. Run pantheon update to go back to the newer release, or restore the pre-update snapshot: https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release');
 END;
 DROP TRIGGER IF EXISTS messages_transcript_revision_update;
 CREATE TRIGGER IF NOT EXISTS messages_transcript_revision_update
@@ -971,7 +996,7 @@ FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
 
 # ── Legacy (v22 / inline-content) FTS DDL ──────────────────────────────
 # Used ONLY to keep an existing pre-v23 install's search working and its
-# triggers repairable UNTIL the user opts into `hermes db optimize`. This is
+# triggers repairable UNTIL the user opts into `pantheon db optimize`. This is
 # the exact inline shape v11..v22 shipped: each virtual table stores its own
 # copy of ``content || tool_name || tool_calls`` and the trigram table indexes
 # every row (including role='tool'). We never CREATE these on a fresh install —

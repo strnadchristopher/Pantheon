@@ -1,8 +1,10 @@
 use super::{
-    Layout, SESSION_ROW_HEIGHT, SESSION_ROW_TWO_LINE_HEIGHT, button, column, muted, probe, row,
+    Layout, SESSION_ROW_HEIGHT, SESSION_ROW_PILLS, SESSION_ROW_TWO_LINE_HEIGHT, button, column,
+    muted, probe, row,
 };
 use crate::{
     portal_background::sidebar_surface,
+    scrollbar::Scrolls,
     shell_widgets::{tooltip, tooltip_with},
     theme::Palette,
     workspace::{Boot, Overlay, Workspace, shell_state},
@@ -119,7 +121,9 @@ impl Workspace {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let online = self.boot != Boot::Offline && self.identity.is_some();
+        let online = (self.boot != Boot::Offline || self.link_lost())
+            && self.identity.is_some()
+            && !self.machines.sign_in_required;
         let archived_view = self.shell.archived.open;
         let visible_rows = self
             .rows
@@ -130,7 +134,7 @@ impl Workspace {
             .count();
         let no_chats = !self.listing
             && visible_rows == 0
-            && self.parked_drafts.iter().all(|draft| draft.board);
+            && !self.parked_drafts.iter().any(|draft| draft.listed());
         // Glass and Walglass: a veil of the backdrop's hue, deeper than the
         // stage (the window blur softens what is under it). Portal keeps its
         // painted veil.
@@ -168,7 +172,6 @@ impl Workspace {
                         self.sidebar_icon_button(
                             "hide-sidebar",
                             "sidebar-collapse",
-                            "",
                             palette.ink.opacity(0.75),
                             palette,
                         )
@@ -244,6 +247,7 @@ impl Workspace {
                 })
                 .children(self.home_sidebar(palette, cx))
                 .child(self.routines_navigation(palette, cx))
+                .child(self.artifacts_navigation(palette, cx))
                 .children(self.projects_menu(palette, cx)),
         )
         .child(
@@ -276,15 +280,16 @@ impl Workspace {
                             )
                         })
                         .children(self.archived_entry(palette, cx))
-                }),
+                })
+                .scrollbar(palette),
         )
     }
 
+    #[track_caller]
     fn sidebar_icon_button(
         &self,
         id: &'static str,
         icon: &'static str,
-        fallback: &'static str,
         ink: Hsla,
         palette: Palette,
     ) -> Stateful<Div> {
@@ -296,7 +301,7 @@ impl Workspace {
             .rounded(px(6.))
             .justify_center()
             .children(probe::region(&self.probe, id, None))
-            .child(crate::theme::icon(icon, fallback, ink, ICON, true))
+            .child(crate::theme::icon(icon, ink, ICON))
     }
 
     fn sidebar_tiling(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -312,7 +317,7 @@ impl Workspace {
                 .px(px(0.))
                 .rounded(px(6.))
                 .justify_center()
-                .child(crate::theme::icon(icon, "", glyph, ICON, true))
+                .child(crate::theme::icon(icon, glyph, ICON))
         };
         row()
             .pt(px(4.))
@@ -333,7 +338,7 @@ impl Workspace {
                             None,
                         ))
                         .when(
-                            self.layout == layout && self.fullscreen.is_none(),
+                            self.tiling.layout == layout && self.tiling.fullscreen.is_none(),
                             |button| button.bg(palette.selected),
                         )
                         .tooltip(tooltip(format!("{name} layout"), palette))
@@ -344,7 +349,7 @@ impl Workspace {
             .child(
                 icon_button("flip-layout", "swap")
                     .children(probe::region(&self.probe, "flip", None))
-                    .when(self.flipped, |button| button.bg(palette.selected))
+                    .when(self.tiling.flipped, |button| button.bg(palette.selected))
                     .tooltip(tooltip_with("Flip layout", Some("Ctrl Alt /"), palette))
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
             )
@@ -373,7 +378,6 @@ impl Workspace {
                 self.sidebar_icon_button(
                     "sidebar-settings",
                     "settings",
-                    "",
                     palette.ink.opacity(0.75),
                     palette,
                 )
@@ -438,10 +442,8 @@ impl Workspace {
                         .children(probe::region(&self.probe, "archived-back", None))
                         .child(crate::theme::icon(
                             "chevron-left",
-                            "‹",
                             palette.ink.opacity(0.75),
                             ICON,
-                            true,
                         ))
                         .tooltip(tooltip("Back to chats", palette))
                         .on_click(cx.listener(|app, _, _, cx| app.open_archived(false, cx))),
@@ -504,7 +506,79 @@ impl Workspace {
         rows
     }
 
-    /// One 40px chat row: title, optional trailing status, and hover actions
+    /// A section's heading: press it to fold the section away and again to bring it back.
+    pub(crate) fn section_heading(
+        &self,
+        key: &str,
+        label: &str,
+        name: Div,
+        first: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let folded = self.ui_settings.section_collapsed(key);
+        let section = key.to_owned();
+        // Groups breathe: more air above a heading than below it.
+        div()
+            .w_full()
+            .flex_none()
+            .pt(px(if first { 0. } else { 12. }))
+            .child(
+                button(SharedString::from(format!("section:{key}")), "", palette)
+                    .relative()
+                    .w_full()
+                    .h(px(28.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .children(probe::region(&self.probe, format!("group-{label}"), None))
+                    .child(name.flex_1().min_w_0())
+                    .child(crate::icons::icon(
+                        if folded {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        palette.muted,
+                        14.,
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.ui_settings.toggle_section(&section);
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// A project section's name, and how many of its chats are unread.
+    pub(crate) fn project_group_name(
+        &self,
+        project: Option<&hermes_desktop_gpui::wire::ProjectRef>,
+        label: &str,
+        unread: usize,
+        palette: Palette,
+    ) -> Div {
+        row()
+            .gap(px(10.))
+            .children(
+                project.map(|project| {
+                    self.project_badge(&project.id, &project.color, 7., 16., palette)
+                }),
+            )
+            .child(
+                crate::ui::row_title(label.to_owned())
+                    .text_size(crate::theme::scaled(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink),
+            )
+            .when(unread > 0, |name| {
+                name.child(
+                    muted(format!("{unread} new"), palette).text_size(crate::theme::scaled(12.)),
+                )
+            })
+    }
+
+    /// One chat row: its project's and agent's pills over the title, optional trailing status, and hover actions
     /// (an optional `control`, then archive or restore) that replace the
     /// status while the row is hovered.
     #[allow(clippy::too_many_arguments)]
@@ -540,10 +614,15 @@ impl Workspace {
         // Only live chats get the menu; archived rows keep Restore alone.
         let has_menu = archive;
         let note = self.pantheon.note(&sid).map(str::to_owned);
-        let project_bar = view
-            .project
-            .as_ref()
-            .map(|project| crate::ui::pantheon_ui::project_fill(Some(project), palette.muted));
+        let pills = (view.project.is_some() || view.agent.is_some()).then(|| {
+            crate::ui::pantheon_ui::owner_pills(
+                view.project.as_ref(),
+                view.agent.as_deref(),
+                palette,
+            )
+            .children(probe::region(&self.probe, format!("pills:{sid}"), None))
+        });
+        let has_pills = pills.is_some();
         let name = self.row_label(&sid, &view, selected, palette, cx);
         // The chat's newest action or message under its title (`session_latest`). Every row
         // keeps the second line's room once the gateway sends lines, so a line that arrives
@@ -582,7 +661,7 @@ impl Workspace {
                 SESSION_ROW_TWO_LINE_HEIGHT
             } else {
                 SESSION_ROW_HEIGHT
-            }))
+            } + if has_pills { SESSION_ROW_PILLS } else { 0. }))
             .w_full()
             .flex_none()
             .gap(px(8.))
@@ -601,20 +680,6 @@ impl Workspace {
             .children(probe::region(&self.probe, format!("stored:{sid}"), None))
             .when(selected, |item| item.bg(palette.selected))
             .when(busy, |item| item.opacity(0.5))
-            // The project's colour as an inset bar on the row's leading edge.
-            // Absolute, so the title never moves for it.
-            .when_some(project_bar, |item, fill| {
-                item.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px(11.))
-                        .bottom(px(11.))
-                        .w(px(3.))
-                        .rounded_full()
-                        .bg(fill),
-                )
-            })
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -634,7 +699,7 @@ impl Workspace {
                     }
                 }
             }))
-            .child(if two_lines {
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -642,13 +707,13 @@ impl Workspace {
                     .flex_col()
                     .justify_center()
                     .gap(px(1.))
-                    .child(div().flex().items_center().min_w_0().child(name))
-                    .child(
+                    .children(pills.map(|pills| pills.mb(px(3.))))
+                    .child(div().w_full().flex().items_center().min_w_0().child(name))
+                    .children(two_lines.then(|| {
                         div()
                             .relative()
                             .w_full()
                             .h(px(16.))
-                            .pl(px(14.))
                             .pr(px(6.))
                             .min_w_0()
                             .line_clamp(1)
@@ -664,11 +729,9 @@ impl Workspace {
                                         None,
                                     ))
                                     .child(line)
-                            }),
-                    )
-            } else {
-                div().flex_1().min_w_0().flex().items_center().child(name)
-            })
+                            })
+                    })),
+            )
             .when_some(note, |item, note| {
                 // A refused change: quiet, on the row it concerns, then gone.
                 item.child(
@@ -725,7 +788,8 @@ impl Workspace {
                     row()
                         .absolute()
                         .right(px(6.))
-                        .top_0()
+                        // Beside the title, clear of the pills.
+                        .top(px(if has_pills { SESSION_ROW_PILLS } else { 0. }))
                         .bottom_0()
                         .gap(px(2.))
                         .invisible()
@@ -743,10 +807,8 @@ impl Workspace {
                                     .children(probe::region(&self.probe, pin_id.to_string(), None))
                                     .child(crate::theme::icon(
                                         if pinned { "unpin" } else { "pin" },
-                                        "",
                                         palette.ink.opacity(0.8),
                                         ICON,
-                                        true,
                                     ))
                                     .tooltip(tooltip_with(
                                         if pinned { "Unpin" } else { "Pin to top" },
@@ -770,13 +832,7 @@ impl Workspace {
                                 .rounded(px(6.))
                                 .justify_center()
                                 .children(probe::region(&self.probe, action_id.to_string(), None))
-                                .child(crate::theme::icon(
-                                    icon,
-                                    "",
-                                    palette.ink.opacity(0.8),
-                                    ICON,
-                                    true,
-                                ))
+                                .child(crate::theme::icon(icon, palette.ink.opacity(0.8), ICON))
                                 .tooltip(tooltip(label, palette))
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     cx.stop_propagation();
@@ -797,10 +853,8 @@ impl Workspace {
                                     .children(probe::region(&self.probe, more_id.to_string(), None))
                                     .child(crate::theme::icon(
                                         "more",
-                                        "",
                                         palette.ink.opacity(0.8),
                                         ICON,
-                                        true,
                                     ))
                                     .tooltip(tooltip_with(
                                         "Chat actions",
@@ -872,13 +926,7 @@ fn update_key(palette: Palette) -> Div {
         .bg(white)
         .border_1()
         .border_color(if palette.dark { white } else { palette.line })
-        .child(crate::theme::icon(
-            "download",
-            "",
-            rgb(0x171719).into(),
-            13.,
-            true,
-        ))
+        .child(crate::theme::icon("download", rgb(0x171719).into(), 13.))
         .child(
             div()
                 .absolute()

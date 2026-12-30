@@ -1,4 +1,4 @@
-"""Tests for ``hermes webapp register``, ``hermes webapp password``, CLI parsing,
+"""Tests for ``pantheon webapp register``, ``pantheon webapp password``, CLI parsing,
 and updated auth-gate / plugin skip messages.
 """
 
@@ -33,7 +33,7 @@ def _reg_args(**overrides) -> argparse.Namespace:
 
 @pytest.fixture()
 def reg_env(tmp_path, monkeypatch):
-    """Isolated HERMES_HOME + fake Nous Portal (no network) for ``hermes webapp register`` tests."""
+    """Isolated HERMES_HOME + fake Nous Portal (no network) for ``pantheon webapp register`` tests."""
     from hermes_cli import auth, dashboard_register
 
     root = tmp_path / "hermes-home"
@@ -92,7 +92,7 @@ def _read_config(home: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# hermes webapp register — default auto-detection
+# pantheon webapp register — default auto-detection
 # ---------------------------------------------------------------------------
 
 
@@ -116,7 +116,7 @@ class TestWebappRegisterDefaults:
         assert "agent:webapp-1" in out
         assert "https://my.example.test/auth/callback" in out
         assert "plain HTTP" not in out
-        assert "hermes dashboard" not in out
+        assert "pantheon dashboard" not in out
 
     @pytest.mark.parametrize(
         ("host", "port", "expected_cb"),
@@ -142,7 +142,7 @@ class TestWebappRegisterDefaults:
         out = capsys.readouterr().out
         assert "http://192.168.1.42:9444/auth/callback" in out
         assert "plain HTTP" in out
-        assert "hermes webapp --host 0.0.0.0" in out
+        assert "pantheon webapp --host 0.0.0.0" in out
 
     def test_no_lan_ip_exits_nonzero_with_flag_hint(self, reg_env, monkeypatch, capsys):
         monkeypatch.setattr(webapp_access, "lan_address", lambda: None)
@@ -153,7 +153,7 @@ class TestWebappRegisterDefaults:
 
 
 # ---------------------------------------------------------------------------
-# hermes webapp register — --lan, --public-url, --redirect-uri
+# pantheon webapp register — --lan, --public-url, --redirect-uri
 # ---------------------------------------------------------------------------
 
 
@@ -189,7 +189,7 @@ class TestWebappRegisterModes:
         assert "Cleared webapp.public_url" in out
         assert "plain HTTP" in out
         assert "gateway restart" in out
-        assert "hermes dashboard" not in out
+        assert "pantheon dashboard" not in out
 
     def test_lan_preserves_existing_specific_host_ip(self, reg_env):
         (reg_env.root / "config.yaml").write_text(
@@ -330,7 +330,7 @@ class TestWebappRegisterModes:
 
 
 # ---------------------------------------------------------------------------
-# hermes webapp register — idempotency, flags, refusals, profiles, E2E
+# pantheon webapp register — idempotency, flags, refusals, profiles, E2E
 # ---------------------------------------------------------------------------
 
 
@@ -404,7 +404,7 @@ class TestWebappRegisterLifecycleAndSecurity:
         assert webapp_access.cmd_webapp_register(_reg_args()) == 1
         out = capsys.readouterr().out
         assert "not logged into Nous Portal" in out
-        assert "hermes setup" in out
+        assert "pantheon setup" in out
 
     def test_named_profile_targets_multiplexed_gateway_home(self, reg_env, monkeypatch):
         (reg_env.root / "config.yaml").write_text("model: default\n", encoding="utf-8")
@@ -507,7 +507,7 @@ class TestWebappRegisterLifecycleAndSecurity:
 
 
 # ---------------------------------------------------------------------------
-# hermes webapp password (and backward-compat hermes dashboard password)
+# pantheon webapp password (and backward-compat pantheon dashboard password)
 # ---------------------------------------------------------------------------
 
 
@@ -543,9 +543,9 @@ class TestWebappPassword:
         out = capsys.readouterr().out
         assert secret_pw not in out
         assert "Webapp sign-in set for user 'ops'" in out
-        assert "hermes webapp --host 0.0.0.0" in out
-        assert "hermes gateway restart" in out
-        assert "hermes dashboard" not in out
+        assert "pantheon webapp --host 0.0.0.0" in out
+        assert "pantheon gateway restart" in out
+        assert "pantheon dashboard" not in out
 
     def test_dashboard_password_keeps_backward_compatible_wording(self, tmp_path, monkeypatch, capsys):
         secret_pw = "throwaway-dash-pw-942"
@@ -553,7 +553,7 @@ class TestWebappPassword:
         out = capsys.readouterr().out
         assert secret_pw not in out
         assert "Dashboard sign-in set for user 'ops'" in out
-        assert "A gateway or hermes dashboard / hermes serve started from now on uses it." in out
+        assert "A gateway or pantheon dashboard / pantheon serve started from now on uses it." in out
 
     def test_webapp_password_profile_scope_names_webapp_password(self, tmp_path, monkeypatch):
         root = tmp_path / ".hermes"
@@ -563,12 +563,12 @@ class TestWebappPassword:
         monkeypatch.setattr("hermes_cli.gateway._profile_arg", lambda _h: "--profile work")
         lines = dashboard_password._profile_scope_lines(profile, command_name="webapp")
         joined = "\n".join(lines)
-        assert "hermes -p default webapp password." in joined
+        assert "pantheon -p default webapp password." in joined
         assert "dashboard password" not in joined
 
 
 # ---------------------------------------------------------------------------
-# Full CLI argparse routing for hermes webapp & subcommands
+# Full CLI argparse routing for pantheon webapp & subcommands
 # ---------------------------------------------------------------------------
 
 
@@ -647,7 +647,7 @@ class TestAuthHintMessages:
         monkeypatch.setattr(nous, "_load_config_oauth_section", dict)
         nous.register(ctx)
         assert "--insecure" not in nous.LAST_SKIP_REASON
-        assert "hermes webapp register" in nous.LAST_SKIP_REASON
+        assert "pantheon webapp register" in nous.LAST_SKIP_REASON
         assert "HERMES_DASHBOARD_OAUTH_CLIENT_ID" in nous.LAST_SKIP_REASON
         assert "dashboard.oauth.client_id" in nous.LAST_SKIP_REASON
 
@@ -655,13 +655,13 @@ class TestAuthHintMessages:
         nous.register(ctx)
         assert "--insecure" not in nous.LAST_SKIP_REASON
         assert "Fly" not in nous.LAST_SKIP_REASON
-        assert "hermes webapp register" in nous.LAST_SKIP_REASON
+        assert "pantheon webapp register" in nous.LAST_SKIP_REASON
 
         monkeypatch.delenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", raising=False)
         monkeypatch.setattr(basic, "_load_config_basic_auth_section", dict)
         basic.register(ctx)
         assert "--insecure" not in basic.LAST_SKIP_REASON
-        assert "hermes webapp password" in basic.LAST_SKIP_REASON
+        assert "pantheon webapp password" in basic.LAST_SKIP_REASON
 
         monkeypatch.delenv("HERMES_DASHBOARD_OIDC_ISSUER", raising=False)
         monkeypatch.delenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", raising=False)
@@ -672,13 +672,13 @@ class TestAuthHintMessages:
     def test_no_auth_provider_message_and_gated_note_point_to_webapp_cli(self, monkeypatch):
         from hermes_cli import web_server
 
-        # Webapp listener (listener_public_url set on app.state) points solely to hermes webapp.
+        # Webapp listener (listener_public_url set on app.state) points solely to pantheon webapp.
         monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
         webapp_msg = web_server._no_auth_provider_message("0.0.0.0")
         assert "--insecure" not in webapp_msg
-        assert "hermes dashboard register" not in webapp_msg
-        assert "hermes webapp password" in webapp_msg
-        assert "hermes webapp register" in webapp_msg
+        assert "pantheon dashboard register" not in webapp_msg
+        assert "pantheon webapp password" in webapp_msg
+        assert "pantheon webapp register" in webapp_msg
         assert "dashboard.basic_auth" in webapp_msg
         assert "HERMES_DASHBOARD_SESSION_TOKEN" in webapp_msg
 
@@ -689,10 +689,10 @@ class TestAuthHintMessages:
         assert "--insecure" not in standalone_msg
         assert "dashboard.oauth.client_id" in standalone_msg
         assert "HERMES_DASHBOARD_OAUTH_CLIENT_ID" in standalone_msg
-        assert "hermes webapp register" in standalone_msg
+        assert "pantheon webapp register" in standalone_msg
 
         note = webapp_launcher._gated_note("0.0.0.0")
         assert note is not None
-        assert "hermes webapp register" in note
-        assert "hermes webapp password" in note
-        assert "hermes dashboard password" not in note
+        assert "pantheon webapp register" in note
+        assert "pantheon webapp password" in note
+        assert "pantheon dashboard password" not in note

@@ -10,6 +10,7 @@ A :class:`Transport` forwards a JSON-serialisable dict to its peer, so one dispa
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import contextlib
 import contextvars
@@ -106,6 +107,26 @@ def accepts_encoded(write):
     return write
 
 
+def send_to_all(transports: Iterable[Any], frame: dict, log: logging.Logger, *, wait: bool = True) -> None:
+    """*frame* to each distinct transport, encoded once however many clients there are. With ``wait=False`` a
+    transport that can only be handed the frame (``post``) is not waited for. One failing peer never stops the rest."""
+    seen: set[int] = set()
+    encoded: str | None = None
+    for transport in transports:
+        if transport is None or id(transport) in seen:
+            continue
+        seen.add(id(transport))
+        try:
+            send = (None if wait else getattr(transport, "post", None)) or transport.write
+            if getattr(send, "accepts_encoded", False):
+                encoded = encoded or serialize_frame(frame, "broadcast", log)
+                send(frame, encoded=encoded)
+            else:
+                send(frame)
+        except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
+            log.debug("broadcast to one peer failed", exc_info=True)
+
+
 def write_stamped(transport: Transport, obj: dict, line: str | None) -> bool:
     write = transport.write
     if line is not None and getattr(write, "accepts_encoded", False) is True:
@@ -117,11 +138,17 @@ class StdioTransport:
     """Writes JSON frames to a stream (usually ``sys.stdout``) resolved via a callable, so runtime
     monkey-patches of the stream keep working."""
 
-    __slots__ = ("_lock", "_stream_getter")
+    __slots__ = ("_lock", "_mailbox", "_stream_getter")
 
     def __init__(self, stream_getter: Callable[[], Any], lock: threading.Lock) -> None:
         self._stream_getter = stream_getter
         self._lock = lock
+        self._mailbox = FanoutTransport(self)
+
+    @accepts_encoded
+    def post(self, obj: dict, *, encoded: str | None = None) -> bool:
+        """``write`` that never waits for the reader: posted frames keep their order on one writer thread."""
+        return self._mailbox.write(obj, encoded=encoded)
 
     @accepts_encoded
     def write(self, obj: dict, *, encoded: str | None = None) -> bool:

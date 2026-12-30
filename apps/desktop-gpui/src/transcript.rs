@@ -26,10 +26,11 @@ pub fn is_machine_notice(message: &Message) -> bool {
     )
 }
 
+/// Oracle's chat holds messages only. Its calls are behind the working row (`oracle_steps`).
 pub fn quiet_home(messages: &mut Vec<Message>) {
     messages.retain_mut(|message| {
         if matches!(message.role.as_str(), "thinking" | "reasoning")
-            || (message.role == "tool" && message.name.as_deref() != Some("clarify"))
+            || message.role == "tool"
             || matches!(
                 message.display_kind.as_deref(),
                 Some("hidden" | "auto_continue")
@@ -178,6 +179,8 @@ pub struct TaskNotice {
     pub question: Option<String>,
     /// The board card the thread runs on, when the note names it.
     pub card: Option<String>,
+    /// The agent who owns a project thread, when the note names it.
+    pub agent: Option<String>,
 }
 
 const RECAP_MAX: usize = 96;
@@ -254,6 +257,7 @@ impl TaskNotice {
             pr,
             question,
             card,
+            agent: meta["agent_name"].as_str().map(str::to_owned),
         })
     }
 }
@@ -390,26 +394,26 @@ fn recap(summary: &str) -> Option<String> {
     (!cut && sentence.chars().count() <= RECAP_MAX).then(|| sentence.to_owned())
 }
 
-/// The second line of an active Oracle dispatch's card: what the Thrall is
+/// The second line of an active Oracle dispatch's card: what the subagent is
 /// doing, in words. Only `started` and `blocked` cards are shown.
-pub fn thrall_status(phase: &str) -> &'static str {
+pub fn subagent_status(phase: &str) -> &'static str {
     match phase {
-        "blocked" => "Thrall · Needs you",
-        "stalled" => "Thrall · Stalled",
-        _ => "Thrall · Working",
+        "blocked" => "Subagent · Needs you",
+        "stalled" => "Subagent · Stalled",
+        _ => "Subagent · Working",
     }
 }
 
-/// Home's active Thralls. The gateway's dispatch ledger is the source of truth
+/// Home's active subagents. The gateway's dispatch ledger is the source of truth
 /// when the client has it (`subagent.list` `thralls`): it drops a task once its
 /// outcome posts and marks one stalled when its session stops advancing. Older
 /// gateways fall back to the transcript's task cards.
 pub fn home_roster<'a>(
-    ledger: Option<&'a [crate::activity_state::HomeThrall]>,
+    ledger: Option<&'a [crate::activity_state::HomeSubagent]>,
     messages: &'a [Message],
 ) -> Vec<HomeTask<'a>> {
     match ledger {
-        Some(thralls) => thralls
+        Some(subagents) => subagents
             .iter()
             .map(|task| HomeTask {
                 session: &task.session,
@@ -437,72 +441,7 @@ const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block<'a> {
-    Paragraph(&'a str),
     Code { language: &'a str, text: &'a str },
-}
-
-pub fn blocks(text: &str) -> Vec<Block<'_>> {
-    let mut blocks = Vec::new();
-    let mut fence: Option<(char, usize, &str)> = None;
-    let mut start = 0;
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let end = offset + line.len();
-        if let Some((marker, count, info)) = fence {
-            if fence_info(line).is_some_and(|(ch, len, tail)| {
-                ch == marker && len >= count && tail.trim().is_empty()
-            }) {
-                push_code(&mut blocks, info, &text[start..offset]);
-                fence = None;
-                start = end;
-            }
-        } else if let Some((marker, count, info)) = fence_info(line) {
-            if marker != '`' || !info.contains('`') {
-                push_prose(&mut blocks, &text[start..offset]);
-                fence = Some((marker, count, info));
-                start = end;
-            }
-        }
-        offset = end;
-    }
-    if let Some((_, _, info)) = fence {
-        push_code(&mut blocks, info, &text[start..]);
-    } else {
-        push_prose(&mut blocks, &text[start..]);
-    }
-    blocks
-}
-
-fn fence_info(line: &str) -> Option<(char, usize, &str)> {
-    let rest = line.trim_start_matches(' ');
-    if line.len() - rest.len() > 3 {
-        return None;
-    }
-    let marker = rest.chars().next().filter(|ch| matches!(ch, '`' | '~'))?;
-    let width = rest.bytes().take_while(|&ch| ch == marker as u8).count();
-    (width >= 3).then(|| (marker, width, &rest[width..]))
-}
-
-fn push_prose<'a>(blocks: &mut Vec<Block<'a>>, text: &'a str) {
-    blocks.extend(
-        text.split("\n\n")
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(Block::Paragraph),
-    );
-}
-
-fn push_code<'a>(blocks: &mut Vec<Block<'a>>, info: &'a str, text: &'a str) {
-    let text = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(text);
-    if !text.trim().is_empty() {
-        blocks.push(Block::Code {
-            language: info.split_whitespace().next().unwrap_or(""),
-            text,
-        });
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -698,9 +637,8 @@ pub fn fallback_paint(request: &HighlightRequest) -> CodePaint {
         } else {
             (first.len_utf8(), None)
         };
-        if let Some((previous_len, previous_color)) = runs.last_mut().filter(|(_, c)| *c == color) {
+        if let Some((previous_len, _)) = runs.last_mut().filter(|(_, c)| *c == color) {
             *previous_len += len;
-            let _ = previous_color;
         } else {
             runs.push((len, color));
         }
@@ -772,12 +710,69 @@ impl TurnClock {
     }
 }
 
+/// `Compacted · 412k → 38k tokens`: where a long chat was shrunk before a send because its prompt
+/// cache had gone cold (`display_metadata.compacted_before` on the message that triggered it).
+pub fn compaction_marker(message: &Message) -> Option<String> {
+    let mark = &message.display_metadata["compacted_before"];
+    let (from, to) = (mark["from"].as_u64()?, mark["to"].as_u64()?);
+    (from > to).then(|| {
+        format!(
+            "Compacted · {} → {} tokens",
+            token_count(from),
+            token_count(to)
+        )
+    })
+}
+
+/// A token count as people say it: `840`, `38k`, `412k`, `1.2M`.
+pub fn token_count(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..999_500 => format!("{}k", (tokens + 500) / 1_000),
+        _ => {
+            let tenths = (tokens + 50_000) / 100_000;
+            if tenths % 10 == 0 {
+                format!("{}M", tenths / 10)
+            } else {
+                format!("{}.{}M", tenths / 10, tenths % 10)
+            }
+        }
+    }
+}
+
 pub fn elapsed_label(seconds: u64) -> String {
     if seconds < 60 {
         format!("{seconds}s")
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
     }
+}
+
+/// How many of the `held` rows sit above a newly read newest `page`; 0 when the two do not join.
+pub fn loaded_above(held: &[Message], page: &[Message]) -> usize {
+    let Some(lead) = page.iter().position(|row| row.row_id.is_some()) else {
+        return 0;
+    };
+    let Some(joint) = held.iter().position(|row| row.row_id == page[lead].row_id) else {
+        return 0;
+    };
+    // Tool rows carry no id: those the page starts with are held just above the joint too.
+    let unnamed = held[..joint].iter().rev().take(lead);
+    let above = joint - unnamed.take_while(|row| row.row_id.is_none()).count();
+    let page: std::collections::HashSet<_> = page.iter().filter_map(|row| row.row_id).collect();
+    // A rewrite moved rows across the seam: keeping both sides would show them twice.
+    let moved = held[..above]
+        .iter()
+        .any(|row| row.row_id.is_some_and(|id| page.contains(&id)));
+    if moved { 0 } else { above }
+}
+
+/// Whether an event announces a message that is, or is about to be, a stored row.
+pub fn stores_message(kind: &str) -> bool {
+    matches!(
+        kind,
+        "message.start" | "message.interim" | "message.complete"
+    )
 }
 
 /// Carry measured time across hydration only when the gateway names the same row.
@@ -852,6 +847,57 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_newest_page_joins_the_rows_already_read_above_it() {
+        let rows = |ids: &[u64]| -> Vec<Message> {
+            ids.iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({"role": "user", "row_id": id}))
+                        .unwrap()
+                })
+                .collect()
+        };
+        assert_eq!(loaded_above(&rows(&[1, 2, 3, 4]), &rows(&[3, 4, 5])), 2);
+        assert_eq!(loaded_above(&rows(&[3, 4]), &rows(&[3, 4, 5])), 0);
+        let mut held = rows(&[1, 2, 3]);
+        let mut page = rows(&[2, 3]);
+        let tool: Message = serde_json::from_value(serde_json::json!({"role": "tool"})).unwrap();
+        held.insert(1, tool.clone());
+        page.insert(0, tool);
+        assert_eq!(loaded_above(&held, &page), 1);
+        // No shared row: there may be a gap between them.
+        assert_eq!(loaded_above(&rows(&[1, 2]), &rows(&[7, 8])), 0);
+        // Rewritten order: joining would show row 4 twice.
+        assert_eq!(loaded_above(&rows(&[1, 4, 3]), &rows(&[3, 4])), 0);
+    }
+
+    #[test]
+    fn a_cold_send_compaction_marks_its_message() {
+        let message = |metadata: serde_json::Value| -> Message {
+            serde_json::from_value(serde_json::json!({"role": "user", "text": "again?",
+                "display_metadata": metadata}))
+            .unwrap()
+        };
+        assert_eq!(
+            compaction_marker(&message(serde_json::json!({
+                "compacted_before": {"from": 412_300, "to": 38_400}
+            })))
+            .as_deref(),
+            Some("Compacted · 412k → 38k tokens")
+        );
+        assert_eq!(compaction_marker(&message(serde_json::json!({}))), None);
+        assert_eq!(
+            [840, 38_400, 999_499, 999_500, 1_234_567, 2_000_000].map(token_count),
+            ["840", "38k", "999k", "1M", "1.2M", "2M"]
+        );
+        assert_eq!(
+            compaction_marker(&message(serde_json::json!({
+                "compacted_before": {"from": 10, "to": 20}
+            }))),
+            None
+        );
+    }
 
     fn notice(text: &str, task: serde_json::Value) -> Message {
         serde_json::from_value(serde_json::json!({
@@ -1021,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn home_replay_keeps_words_controls_and_task_links() {
+    fn home_replay_keeps_only_words_and_notices() {
         let mut rows: Vec<Message> = serde_json::from_value(serde_json::json!([
             {"role": "user", "content": "Please verify the build."},
             {"role": "assistant", "reasoning": "Private thinking"},
@@ -1038,20 +1084,19 @@ mod tests {
         ]))
         .unwrap();
         quiet_home(&mut rows);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].role, "user");
-        assert_eq!(rows[1].name.as_deref(), Some("clarify"));
-        assert_eq!(rows[2].text(), "I started the verification.");
-        assert!(rows[2].reasoning_text().is_empty());
-        assert!(is_machine_notice(&rows[3]));
+        assert_eq!(rows[1].text(), "I started the verification.");
+        assert!(rows[1].reasoning_text().is_empty());
+        assert!(is_machine_notice(&rows[2]));
         assert_eq!(active_home_tasks(&rows)[0].session, "task");
-        assert!(!crate::activity_state::visible_indices(&rows, false).contains(&4));
-        let mut outcome = rows[4].clone();
+        assert!(!crate::activity_state::visible_indices(&rows, false).contains(&3));
+        let mut outcome = rows[3].clone();
         outcome.display_metadata["home_task"]["phase"] = "finished".into();
         rows.push(outcome);
         assert!(active_home_tasks(&rows).is_empty());
-        assert_eq!(thrall_status("started"), "Thrall · Working");
-        assert_eq!(thrall_status("blocked"), "Thrall · Needs you");
+        assert_eq!(subagent_status("started"), "Subagent · Working");
+        assert_eq!(subagent_status("blocked"), "Subagent · Needs you");
         assert!(home_activity_noise("reasoning.delta"));
         assert!(!home_activity_noise("approval.request"));
         assert!(!home_activity_noise("message.complete"));
@@ -1081,12 +1126,12 @@ mod tests {
             "older gateways keep the card fallback"
         );
         let ledger = vec![
-            crate::activity_state::HomeThrall {
+            crate::activity_state::HomeSubagent {
                 session: "live".into(),
                 title: "Finish agent iteration superhighway".into(),
                 phase: "started".into(),
             },
-            crate::activity_state::HomeThrall {
+            crate::activity_state::HomeSubagent {
                 session: "stuck".into(),
                 title: "Accelerate agent iteration".into(),
                 phase: "stalled".into(),
@@ -1096,9 +1141,12 @@ mod tests {
         assert_eq!(
             roster
                 .iter()
-                .map(|task| (task.session, thrall_status(task.phase)))
+                .map(|task| (task.session, subagent_status(task.phase)))
                 .collect::<Vec<_>>(),
-            [("live", "Thrall · Working"), ("stuck", "Thrall · Stalled")]
+            [
+                ("live", "Subagent · Working"),
+                ("stuck", "Subagent · Stalled")
+            ]
         );
         assert!(
             home_roster(Some(&[]), &rows).is_empty(),
@@ -1185,28 +1233,6 @@ mod tests {
     }
 
     #[test]
-    fn fences_keep_language_and_payload_without_eating_nested_markers() {
-        assert_eq!(
-            blocks("Intro\n\n````sh title\r\n  echo hi\r\n```\r\n\r\n````\n~~~\n \n~~~\nEnd"),
-            [
-                Block::Paragraph("Intro"),
-                Block::Code {
-                    language: "sh",
-                    text: "  echo hi\r\n```\r\n"
-                },
-                Block::Paragraph("End"),
-            ]
-        );
-        assert_eq!(
-            blocks("~~~python\nprint('é')"),
-            [Block::Code {
-                language: "python",
-                text: "print('é')"
-            }]
-        );
-    }
-
-    #[test]
     fn syntax_budget_and_runs_preserve_the_source() {
         assert!(HighlightRequest::bounded(&"🙂".repeat(75_000), "sh", true).is_some());
         assert!(HighlightRequest::bounded(&"🙂".repeat(75_001), "sh", true).is_none());
@@ -1286,6 +1312,9 @@ mod edge_tests {
 
 #[path = "transcript_tool.rs"]
 pub mod tool;
+
+#[path = "transcript_tool_card.rs"]
+pub mod card;
 
 #[path = "transcript_thinking.rs"]
 pub mod thinking;

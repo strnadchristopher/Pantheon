@@ -127,7 +127,10 @@ class TestBrowserOpenUrl:
 
         web_server.start_server(host="::1", port=9119, open_browser=False)
 
-        assert "Hermes Web UI → http://[::1]:9119" in capsys.readouterr().err
+        # Importing tui_gateway.server points stdout at stderr, so which stream the banner lands on
+        # depends on whether something in this process imported it earlier.
+        captured = capsys.readouterr()
+        assert "Hermes Web UI → http://[::1]:9119" in captured.out + captured.err
 
 
 class TestAttachUrl:

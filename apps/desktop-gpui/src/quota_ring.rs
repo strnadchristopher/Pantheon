@@ -3,19 +3,10 @@
 use gpui::{prelude::*, *};
 use std::f32::consts::{PI, TAU};
 
-/// The hover card's gauge: radius 23, stroke 4.5 (`usage-view.hpp::gauge`).
-pub(super) const RADIUS: f32 = 23.;
-pub(super) const STROKE: f32 = 4.5;
-pub(super) const SIZE: f32 = 2. * RADIUS + STROKE + 3.;
 const SEGMENTS: f32 = 128.;
 const CAP_STEPS: usize = 12;
 
-pub(super) fn ring(fill: Option<f32>, color: Hsla, track: Hsla) -> impl IntoElement {
-    ring_sized(fill, color, track, RADIUS, STROKE)
-}
-
-/// The same gauge at another size (the composer's context meter is radius 6.5, stroke 2).
-pub(crate) fn ring_sized(
+pub(super) fn ring(
     fill: Option<f32>,
     color: Hsla,
     track: Hsla,
@@ -37,7 +28,7 @@ pub(crate) fn ring_sized(
             } else {
                 paint_polygon(
                     window,
-                    &arc_outline_sized(cx, cy, fraction, radius, stroke),
+                    &arc_outline(cx, cy, fraction, radius, stroke),
                     color,
                 );
             }
@@ -84,14 +75,9 @@ fn on_circle(cx: f32, cy: f32, angle: f32, radius: f32) -> (f32, f32) {
     (cx + radius * angle.sin(), cy - radius * angle.cos())
 }
 
-#[cfg(test)]
-fn arc_outline(cx: f32, cy: f32, fraction: f32) -> Vec<(f32, f32)> {
-    arc_outline_sized(cx, cy, fraction, RADIUS, STROKE)
-}
-
 /// One filled outline for the arc and both round caps, so a translucent
-/// (stale) fill has no darker overlap where a cap would meet the stroke.
-fn arc_outline_sized(cx: f32, cy: f32, fraction: f32, radius: f32, stroke: f32) -> Vec<(f32, f32)> {
+/// fill has no darker overlap where a cap would meet the stroke.
+fn arc_outline(cx: f32, cy: f32, fraction: f32, radius: f32, stroke: f32) -> Vec<(f32, f32)> {
     let half = stroke / 2.;
     let sweep = TAU * fraction;
     if sweep * radius < stroke {
@@ -136,11 +122,14 @@ fn arc_outline_sized(cx: f32, cy: f32, fraction: f32, radius: f32, stroke: f32) 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's `test` attribute would shadow the std one.
-    use super::{RADIUS, SEGMENTS, STROKE, arc_outline, arc_outline_sized};
+    use super::{SEGMENTS, arc_outline};
+
+    const RADIUS: f32 = 6.;
+    const STROKE: f32 = 2.;
 
     #[test]
     fn the_arc_starts_at_twelve_and_runs_clockwise() {
-        let quarter = arc_outline(0., 0., 0.25);
+        let quarter = arc_outline(0., 0., 0.25, RADIUS, STROKE);
         let (x, y) = quarter[0];
         assert!(x.abs() < 1e-4 && (y + RADIUS + STROKE / 2.).abs() < 1e-4);
         // The outer edge reaches 3 o'clock (positive x) for a quarter.
@@ -156,14 +145,6 @@ mod tests {
 
     #[test]
     fn a_sliver_is_a_dot_not_a_self_crossing_outline() {
-        assert_eq!(arc_outline(0., 0., 0.01).len(), 24);
-    }
-
-    #[test]
-    fn a_small_ring_stays_inside_its_band() {
-        for (x, y) in arc_outline_sized(0., 0., 0.6, 6.5, 2.) {
-            let r = (x * x + y * y).sqrt();
-            assert!((5.5 - 1e-3..=7.5 + 1e-3).contains(&r));
-        }
+        assert_eq!(arc_outline(0., 0., 0.01, RADIUS, STROKE).len(), 24);
     }
 }

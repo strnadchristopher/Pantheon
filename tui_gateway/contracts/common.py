@@ -72,6 +72,11 @@ class McpServerStatus(OpenModel):
     error: str | None = None
 
 
+#: What a session waits on the person for (``gateway/session_waiting.py``). ``approval_timeout``: an approval
+#: ran out before anyone answered; ``stopped``: its last turn failed or was interrupted.
+WaitingOn = Literal['approval', 'clarify', 'approval_timeout', 'stopped']
+
+
 class SessionLiveInfo(OpenModel):
     """``tui_gateway/server.py::_session_info`` — the ``session.info`` event and the ``info`` field of
     ``session.create`` / ``session.resume`` / ``session.activate`` results."""
@@ -168,6 +173,17 @@ class ToolLabel(Payload):
     preview: str = ""
 
 
+class MessageHeader(OpenModel):
+    """Who wrote a Home row, for the linked header above it (``conclave-v1``, ``gateway/conclave.py``).
+    ``session_id`` opens that agent's thread."""
+
+    role: str  # main | manager | thread | subagent (session_id is then its parent's chat)
+    agent_name: str
+    project: str | None = None
+    thread_title: str | None = None
+    session_id: str
+
+
 class TranscriptMessage(OpenModel):
     """One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``):
     ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id``
@@ -187,6 +203,11 @@ class TranscriptMessage(OpenModel):
     args: dict[str, JsonValue] | None = None
     labels: list[ToolLabel] | None = None
     reasoning: str | None = None
+    # Home rows only (``conclave-v1``): the view the row belongs to (absent: main), who wrote it, and the
+    # agents a tool row's messages went to.
+    audience: Literal['main', 'conclave'] | None = None
+    header: MessageHeader | None = None
+    recipients: list[MessageHeader] | None = None
 
 
 class SubagentStatus(WireEnum):

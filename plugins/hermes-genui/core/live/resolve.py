@@ -2,8 +2,6 @@
 into a stock symbol. Run once, when a section is added (by the dashboard tool), so a misspelt city is caught then.
 """
 
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
 import httpx
 
 from ...tools import market_history
@@ -33,26 +31,6 @@ def place(city: str, client: httpx.Client) -> dict | None:
                 "tz": str(found["timezone"])}
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
-
-
-def is_zone(text: str) -> bool:
-    try:
-        ZoneInfo(text)
-    except (ZoneInfoNotFoundError, ValueError):
-        return False
-    return "/" in text or text == "UTC"
-
-
-def zone(city: str, client: httpx.Client) -> str | None:
-    """The IANA time zone for a city, or the zone itself when one was typed.
-
-    zone("Asia/Tokyo", client) → "Asia/Tokyo" (no lookup);  zone("Pune", client) → "Asia/Kolkata"
-    """
-    text = city.strip()
-    if is_zone(text):
-        return text
-    found = place(text, client)
-    return found["tz"] if found else None
 
 
 def stock(name: str, client: httpx.Client) -> dict | None:

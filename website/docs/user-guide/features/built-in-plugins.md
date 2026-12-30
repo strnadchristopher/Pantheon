@@ -22,14 +22,14 @@ The `PluginManager` scans four sources, in order:
 
 On name collision, later sources win — a user plugin named `disk-cleanup` would replace the bundled one.
 
-`plugins/memory/` and `plugins/context_engine/` are deliberately excluded from bundled scanning. Those directories use their own discovery paths because memory providers and context engines are single-select providers configured through `hermes memory setup` / `context.engine` in config.
+`plugins/memory/` and `plugins/context_engine/` are deliberately excluded from bundled scanning. Those directories use their own discovery paths because memory providers and context engines are single-select providers configured through `pantheon memory setup` / `context.engine` in config.
 
 ## Bundled plugins are opt-in
 
-Bundled plugins ship disabled. Discovery finds them (they appear in `hermes plugins list` and the interactive `hermes plugins` UI), but none load until you explicitly enable them:
+Bundled plugins ship disabled. Discovery finds them (they appear in `pantheon plugins list` and the interactive `pantheon plugins` UI), but none load until you explicitly enable them:
 
 ```bash
-hermes plugins enable disk-cleanup
+pantheon plugins enable disk-cleanup
 ```
 
 Or via `~/.hermes/config.yaml`:
@@ -45,13 +45,13 @@ This is the same mechanism user-installed plugins use. Bundled plugins are never
 To turn a bundled plugin off again:
 
 ```bash
-hermes plugins disable disk-cleanup
+pantheon plugins disable disk-cleanup
 # or: remove it from plugins.enabled in config.yaml
 ```
 
 ## Currently shipped
 
-The repo ships these bundled plugins under `plugins/`. All are opt-in — enable them via `hermes plugins enable <name>`.
+The repo ships these bundled plugins under `plugins/`. All are opt-in — enable them via `pantheon plugins enable <name>`.
 
 | Plugin | Kind | Purpose |
 |---|---|---|
@@ -61,9 +61,10 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
 | `image_gen/xai` | image backend | xAI `grok-2-image` backend |
 | `hermes-achievements` | dashboard tab | Steam-style collectible badges generated from your real Hermes session history |
+| `compute-scheduler` | tool + native pane | Agents queue work for your computers with `compute_queue`; it runs in the hours you set in the Compute pane, or for as long as you tell your main agent a computer is available or not, and a watcher retries, reroutes or reports what goes wrong. On by default |
 | `kanban/dashboard` | dashboard tab | Kanban board UI for the multi-agent dispatcher — tasks, comments, fan-out, board switching. See [Kanban Multi-Agent](./kanban.md). |
 
-Memory providers (`plugins/memory/*`) and context engines (`plugins/context_engine/*`) are listed separately on [Memory Providers](./memory-providers.md) — they're managed through `hermes memory` and `hermes plugins` respectively. The full per-plugin detail for the two long-running hooks-based plugins follows.
+Memory providers (`plugins/memory/*`) and context engines (`plugins/context_engine/*`) are listed separately on [Memory Providers](./memory-providers.md) — they're managed through `pantheon memory` and `pantheon plugins` respectively. The full per-plugin detail for the two long-running hooks-based plugins follows.
 
 ### disk-cleanup
 
@@ -110,9 +111,9 @@ Auto-tracks and removes ephemeral files created during sessions — test scripts
 <!-- no-tmp: ok — documents the plugin's scope guard -->
 **Safety** — cleanup only ever touches paths under `HERMES_HOME` or `/tmp/hermes-*`. Windows mounts (`/mnt/c/...`) are rejected. Well-known top-level state dirs (`logs/`, `memories/`, `sessions/`, `cron/`, `cache/`, `skills/`, `plugins/`, `disk-cleanup/` itself) are never removed even when empty — a fresh install does not get gutted on first session end. User project trees (`workspace/`, `projects/`, `plans/`, `home/`) are never tracked or swept at all: a `test_*.py` or `tmp_*` file inside your project is source code, not scratch. `kanban/` (task attachments and workspaces) is never tracked either, and a tracked *directory* under a protected top level such as `cache/` is never removed — only the files inside it age out.
 
-**Enabling:** `hermes plugins enable disk-cleanup` (or check the box in `hermes plugins`).
+**Enabling:** `pantheon plugins enable disk-cleanup` (or check the box in `pantheon plugins`).
 
-**Disabling again:** `hermes plugins disable disk-cleanup`.
+**Disabling again:** `pantheon plugins disable disk-cleanup`.
 
 ### security-guidance
 
@@ -130,9 +131,9 @@ The file is still written. The model reads the warning in the next turn's tool m
 | `SECURITY_GUIDANCE_BLOCK=1` | **block mode** — write refused, warning returned as the block reason |
 | `SECURITY_GUIDANCE_DISABLE=1` | kill switch — plugin loads but does nothing |
 
-**Enabling:** `hermes plugins enable security-guidance` (or check the box in `hermes plugins`).
+**Enabling:** `pantheon plugins enable security-guidance` (or check the box in `pantheon plugins`).
 
-**Disabling again:** `hermes plugins disable security-guidance`.
+**Disabling again:** `pantheon plugins disable security-guidance`.
 
 **What it does not do (yet):** the upstream Anthropic plugin has two more layers — an LLM diff review on each agent turn that touched files, and an agentic commit-time review that traces data flow across files. Neither is ported. The agent can already run those reviews on demand via `delegate_task`.
 
@@ -143,11 +144,11 @@ Langfuse tracing is no longer bundled with Hermes. It ships as the official
 environment variables and capture modes:
 
 ```bash
-hermes plugins install langfuse
+pantheon plugins install langfuse
 ```
 
 Agents that had `observability/langfuse` enabled get the plugin installed and
-enabled automatically by `hermes update` (or on the first start after updating),
+enabled automatically by `pantheon update` (or on the first start after updating),
 and keep tracing to the same Langfuse project. Setup, tuning and capture modes
 are documented in the [plugin's README](https://github.com/NousResearch/hermes-official-plugins/tree/main/langfuse).
 
@@ -160,15 +161,15 @@ and [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/t
 catalog plugins. Both stay opt-in — install only the one you want:
 
 ```bash
-hermes plugins install google-meet --enable      # meet_join / meet_status / meet_transcript / meet_leave / meet_say
-hermes plugins install teams-pipeline --enable   # Graph-backed Teams meeting summaries
+pantheon plugins install google-meet --enable      # meet_join / meet_status / meet_transcript / meet_leave / meet_say
+pantheon plugins install teams-pipeline --enable   # Graph-backed Teams meeting summaries
 ```
 
 Agents that had `google_meet` or `teams_pipeline` enabled get the matching
-plugin installed and enabled automatically by `hermes update` (or on the next
+plugin installed and enabled automatically by `pantheon update` (or on the next
 agent or gateway start). The old names keep working as aliases in
 `plugins.enabled` / `plugins.disabled`. Tool names, the `google_meet` toolset,
-the `hermes meet` and `hermes teams-pipeline` commands, the `HERMES_MEET_*` and
+the `pantheon meet` and `pantheon teams-pipeline` commands, the `HERMES_MEET_*` and
 `MSGRAPH_*` environment variables, `platforms.teams.extra.meeting_pipeline`
 and the stored data (`workspace/meetings/`, `teams_pipeline_store.json`) are
 unchanged.
@@ -189,8 +190,8 @@ when that turn ends
 ([hermes-official-plugins#518](https://github.com/NousResearch/hermes-official-plugins/issues/518)).
 Remote nodes run transcribe mode only.
 
-The `hermes-agent[google-meet]` extra is gone: `hermes plugins install
-google-meet` installs Playwright and `websockets` itself, and `hermes meet
+The `hermes-agent[google-meet]` extra is gone: `pantheon plugins install
+google-meet` installs Playwright and `websockets` itself, and `pantheon meet
 install` still installs Chromium and the audio tools. The
 [Microsoft Graph webhook adapter](../messaging/msgraph-webhook.md) and the
 [Teams](../messaging/teams.md) chat platform stay in core; see
@@ -198,15 +199,15 @@ install` still installs Chromium and the audio tools. The
 
 ### NeMo Relay native integration (migration note)
 
-NeMo Relay no longer uses a bundled Hermes plugin. Hermes supports it directly, so do not run `hermes plugins enable observability/nemo_relay`.
+NeMo Relay no longer uses a bundled Hermes plugin. Hermes supports it directly, so do not run `pantheon plugins enable observability/nemo_relay`.
 
 See the [NeMo Relay guide](../../integrations/nemo-relay.md) for setup, plugin configuration, and trace export.
 
-Configure Relay middleware or exporters through a standard Relay `plugins.toml`. Hermes loads Relay's user configuration (`~/.config/nemo-relay/plugins.toml`) and then its machine-wide system configuration (`/etc/nemo-relay/plugins.toml`, or `%ProgramData%\nemo-relay\plugins.toml` on Windows). Set `HERMES_NEMO_RELAY_PLUGINS_TOML` before starting Hermes only when you want an explicit file to replace the user configuration; the system configuration still has higher precedence. The policy is process-wide for every profile hosted by that Hermes process. Run `hermes doctor` to see which files apply. See the [NeMo Relay observability configuration](https://docs.nvidia.com/nemo/relay/configure-plugins/observability/about) for ATOF, ATIF, and OpenTelemetry options.
+Configure Relay middleware or exporters through a standard Relay `plugins.toml`. Hermes loads Relay's user configuration (`~/.config/nemo-relay/plugins.toml`) and then its machine-wide system configuration (`/etc/nemo-relay/plugins.toml`, or `%ProgramData%\nemo-relay\plugins.toml` on Windows). Set `HERMES_NEMO_RELAY_PLUGINS_TOML` before starting Hermes only when you want an explicit file to replace the user configuration; the system configuration still has higher precedence. The policy is process-wide for every profile hosted by that Hermes process. Run `pantheon doctor` to see which files apply. See the [NeMo Relay observability configuration](https://docs.nvidia.com/nemo/relay/configure-plugins/observability/about) for ATOF, ATIF, and OpenTelemetry options.
 
-The old `HERMES_NEMO_RELAY_ATOF_*` and `HERMES_NEMO_RELAY_ATIF_*` settings no longer configure exporters. When `HERMES_NEMO_RELAY_PLUGINS_TOML` is unset, the gateway warns about remaining legacy variables and `hermes doctor` reports them. Independently discovered Relay user or system exporters still apply.
+The old `HERMES_NEMO_RELAY_ATOF_*` and `HERMES_NEMO_RELAY_ATIF_*` settings no longer configure exporters. When `HERMES_NEMO_RELAY_PLUGINS_TOML` is unset, the gateway warns about remaining legacy variables and `pantheon doctor` reports them. Independently discovered Relay user or system exporters still apply.
 
-**Automatic migration.** `hermes update` (and `hermes migrate relay`, or `hermes migrate relay --all-profiles` for every agent home) converts the legacy variables into `<hermes home>/relay-plugins.toml`, sets `HERMES_NEMO_RELAY_PLUGINS_TOML` in that agent's `.env`, and comments the legacy lines out (nothing is deleted). Under a multiplexed gateway every agent home gets its own file. The generated file is validated through Relay before it is written; this is the shape it produces (note the `type = "file"` sink discriminator — a sink without it is rejected):
+**Automatic migration.** `pantheon update` (and `pantheon migrate relay`, or `pantheon migrate relay --all-profiles` for every agent home) converts the legacy variables into `<hermes home>/relay-plugins.toml`, sets `HERMES_NEMO_RELAY_PLUGINS_TOML` in that agent's `.env`, and comments the legacy lines out (nothing is deleted). Under a multiplexed gateway every agent home gets its own file. The generated file is validated through Relay before it is written; this is the shape it produces (note the `type = "file"` sink discriminator — a sink without it is rejected):
 
 ```toml
 version = 1
@@ -313,7 +314,7 @@ Adds a **Steam-style achievements tab to the dashboard** — 60+ collectible, ti
 - Warm rescan reuses per-session stats for every session whose `started_at` + `last_active` fingerprint matches the checkpoint — completes in seconds even on large histories.
 - The in-memory snapshot TTL is 120s; stale requests serve the old snapshot immediately and kick a background refresh. You never wait on a spinner just because TTL expired.
 
-**Enabling:** Nothing to enable — `hermes-achievements` is a dashboard-only plugin (no lifecycle hooks, no model-visible tools). It auto-registers as a tab in `hermes dashboard` on first launch. The `plugins.enabled` config only gates lifecycle/tool plugins; dashboard plugins are discovered purely via their `dashboard/manifest.json`.
+**Enabling:** Nothing to enable — `hermes-achievements` is a dashboard-only plugin (no lifecycle hooks, no model-visible tools). It auto-registers as a tab in `pantheon dashboard` on first launch. The `plugins.enabled` config only gates lifecycle/tool plugins; dashboard plugins are discovered purely via their `dashboard/manifest.json`.
 
 **Opting out:** Delete or rename `plugins/hermes-achievements/dashboard/manifest.json`, or override it with a user plugin of the same name in `~/.hermes/plugins/hermes-achievements/` that ships no dashboard. The plugin's state files under `$HERMES_HOME/plugins/hermes-achievements/` survive — reinstalling preserves your unlock history.
 
@@ -322,7 +323,7 @@ Adds a **Steam-style achievements tab to the dashboard** — 60+ collectible, ti
 Bundled plugins are written exactly like any other Hermes plugin — see [Build a Hermes Plugin](../../developer-guide/plugins/index.md). The only differences are:
 
 - Directory lives at `<repo>/plugins/<name>/` instead of `~/.hermes/plugins/<name>/`
-- Manifest source is reported as `bundled` in `hermes plugins list`
+- Manifest source is reported as `bundled` in `pantheon plugins list`
 - User plugins with the same name override the bundled version
 
 A plugin is a good candidate for bundling when:

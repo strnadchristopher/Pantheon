@@ -11,7 +11,6 @@ __all__ = [
     "RECEIPT_PAYLOAD_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
-    "TRANSCRIPT_BATCH_MAX",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
     "row_annotations",
@@ -25,7 +24,7 @@ _PERSISTENCE_ONLY_FIELDS = frozenset({
     "timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id", "_merged_turn_prefix",
     "message_uid", "_absorbed_message_uids", "_tool_call_uids", "_tool_call_uid",
     "_merged_durable_rows", "_unnamed_durable_rows", "_retired_durable_rows",
-    "_db_row_snapshot", "_canonical_row", "_restored_from_store",
+    "_db_row_snapshot", "_canonical_row", "_restored_from_store", "_tool_write_retry",
 })
 
 #: The keys a transcript row on the worker wire may carry; the owner refuses any other key.
@@ -45,16 +44,15 @@ ROW_ANNOTATION_KEYS = ("_row_id", "timestamp", "_db_row_snapshot", "_canonical_r
 
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).
 SIDECAR_KEYS = frozenset({"_usage_anchor", "_context_route", "_proactive_prune_rearm_tokens",
-                          "_proactive_prune_cold_credit", "_anthropic_rejected_thinking", "_worktrees"})
+                          "_proactive_prune_cold_credit", "_anthropic_rejected_thinking", "_worktrees",
+                          "_prepared_compaction_summary"})
 
 #: The ``model_config`` keys the worker's constructor upsert accepts.
 WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "reasoning_config", "yolo_mode"})
 
-#: The largest encoded payload one worker receipt accepts.
+#: The largest encoded payload one worker receipt accepts; a transcript batch is bounded by these bytes, not by a
+#: row count (#150588).
 RECEIPT_PAYLOAD_MAX_BYTES = 4 * 1024 * 1024
-
-#: The most rows one transcript batch carries.
-TRANSCRIPT_BATCH_MAX = 1000
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

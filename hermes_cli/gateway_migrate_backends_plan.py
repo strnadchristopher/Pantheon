@@ -1,7 +1,7 @@
-"""Plan + preflight for ``hermes gateway migrate --backends --apply --dry-run``: which old backend would
+"""Plan + preflight for ``pantheon gateway migrate --backends --apply --dry-run``: which old backend would
 move, to which address, what would be copied, and every reason it cannot happen. Changes nothing.
 
-The old backend (``hermes dashboard`` / ``hermes serve``) is found by the report's own detection
+The old backend (``pantheon dashboard`` / ``pantheon serve``) is found by the report's own detection
 (:func:`hermes_cli.gateway_migrate_backends.collect_backends`); the target address is checked by the
 gateway's own ``webapp.host`` validation (``gateway.webapp_listener``), so a specific-IP bind starts
 working the day the gateway accepts one, without a change here.
@@ -57,7 +57,7 @@ _UNSUPPORTED = {
                       "daemon, and hermes cannot run as root on a per-user install. Run the steps below as "
                       "yourself; only the one `sudo launchctl` line needs root.",
     "windows": "Automatic migration is not available on Windows. Run the steps below in PowerShell or Command "
-               "Prompt, one line at a time; `hermes gateway install` asks how to start the gateway.",
+               "Prompt, one line at a time; `pantheon gateway install` asks how to start the gateway.",
     "unknown": "Its supervisor could not be identified, so it cannot be stopped safely. Stop it yourself, "
                "then run the steps below.",
     "no-service": "The gateway cannot be installed as a service on this host (no systemd user manager or "
@@ -207,7 +207,7 @@ def _canonical(host: str) -> str:
 
 
 def backend_address(argv: list[str]) -> Optional[tuple[str, int]]:
-    """``(host, port)`` a ``hermes dashboard`` / ``serve`` argv listens on (its defaults when it names
+    """``(host, port)`` a ``pantheon dashboard`` / ``serve`` argv listens on (its defaults when it names
     none), or None when *argv* is empty or not such a command."""
     from hermes_cli.main_dashboard import _parse_dashboard_runtime
     parsed = _parse_dashboard_runtime(argv) if argv else None
@@ -230,8 +230,8 @@ _PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
 
 
 def pin_hermes_home(root, command: str, *, powershell: bool = False) -> str:
-    """*command* (``hermes …``) run with ``HERMES_HOME`` set to *root*, quoted for a POSIX shell
-    (``HERMES_HOME='…' hermes …``) or PowerShell (``$env:HERMES_HOME='…'; hermes …``). A relative *root*
+    """*command* (``pantheon …``) run with ``HERMES_HOME`` set to *root*, quoted for a POSIX shell
+    (``HERMES_HOME='…' pantheon …``) or PowerShell (``$env:HERMES_HOME='…'; pantheon …``). A relative *root*
     is made absolute against this process's cwd first: a fresh shell starts somewhere else."""
     import ntpath
     import posixpath
@@ -247,24 +247,24 @@ def pin_hermes_home(root, command: str, *, powershell: bool = False) -> str:
 
 
 def hermes_command(home: Optional[str], *, powershell: bool = False) -> str:
-    """How to type ``hermes`` for *home* in a fresh shell, so every printed step targets this home.
+    """How to type ``pantheon`` for *home* in a fresh shell, so every printed step targets this home.
 
-    - A profile of the standard root: ``hermes -p NAME``; also ``-p default``, since a bare ``hermes``
-      would follow a sticky ``hermes profile use`` choice.
+    - A profile of the standard root: ``pantheon -p NAME``; also ``-p default``, since a bare ``pantheon``
+      would follow a sticky ``pantheon profile use`` choice.
     - A profile of any other root (``HERMES_HOME=/srv/team-hermes``, or a root nested inside the standard
       one such as ``~/.hermes/team``): ``-p`` resolves against the root the shell's own ``HERMES_HOME``
-      names (``profiles.resolve_profile_env``), so that root is pinned too: ``HERMES_HOME=ROOT hermes -p
+      names (``profiles.resolve_profile_env``), so that root is pinned too: ``HERMES_HOME=ROOT pantheon -p
       NAME`` (:func:`pin_hermes_home`).
-    - A home that is no profile: ``HERMES_HOME=HOME hermes``.
+    - A home that is no profile: ``HERMES_HOME=HOME pantheon``.
     *powershell* quotes the pin for PowerShell."""
     from hermes_constants import profile_name_for_home
     if not home:
-        return "hermes -p default"
+        return "pantheon -p default"
     name = profile_name_for_home(home)
     root = _profile_root(home, name)
     if not name or root is None:
-        return pin_hermes_home(home, "hermes", powershell=powershell)
-    command = f"hermes -p {name}"
+        return pin_hermes_home(home, "pantheon", powershell=powershell)
+    command = f"pantheon -p {name}"
     return command if _is_standard_root(root) else pin_hermes_home(root, command, powershell=powershell)
 
 
@@ -497,13 +497,13 @@ def _supervisor_kind(item: BackendItem, host) -> str:
     return item.supervisor if item.supervisor in _UNSUPPORTED else "unknown"
 
 
-# What `hermes gateway status` prints for each case, quoted from its output (systemd and launchd here,
+# What `pantheon gateway status` prints for each case, quoted from its output (systemd and launchd here,
 # the Scheduled Task on Windows): the step tells the user which line to look for, first match first.
 _STATUS_LINES = {
     "posix": ("'Gateway is not running' (no service installed)",
               "'service is stopped', 'service is not loaded' or 'registered with launchd'",
               "'service is running', 'supervised by launchd' or 'Running manually'"),
-    # `hermes gateway status` on Windows: with no Scheduled Task or Startup entry it prints the shared
+    # `pantheon gateway status` on Windows: with no Scheduled Task or Startup entry it prints the shared
     # "Gateway is not running" / "Running manually" lines; with one, gateway_windows.status() prints the rest.
     "windows": ("'Gateway is not running' (no service installed)", "'No gateway process detected'",
                 "'Gateway process running' or 'Running manually'"),
@@ -538,11 +538,11 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optiona
                  home: Optional[str] = None, no_service: bool = False, public_url=None,
                  keep_address: bool = False) -> list[str]:
     """The steps an operator runs by hand, in order, one shell line each (prose lines start with ``#``).
-    Every ``hermes`` command names *home* (``-p PROFILE`` or ``HERMES_HOME=``).
+    Every ``pantheon`` command names *home* (``-p PROFILE`` or ``HERMES_HOME=``).
 
     The old backend is always stopped before the gateway is (re)started, so the two never hold the port at
-    once; the gateway is then installed, started or restarted by what ``hermes gateway status`` says, and
-    ``hermes webapp --status`` checks the result. For a systemd SYSTEM unit everything runs as the user who
+    once; the gateway is then installed, started or restarted by what ``pantheon gateway status`` says, and
+    ``pantheon webapp --status`` checks the result. For a systemd SYSTEM unit everything runs as the user who
     owns the Hermes install except exactly one line, ``sudo systemctl disable --now UNIT``, and the next
     line shows the unit is no longer active. *no_service*: the gateway cannot be a service here; the last
     line runs it in the foreground for the operator's own supervisor. *public_url*: ``(url, problem)``,
@@ -565,7 +565,7 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optiona
         settings += f", webapp.public_url: {url}"
     url_note = public_url_steps("hermes", (None, url_problem))
     if item is not None and item.supervisor in ("nix-systemd", "nix-launchd"):
-        # A Nix-managed install refuses `hermes config set`; the settings and services live in the Nix config.
+        # A Nix-managed install refuses `pantheon config set`; the settings and services live in the Nix config.
         rebuild = "nixos-rebuild switch or home-manager switch" if item.supervisor == "nix-systemd" else \
             "home-manager switch"
         keys = ", ".join(sorted(env_keys)) if env_keys else "every HERMES_DASHBOARD_* variable the backend had"
@@ -1123,7 +1123,7 @@ def _legacy(plan: BackendPlan, host) -> None:
                 f"Nothing changed.")
         elif (problem := _legacy_home_problem(unit, host)) is not None:
             plan.blockers.append(f"A legacy gateway unit ({unit['unit']}) is installed, but {problem}, so the move "
-                                 f"cannot replace it. Remove it from the home it serves (hermes gateway migrate-legacy "
+                                 f"cannot replace it. Remove it from the home it serves (pantheon gateway migrate-legacy "
                                  f"there), then run this again. Nothing changed.")
         elif os.path.lexists(dropin := host.gateway_env_dropin_path(_LEGACY_ENV_DROPIN)):
             plan.blockers.append(f"{dropin} already exists; move it aside before migrating. Nothing changed.")
@@ -1134,7 +1134,7 @@ def _legacy(plan: BackendPlan, host) -> None:
 
 
 def _legacy_home_problem(unit: dict, host) -> Optional[str]:
-    """Why *unit* may serve another Hermes home (``hermes gateway install`` deletes it whichever home it serves),
+    """Why *unit* may serve another Hermes home (``pantheon gateway install`` deletes it whichever home it serves),
     else None: read the way the old backend's unit is (:func:`_for_this_home`)."""
     from hermes_cli.gateway_migrate_backends_host import exec_start_argv
     env, problem = host.unit_environment(unit["unit"], "user")
@@ -1202,7 +1202,7 @@ def _auth_and_turns(plan: BackendPlan, host, force_interrupt: bool) -> None:
         plan.blockers.append(
             f"The old backend on {format_address(plan.old_probe_host, plan.old_port)} runs a Hermes older than "
             f"v2026.7.30: it has no GET /api/health, so its sign-in state and running turns cannot be read "
-            f"without changing files. {first} the old backend with the updated hermes "
+            f"without changing files. {first} the old backend with the updated pantheon "
             f"({_restart_hint(plan)}), then re-run the dry run. Nothing changed.")
         return
     if status is None:
@@ -1349,7 +1349,7 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
     head = "Backend migration plan (dry run — nothing changed)" if dry_run else "Backend migration plan"
     lines = [head, f"  home:          {plan.home}"]
     if plan.nothing_to_do:
-        return lines + ["  ✓ No old backend (hermes dashboard / serve) serves this home: nothing to migrate."]
+        return lines + ["  ✓ No old backend (pantheon dashboard / serve) serves this home: nothing to migrate."]
     for item, text, steps in plan.unsupported:
         where = f"{item.supervisor} {item.unit or ''}".strip() if item else "gateway service"
         lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}"]

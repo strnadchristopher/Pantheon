@@ -87,7 +87,7 @@ def owning_home_root(project_root: Path) -> Path | None:
     tree -- so those keep today's behaviour (#123238).
 
     A borrowing launch's own sync leaves ``facts.json`` under the borrower too, so state alone
-    cannot name the owner. The checkout's ``hermes`` launcher can: only the owner publishes it,
+    cannot name the owner. The checkout's ``pantheon`` launcher can: only the owner publishes it,
     and it execs the owner's store Python. With no live launcher to ask, the root the checkout
     sits in outranks the platform default.
     """
@@ -273,11 +273,11 @@ def own_cli_command_name() -> str:
 
 @functools.cache
 def cli_launcher_names() -> frozenset[str]:
-    """Lowercased file names that start THIS install's CLI: ``hermes``/``hermes.exe``, and a desktop
+    """Lowercased file names that start THIS install's CLI: ``pantheon``, its ``hermes`` alias, and a desktop
     channel build's qualified launcher (``hermes-canary.exe``), which a Microsoft Store install's
     sign-in launcher runs through its app execution alias (#154335). Read once per process."""
     name = own_cli_command_name().lower()
-    return frozenset({"hermes", "hermes.exe", name, f"{name}.exe"})
+    return frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe", name, f"{name}.exe"})
 
 
 def base_venv(project_root: Path) -> Path:

@@ -63,7 +63,7 @@ def test_auto_restore_keeps_the_replaced_db_and_names_it(tmp_path, capsys):
     assert kept.stat().st_mode & 0o077 == 0
     out = capsys.readouterr().out
     assert str(kept) in out
-    assert "hermes sessions recover" in out
+    assert "pantheon sessions recover" in out
 
 
 def test_refused_restore_leaves_no_copy_behind(tmp_path, monkeypatch, capsys):

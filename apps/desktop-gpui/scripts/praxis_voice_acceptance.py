@@ -49,7 +49,7 @@ def wrapped_up(window):
 
 def turn_activity(window, out, log):
     """A running turn: tool lines in the transcript, the activity edge on the input's
-    top border from send until the turn ends, and only worker cards docked."""
+    top border from send until the turn ends, and one bar for its subagents."""
     draft(window, "fixture activity")
     window.png(out / "activity-send-ready.png")
     window.click("send")
@@ -61,8 +61,10 @@ def turn_activity(window, out, log):
             and abs(track_right - editor_right) <= 2, "the activity edge is not on the input's top border")
     from activity_edge_acceptance import check_flow, check_idle
     check_flow(window, out)
-    require("session-cards" not in live and not any(k.startswith("session-card/") for k in live),
-            "Thrall tabs docked above the composer")
+    docked = window.wait(lambda f: f["anchors"].get(f"subagent-bar/{f['state']['activeKey']}", {})
+                         .get("text", {}).get("label") == "2 Active Subagents",
+                         "the running subagents have no bar on the composer")["anchors"]
+    require(not any(k.startswith("session-card/") for k in docked), "subagents docked one by one, not as one bar")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
                         "the running turn shows no tool line")["anchors"]
     summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]
@@ -90,7 +92,7 @@ def open_voice_settings(window):
         left, top, right, bottom = apply_rect(regions["settings-content"])
         if all(name in regions and top <= apply_rect(regions[name])[1]
                and apply_rect(regions[name])[3] <= bottom
-               for name in ("voice-auth-gpt-nous-credits", "voice-auth-grok-api-key")):
+               for name in ("voice-auth-gpt-row", "voice-auth-grok-api-key")):
             return
         scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 2)
     raise AssertionError("live voice account choices did not scroll into view")
@@ -111,38 +113,8 @@ def voice_settings(window, out, log):
                "the Grok plan-first choice was not written")
     time.sleep(0.6)  # the read-back of the next call's account repaints the status line
     window.png(out / "voice-settings.png")
-    nous_credits(window, out, saved)
     window.ids.key("Escape")
     window.ready()
-
-
-def nous_credits(window, out, saved):
-    """Upstream #169675: GPT-Live offers the Nous credits where the gateway reports a Nous route;
-    picked, the consent panel preselects them for the next call. Restores Plan first after."""
-    anchors(window, "voice-auth-gpt-nous-credits", "voice-auth-gpt-plan-first")
-    window.click("voice-auth-gpt-nous-credits")
-    eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "nous", bool,
-               "the GPT-Live Nous-credits choice was not written")
-    time.sleep(0.6)
-    window.png(out / "voice-settings-nous.png")
-    window.ids.key("Escape")
-    window.ready()
-    window.click("noah-home")
-    window.state(home=True)
-    window.click("voice-toggle")
-
-    def nous_selected(frame):
-        controls = frame["anchors"]
-        marker, choice = controls.get("voice-provider-selected"), controls.get("voice-provider/nous-live")
-        return marker and choice and marker["rect"] == choice["rect"]
-    window.wait(nous_selected, "the consent panel did not preselect GPT-Live on Nous credits")
-    window.png(out / "voice-consent-nous.png")
-    window.click("voice-cancel")
-    window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
-    open_voice_settings(window)
-    window.click("voice-auth-gpt-plan-first")
-    eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "auto", bool,
-               "the GPT-Live plan-first choice was not restored")
 
 
 def voice(window, out, log):
@@ -226,6 +198,8 @@ def voice(window, out, log):
     # Open a seeded stored chat so reconnect has real fixture history to resume.
     stored = "synthetic-096"
     require(stored != opened["session"], "stored chat must differ from Bot Chat")
+    from shell_acceptance import reveal_row
+    reveal_row(window, "stored:" + stored)
     window.click("stored:" + stored, from_edge=(18, 18))
     window.state(session=stored, refreshing=False)
     window.click("voice-toggle")
@@ -342,6 +316,8 @@ def conversation_continuity(window, out, log):
     wait_event(log, "session.thinking.append", session=session, delegation="task-work",
                content="The agent is using a tool for your request.", final=None)
     window.state(running=True)
+    anchors(window, "voice-bar", "voice-task", "voice-stop")
+    window.png(out / "voice-working.png")
     log.with_name("voice-play-output").touch()
     anchors(window, "voice-speaking")
     status_stream = say("status", "How far along are you?")
@@ -392,6 +368,13 @@ def conversation_continuity(window, out, log):
     aired()
     anchors(window, "voice-listening")
 
+    # A correction said after the task finished is the next request, not a refusal.
+    say("follow-up", "Actually, close that.")
+    wait_event(log, "submit", session=session, text="Actually, close that.")
+    wait_event(log, "session.commentary.append", session=session, delegation="task-follow-up", final=True)
+    window.state(running=False)
+    aired()
+
     say("approval", "Fixture approval")
     anchors(window, "composer-prompt/once", "voice-waiting")
     say("approval-voice", "Yes, go ahead.")
@@ -399,9 +382,10 @@ def conversation_continuity(window, out, log):
     window.state(running=True)
     require(not any(row.get("prompt_kind") == "approval" for row in records("prompt_answer")),
             "spoken consent answered an approval card")
-    say("cancel-owned", "Cancel that task.")
+    say("cancel-owned", "Stop.")
     wait_event(log, "agent_interrupt", session=session)
     window.state(running=False)
+    aired()  # Speaking over this reply would make the next status question repeat it.
     anchors(window, "voice-listening")
 
     draft(window, "fixture hold")

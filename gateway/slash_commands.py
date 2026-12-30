@@ -131,7 +131,7 @@ def _restart_notify_payload(event: MessageEvent) -> dict:
 
 
 def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
-    """Spawn ``hermes update --gateway`` detached so it survives the gateway restart it may trigger.
+    """Spawn ``pantheon update --gateway`` detached so it survives the gateway restart it may trigger.
     setsid is portable (works where ``systemd-run --user`` lacks a D-Bus session); ``--gateway``
     enables file-based IPC so interactive prompts are forwarded; PYTHONUNBUFFERED lets the gateway
     stream output live.  Windows has no setsid: an inline helper runs the updater as a module under
@@ -143,7 +143,7 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     if sys.platform == "win32":
         from hermes_cli._subprocess_compat import popen_detached
-        # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
+        # detached-spawn: ok — /update runs `pantheon update`, which must outlive the gateway it restarts
         proc = popen_detached(
             [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
              sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
@@ -164,7 +164,7 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     # calls os.setsid() in the child.
     setsid_bin = shutil.which("setsid")
     argv = [setsid_bin, "bash", "-c", update_cmd] if setsid_bin else ["bash", "-c", update_cmd]
-    # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
+    # detached-spawn: ok — /update runs `pantheon update`, which must outlive the gateway it restarts
     proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     if reap is not None:
         reap(proc)  # the gateway outlives most /update runs: an unreaped child is a zombie until restart
@@ -476,6 +476,10 @@ class GatewaySlashCommandsMixin(
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
         source = event.source
+        initial_key = self._session_key_for_source(source)
+        # Snapshot pre-existing idle resume targets before the first await, so a shutdown mark or a
+        # replacement owner installed during it is never cleared by this /stop.
+        pre_idle_targets = self._snapshot_stop_durable_targets(initial_key)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
@@ -492,12 +496,14 @@ class GatewaySlashCommandsMixin(
                 invalidation_reason=invalidation_reason)
         agent = self._running_agents.get(run_key)
         if agent is _AGENT_PENDING_SENTINEL:  # force-clean the sentinel so the session is unlocked
+            process_kill = self._schedule_chat_process_stop(processes)
             await _stop(run_key, "stop_command_pending")
             logger.info("STOP (pending) for session %s — sentinel cleared", run_key)
-            return stopped_reply("gateway.stop.stopped_pending", await stop_chat_processes(processes))
+            return stopped_reply("gateway.stop.stopped_pending", await process_kill if process_kill else 0)
         if agent:  # force-clean the session lock so a truly hung agent doesn't keep it forever
+            process_kill = self._schedule_chat_process_stop(processes)
             await _stop(run_key, "stop_command_handler")
-            return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+            return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
 
         # No run under the caller's own key: a live turn in THIS chat may still carry a differently
         # shaped key. One scan feeds both tiers; the chat tier is a superset of the thread-sibling
@@ -515,20 +521,59 @@ class GatewaySlashCommandsMixin(
             if fallback_keys == sibling_keys
             else "stop_command_chat_scope"
         )
+        # Which run each fallback key held when it was picked: a replacement installed while an earlier
+        # key is being stopped is not this /stop's to kill.
+        initial_fallback_runs = {
+            k: (ag, getattr(ag, "session_id", None))
+            for k in fallback_keys
+            if (ag := self._running_agents.get(k)) is not None
+        }
         if fallback_keys and self._is_user_authorized_for_source(source):
-            processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
-            for fallback_key in fallback_keys:
-                await _stop(fallback_key, reason)
-            logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
-                        reason, session_key, len(fallback_keys), ", ".join(fallback_keys))
-            return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+            def _still_same_run(k: str) -> bool:
+                exp = initial_fallback_runs.get(k)
+                cur = self._running_agents.get(k)
+                return exp is not None and cur is exp[0] and getattr(cur, "session_id", None) == exp[1]
 
-        # No running agent anywhere for this scope. Background delegations the session dispatched in an
-        # earlier turn still count as "active": stop them; each returns as an interrupted completion.
+            live_keys = [k for k in fallback_keys if _still_same_run(k)]
+        else:
+            live_keys = []
+        if live_keys:
+            processes |= chat_process_ids(live_keys)  # their runs are live: no later turn holds them
+            process_kill = self._schedule_chat_process_stop(processes)
+            # Re-verify _still_same_run right before each _stop (protecting replacements) while
+            # deferring bounded durable-cleanup waits until all fallback keys are interrupted.
+            from gateway.run_agent_cache import _defer_stop_durable_cleanups
+            deferred_cleanups: list = []
+            defer_token = _defer_stop_durable_cleanups.set(deferred_cleanups)
+            stopped_keys: list[str] = []
+            try:
+                for fallback_key in live_keys:
+                    if not _still_same_run(fallback_key):
+                        continue
+                    await _stop(fallback_key, reason)
+                    stopped_keys.append(fallback_key)
+            finally:
+                _defer_stop_durable_cleanups.reset(defer_token)
+            if deferred_cleanups:
+                await self._await_stop_durable_targets(deferred_cleanups)
+            if stopped_keys:
+                logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
+                            reason, session_key, len(stopped_keys), ", ".join(stopped_keys))
+                return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
+
+        # Interrupt background delegations and schedule durable cleanup synchronously, then
+        # terminate snapshotted chat processes BEFORE awaiting durable cleanup so cancelling
+        # idle /stop while SQLite is stalled never leaves delegations or processes alive.
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
-        if (killed := await stop_chat_processes(processes)) or interrupted:
+        # Idle /stop clears only pre-await armed resume_pending targets on this route (never an
+        # active_turn_token that may still protect an undelivered reply handed off to delivery).
+        idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
+        scheduled_idle = self._schedule_stop_durable_targets(idle_targets)
+        killed = await stop_chat_processes(processes)
+        await self._await_stop_durable_targets(scheduled_idle)
+        if killed or interrupted:
             return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
@@ -1041,7 +1086,7 @@ class GatewaySlashCommandsMixin(
             return t("gateway.skills.unknown_subcommand")
 
         # Chat bubbles can't hold a full skill diff — truncate and point at the pending JSON file
-        # (NOT `hermes skills diff <name>`, which diffs a bundled skill against its stock version).
+        # (NOT `pantheon skills diff <name>`, which diffs a bundled skill against its stock version).
         if sub == "diff" and len(out) > 3000:
             pending_id = args[1] if len(args) > 1 else "<id>"
             out = out[:3000] + t("gateway.skills.diff_truncated", pending_id=pending_id)
@@ -1400,7 +1445,7 @@ class GatewaySlashCommandsMixin(
         return await self._deliver_approval_confirmation(event, confirmation_text, "deny")
 
     async def _handle_curator_command(self, event: MessageEvent) -> str:
-        """Handle /curator — the ``hermes curator`` handler set (status by default), as main's CLI ran
+        """Handle /curator — the ``pantheon curator`` handler set (status by default), as main's CLI ran
         it in-process; its printed report is the reply. Runs in the executor with the session's
         context so the profile's skills tree and curator state are the ones read and written."""
         import io
@@ -1424,7 +1469,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_debug_command(self, event: MessageEvent) -> str:
         """Handle /debug — bare: privacy notice only; ``upload``: upload ONLY the allowlisted public
         summary (no log or message text); full logs go to private storage via
-        ``hermes debug share --nous`` from the CLI."""
+        ``pantheon debug share --nous`` from the CLI."""
         from hermes_cli.debug import (_GATEWAY_PRIVACY_NOTICE, _best_effort_sweep_expired_pastes,
                                       _is_dpaste_url, _schedule_auto_delete, upload_to_pastebin)
         from hermes_cli.debug_redaction import redact_debug_support_text
@@ -1481,7 +1526,7 @@ class GatewaySlashCommandsMixin(
         return await self._run_in_executor_with_context(_collect_and_upload)
 
     async def _handle_update_command(self, event: MessageEvent) -> str:
-        """Handle /update — spawn ``hermes update`` detached (``setsid``) so it survives the gateway
+        """Handle /update — spawn ``pantheon update`` detached (``setsid``) so it survives the gateway
         restart it may trigger; marker files let this or the next gateway process notify the user."""
         import json
         from gateway.approval_actor import opener_authority
@@ -1506,7 +1551,7 @@ class GatewaySlashCommandsMixin(
 
         # Not a git-managed install (docker/nix/desktop-app/source): refuse
         # with the steward's own update mechanism instead of git-pulling a
-        # tree `hermes update` does not own.
+        # tree `pantheon update` does not own.
         try:
             from hermes_cli.config import (
                 detect_install_method,

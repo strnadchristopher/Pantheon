@@ -9,11 +9,7 @@ def check_timeline(block: dict, path: str) -> list[tuple[str, str]]:
     groups = [{"label": "Day 1", "items": [{"time": "09:00"}]}]
     → [("0", "timeline needs at least one stop with a title")]
     """
-    groups = block.get("groups")
-    if not isinstance(groups, list):
-        flat = next((block[k] for k in ("items", "events", "stops", "steps") if isinstance(block.get(k), list)), [])
-        groups = [{"items": flat}]
-    for group in groups:
+    for group in _stops(block):
         items = group.get("items") if isinstance(group, dict) else None
         if isinstance(items, list) and any(isinstance(it, dict) and has_text(it.get("title")) for it in items):
             return []

@@ -2,9 +2,12 @@
 import json
 from urllib.parse import quote, urlencode
 
-# Settings → Voice: the profile's speech-to-text rows, and a pick written the way `hermes tools` writes it.
+# Settings → Voice: the profile's speech-to-text rows, and a pick written the way `pantheon tools` writes it.
 STT_CONFIG = "/api/tools/toolsets/stt/config"
 STT_PICK = "/api/tools/toolsets/stt/provider"
+# Settings → Credentials: the profile's API keys. Each request carries exactly these string fields.
+ENV_ROUTES = {("http_get", "/api/env"): set(), ("http_put", "/api/env"): {"key", "value"},
+              ("http_delete", "/api/env"): {"key"}, ("http_post", "/api/env/reveal"): {"key"}}
 
 
 def workflow_path(frame, profile):
@@ -20,7 +23,21 @@ def workflow_path(frame, profile):
     return f"{route}?{urlencode({**params, 'profile': profile})}"
 
 
+def env_request(frame, profile):
+    """An API-key request as (method, path, body), or None when the frame isn't one."""
+    for (verb, route), fields in ENV_ROUTES.items():
+        if frame.get(verb) == route:
+            params = frame["params"]
+            if set(params) != fields or not all(isinstance(value, str) for value in params.values()):
+                raise ValueError("unsupported_request")
+            body = json.dumps(params).encode() if fields else None
+            return verb.removeprefix("http_").upper(), f"{route}?{urlencode({'profile': profile})}", body
+    return None
+
+
 def workflow_request(frame, profile):
+    if (env := env_request(frame, profile)) is not None:
+        return env
     if "http_get" in frame:
         return "GET", workflow_path(frame, profile), None
     if "http_put" in frame:

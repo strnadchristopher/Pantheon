@@ -1,4 +1,4 @@
-"""``hermes doctor`` / ``hermes status`` web-surface rows: Hermes Cloud stays quiet, ``dashboard.sessions:
+"""``pantheon doctor`` / ``pantheon status`` web-surface rows: Hermes Cloud stays quiet, ``dashboard.sessions:
 legacy`` and a standalone serve/dashboard get a read-only next step, a plain gateway host stays clean, and
 nothing is written or started."""
 
@@ -49,7 +49,7 @@ def test_cloud_is_suppressed(host, monkeypatch, capsys):
     assert not finding.issues and not finding.manual_issues
     assert json.loads(json.dumps(serve_cutover.collect().to_dict())) == {
         "verdict": "cloud", "sessions_mode": None, "webapp_enabled": None, "gateway_installed": None,
-        "gateway_running": None, "backends": [], "command": "hermes", "gateway_command": "hermes"}
+        "gateway_running": None, "backends": [], "command": "pantheon", "gateway_command": "pantheon"}
     assert _status_row(capsys) == ""
 
 
@@ -131,7 +131,7 @@ def test_status_summary_shows_the_row_only_when_relevant(host, monkeypatch, caps
 
 def test_probes_change_nothing(monkeypatch, tmp_path, capsys):
     """Real probes against a home with legacy config: no file written, no service verb run. The home is
-    first loaded the way every ``hermes`` command loads it (that seeds SOUL.md and the layout)."""
+    first loaded the way every ``pantheon`` command loads it (that seeds SOUL.md and the layout)."""
     from hermes_cli.config import load_config
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_HOSTING", raising=False)
@@ -273,7 +273,7 @@ def test_printed_commands_target_this_profile(host, monkeypatch, tmp_path):
     host.backends, host.gateway = [_UNIT], (False, False)
     facts = serve_cutover.collect()
     prefix = hermes_command(str(work))
-    assert facts.command == prefix and prefix != "hermes"
+    assert facts.command == prefix and prefix != "pantheon"
     step = serve_cutover.next_step(facts)
     for args in ("webapp", "gateway migrate --backends --apply --dry-run"):
         assert f"`{prefix} {args}`" in step

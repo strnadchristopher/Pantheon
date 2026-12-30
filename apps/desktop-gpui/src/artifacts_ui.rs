@@ -1,647 +1,563 @@
-//! Compact chat output rows and read-only previews.
-use super::*;
-use unicode_segmentation::UnicodeSegmentation;
+//! The Artifacts page: what every thread made, newest first (`artifacts.rs`). A card opens the
+//! artifact; the thread named under it opens the chat that made it.
+use super::{Boot, Operation, Workspace, page_ui};
+use crate::{
+    editor::Editor,
+    icons,
+    pages::Page,
+    probe,
+    scrollbar::Scrollbar,
+    theme::{Palette, scaled},
+    transcript_selection::FileVerb,
+    ui::{button, column, muted, row, row_title},
+};
+use gpui::{prelude::*, *};
+use hermes_desktop_gpui::{
+    artifact_media::is_local_video,
+    artifacts::{Artifact, Gallery, Kind, ListArtifacts},
+    chat_files::{MediaPreview, ReadMedia, opens_in_app},
+    gateway::Reply,
+    project_board,
+};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const PICTURE: f32 = 176.;
+const CARD: f32 = PICTURE + 68.;
+/// Typing settles before the gateway is asked.
+const SEARCH_AFTER: Duration = Duration::from_millis(220);
+/// Pictures read at once, and kept decoded; the ones furthest out of view go first.
+const READS: usize = 4;
+const KEPT: usize = 48;
+
+pub(crate) struct ArtifactsPage {
+    pub(super) gallery: Gallery,
+    search: Entity<Editor>,
+    /// Counts edits, so only the last one asks the gateway.
+    typed: u64,
+    scroll: ScrollHandle,
+    pictures: HashMap<String, Picture>,
+}
+
+enum Picture {
+    Reading,
+    Shown(Arc<Image>),
+    /// Not one this gateway can draw: the card keeps its icon.
+    Missing,
+}
+
+impl ArtifactsPage {
+    pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
+        let search = cx.new(|cx| Editor::new(cx, "Search artifacts", true));
+        cx.observe(&search, |app, _, cx| app.artifacts_typed(cx))
+            .detach();
+        Self {
+            gallery: Gallery::default(),
+            search,
+            typed: 0,
+            scroll: ScrollHandle::new(),
+            pictures: HashMap::new(),
+        }
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        self.gallery.disconnect();
+        self.pictures
+            .retain(|_, picture| matches!(picture, Picture::Shown(_)));
+    }
+}
+
+fn kind_label(kind: Option<Kind>) -> &'static str {
+    match kind {
+        None => "All",
+        Some(Kind::Image) => "Images",
+        Some(Kind::WebApp) => "Web apps",
+        Some(Kind::Report) => "Reports",
+        Some(Kind::File) => "Files",
+    }
+}
+
+fn kind_icon(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Image => "image",
+        Kind::WebApp => "globe",
+        Kind::Report => "chart",
+        Kind::File => "file",
+    }
+}
+
+fn is_url(path: &str) -> bool {
+    path.starts_with("https://") || path.starts_with("http://")
+}
+
+/// Whether the gateway can draw a picture of it.
+fn pictured(item: &Artifact) -> bool {
+    !is_url(&item.path) && (item.kind == Kind::Image || is_local_video(&item.path))
+}
 
 impl Workspace {
-    pub(super) fn right_artifacts(
+    pub(crate) fn artifacts_navigation(
         &self,
         palette: Palette,
-        data: Option<&Panel>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let tile = self.tile();
-        let items = tile.artifacts.clone();
-        column()
-            .id("rightbar-items")
-            .min_h_0()
-            .max_h(relative(if data.is_some_and(|d| d.preview.is_some()) {
-                0.43
-            } else {
-                1.
-            }))
-            .flex_shrink()
-            .overflow_y_scroll()
-            .p(px(12.))
-            .children(self.proof_drawer(palette, cx))
-            .children(self.decision_ledger(palette, cx))
-            .when(items.is_empty(), |list| {
-                list.child(
-                    muted("No artifacts in this chat yet.", palette)
-                        .text_size(crate::theme::scaled(12.))
-                        .p(px(8.)),
-                )
-            })
-            .children(items.into_iter().enumerate().map(|(index, item)| {
-                let source = media::thumb_source(&item.output);
-                let video = matches!(source, Some(ThumbSource::Gateway { video: true, .. }));
-                let kind = match &item.output {
-                    Output::Image(_) => "Image",
-                    Output::Code { .. } => "Code",
-                    Output::Metric(_) => "Metric",
-                    Output::File(_) if video => "Video",
-                    Output::File(_) => "File",
-                };
-                let glyph = match kind {
-                    "Image" => "image",
-                    "Metric" => "chart",
-                    _ => "file",
-                };
-                let thumb = source.and_then(|source| {
-                    data?
-                        .thumbs
-                        .ready(&media::thumb_key(source.path()))
-                        .cloned()
-                });
-                let selected = data.and_then(|d| d.selected.as_deref()) == Some(item.id.as_str());
-                let portal_icons = self.portal_icons;
-                // A fixed 48px tile whether or not (or however) the thumbnail loads.
-                let tile = div()
-                    .relative()
-                    .size(px(48.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .bg(palette.ink.opacity(0.05))
-                    .child(match thumb {
-                        Some(image) => img(image)
-                            .size(px(48.))
-                            .object_fit(ObjectFit::Cover)
-                            .rounded(px(8.))
-                            .with_fallback(move || {
-                                theme::icon(glyph, "", palette.muted, 20., portal_icons)
-                            })
-                            .into_any_element(),
-                        None => theme::icon(glyph, "", palette.muted, 20., self.portal_icons),
-                    })
-                    .when(video, |tile| {
-                        tile.child(
-                            div()
-                                .absolute()
-                                .right(px(4.))
-                                .bottom(px(4.))
-                                .size(px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(black().opacity(0.62))
-                                .child(play_glyph(white(), 10.)),
-                        )
-                    });
-                row()
-                    .id(("rightbar-item", index))
-                    .w_full()
-                    .min_h(px(68.))
-                    .px(px(10.))
-                    .py(px(10.))
-                    .gap(px(12.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .bg(palette.ink.opacity(if selected { 0.07 } else { 0.025 }))
-                    .hover(|s| s.bg(palette.hover))
-                    .mb(px(6.))
-                    .children(probe::region(
-                        &self.probe,
-                        format!("rightbar-item-{index}"),
-                        None,
-                    ))
-                    .child(tile)
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(5.))
-                            .child(
-                                row_title(item.title.clone())
-                                    .text_size(crate::theme::scaled(14.5))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                muted(
-                                    if matches!(kind, "Image" | "Video")
-                                        && item.meta.starts_with("File")
-                                    {
-                                        format!("{kind} · in this chat")
-                                    } else {
-                                        item.meta.clone()
-                                    },
-                                    palette,
-                                )
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(1),
-                            ),
-                    )
-                    .on_click(
-                        cx.listener(move |app, _, _, cx| {
-                            app.select_right_artifact(item.clone(), cx)
-                        }),
-                    )
-            }))
-    }
-    pub(super) fn right_preview(
-        &self,
-        preview: &Preview,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let title = match preview {
-            Preview::Text { title, .. }
-            | Preview::Image { title, .. }
-            | Preview::Metric { title, .. }
-            | Preview::File { title, .. }
-            | Preview::Video { title, .. } => title,
-        };
-        let mut heading = row()
-            .px(px(20.))
-            .py(px(12.))
-            .gap(px(8.))
-            .flex_none()
-            .border_t_1()
-            .border_color(palette.line)
-            .child(
-                row_title(title.clone())
-                    .text_size(crate::theme::scaled(12.))
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
-        if let Preview::Text { text, .. } = preview {
-            let text = text.clone();
-            heading = heading.child(
-                button("rightbar-copy", "Copy", palette)
-                    .children(probe::region(&self.probe, "rightbar-copy", None))
-                    .text_size(crate::theme::scaled(12.))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
-                    }),
-            );
-        }
-        if !matches!(preview, Preview::File { .. }) {
-            if let Some(path) = self
-                .right_sidebar
-                .panels
-                .get(&self.active)
-                .and_then(|p| p.file_path.clone())
-            {
-                let reveal = path.clone();
-                heading = heading
-                    .child(
-                        button(
-                            "rightbar-open",
-                            if self.launch.remote.is_none() {
-                                "Open"
-                            } else {
-                                "Copy path"
-                            },
-                            palette,
-                        )
-                        .text_size(crate::theme::scaled(12.))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.launch.remote.is_some() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            } else {
-                                app.open_right_file(&path, false, cx);
-                            }
-                        })),
-                    )
-                    .when(self.launch.remote.is_none(), |h| {
-                        h.child(
-                            right_icon("rightbar-reveal", "folder", "Show in folder", palette, cx)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.open_right_file(&reveal, true, cx)
-                                })),
-                        )
-                    });
-            }
-        }
-        let body = match preview {
-            Preview::Text {
-                language,
-                lines,
-                diff,
-                note,
-                ..
-            } => {
-                let widest = lines
-                    .iter()
-                    .enumerate()
-                    .max_by_key(|(_, line)| line.len())
-                    .map(|(i, _)| i);
-                let lines = lines.clone();
-                let diff = *diff;
-                let language = language.clone();
-                column()
-                    .flex_1()
-                    .min_h_0()
-                    .when_some(note.clone(), |c, n| {
-                        c.child(
-                            muted(n, palette)
-                                .px(px(20.))
-                                .pb(px(8.))
-                                .text_size(crate::theme::scaled(11.)),
-                        )
-                    })
-                    .child(
-                        uniform_list(
-                            ("rightbar-preview", self.active as usize),
-                            lines.len(),
-                            move |range, _, _| {
-                                range
-                                    .map(|i| {
-                                        let line = &lines[i];
-                                        let (bg, ink) = if diff
-                                            && line.starts_with('+')
-                                            && !line.starts_with("+++")
-                                        {
-                                            (palette.online.opacity(0.06), palette.ink)
-                                        } else if diff
-                                            && line.starts_with('-')
-                                            && !line.starts_with("---")
-                                        {
-                                            (palette.error.opacity(0.06), palette.ink)
-                                        } else {
-                                            (
-                                                transparent_black(),
-                                                if diff && line.starts_with("@@") {
-                                                    palette.muted
-                                                } else {
-                                                    palette.ink
-                                                },
-                                            )
-                                        };
-                                        div()
-                                            .h(px(22.))
-                                            .px(px(20.))
-                                            .bg(bg)
-                                            .font_family("JetBrains Mono")
-                                            .text_size(crate::theme::scaled(11.))
-                                            .text_color(ink)
-                                            .whitespace_nowrap()
-                                            .child(highlight_line(line, &language, palette))
-                                    })
-                                    .collect()
-                            },
-                        )
-                        .with_width_from_item(widest)
-                        .with_horizontal_sizing_behavior(
-                            ListHorizontalSizingBehavior::Unconstrained,
-                        )
-                        .h_full()
-                        .min_h_0(),
-                    )
-                    .into_any_element()
-            }
-            Preview::Image { image, .. } => column()
-                .id("rightbar-image-preview")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(20.))
-                .children(probe::region(&self.probe, "rightbar-image", None))
-                .child(
-                    img(match image {
-                        ImageSource::Resource(Resource::Uri(uri)) => {
-                            crate::plugin_images::source(uri.to_string().into())
-                        }
-                        _ => image.clone(),
-                    })
-                    .id("artifact-picture")
-                    .cursor_pointer()
-                    .on_click(cx.listener({
-                        let source = image.clone();
-                        move |app, _, window, cx| match &source {
-                            ImageSource::Image(bytes) => {
-                                app.open_image_viewer("Image".into(), bytes.clone(), None, cx)
-                            }
-                            ImageSource::Resource(Resource::Uri(url)) => {
-                                if let Some(crate::transcript_selection::ViewImage(
-                                    name,
-                                    image,
-                                    frames,
-                                )) = crate::plugin_images::loaded(url.as_ref(), window, cx)
-                                {
-                                    app.open_image_viewer(name, image, Some(frames), cx);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }))
-                    .w_full()
-                    .object_fit(ObjectFit::Contain)
-                    .with_loading(move || {
-                        muted("Loading image…", palette)
-                            .text_size(crate::theme::scaled(12.))
-                            .into_any_element()
-                    })
-                    .with_fallback(move || {
-                        muted("Image unavailable. Select the artifact to retry.", palette)
-                            .text_size(crate::theme::scaled(12.))
-                            .into_any_element()
-                    })
-                    .rounded(px(8.)),
-                )
-                .into_any_element(),
-            Preview::Video { thumb, .. } => self.right_video(thumb, palette, cx),
-            Preview::Metric { value, .. } => div()
-                .p(px(20.))
-                .font_family("JetBrains Mono")
-                .text_size(crate::theme::scaled(22.))
-                .child(value.clone())
-                .into_any_element(),
-            Preview::File { path, .. } => {
-                let path = path.clone();
-                let reveal_path = path.clone();
-                let remote = self.launch.remote.is_some() && !path.starts_with("http");
-                row()
-                    .px(px(20.))
-                    .pb(px(16.))
-                    .gap(px(8.))
-                    .child(
-                        button(
-                            "rightbar-open-file",
-                            if remote { "Copy path" } else { "Open file" },
-                            palette,
-                        )
-                        .text_size(crate::theme::scaled(12.))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if remote {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            } else {
-                                app.open_right_file(&path, false, cx);
-                            }
-                        })),
-                    )
-                    .when(
-                        self.launch.remote.is_none() && !reveal_path.starts_with("http"),
-                        |r| {
-                            r.child(
-                                button("rightbar-reveal-file", "Show in folder", palette)
-                                    .text_size(crate::theme::scaled(12.))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.open_right_file(&reveal_path, true, cx)
-                                    })),
-                            )
-                        },
-                    )
-                    .into_any_element()
-            }
-        };
-        column()
-            .flex_1()
-            .min_h_0()
-            .children(probe::region(&self.probe, "rightbar-preview", None))
-            .child(heading)
-            .child(body)
-            .into_any_element()
-    }
-    /// The inline player: the frame (or poster) on a 16:9 screen, one
-    /// Play/Pause/Replay control and the elapsed clock. Never the file's bytes.
-    fn right_video(&self, thumb: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let panel = self.right_sidebar.panels.get(&self.active);
-        let video = panel.and_then(|p| p.video.as_ref());
-        let status = video.map_or(media::Status::Idle, |v| v.status().clone());
-        let frame = video.and_then(|v| v.frame()).cloned();
-        let poster = panel.and_then(|p| p.thumbs.ready(thumb)).cloned();
-        let elapsed = media::clock(video.map_or(0, |v| v.elapsed_ms()));
-        let active = matches!(status, media::Status::Playing | media::Status::Buffering);
-        let (label, control) = match &status {
-            media::Status::Playing | media::Status::Buffering => ("Pause", "rightbar-video-pause"),
-            media::Status::Ended => ("Replay", "rightbar-video-play"),
-            media::Status::Failed(_) => ("Retry", "rightbar-video-play"),
-            media::Status::Idle | media::Status::Paused => ("Play", "rightbar-video-play"),
-        };
-        let failed = matches!(status, media::Status::Failed(_));
-        let note = match status {
-            media::Status::Buffering => Some("Loading…".to_owned()),
-            media::Status::Ended => Some("Ended".to_owned()),
-            media::Status::Failed(reason) => Some(reason),
-            _ => None,
-        };
-        let no_sound = self
-            .right_sidebar
-            .speaker
-            .as_ref()
-            .and_then(|speaker| speaker.error());
-        let picture = match (frame, poster) {
-            (Some(frame), _) => img(frame)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            (None, Some(poster)) => img(poster)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            (None, None) => theme::icon("file", "", white().opacity(0.5), 24., self.portal_icons),
-        };
-        let mut screen = div()
-            .id("rightbar-video-screen")
+        button("sidebar-artifacts", "", palette)
             .relative()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.))
-            .overflow_hidden()
-            .bg(black())
-            .cursor_pointer()
-            .children(probe::region(&self.probe, "rightbar-video", None))
-            .when(video.is_some_and(|v| v.elapsed_ms() >= 1000), |screen| {
-                screen.children(probe::region(&self.probe, "rightbar-video-advanced", None))
-            })
-            .child(picture)
-            .when(!active, |screen| {
-                screen.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .size(px(44.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(black().opacity(0.55))
-                                .child(play_glyph(white(), 22.)),
-                        ),
-                )
-            })
-            .on_click(cx.listener(|app, _, window, cx| app.toggle_right_video(window, cx)));
-        screen.style().aspect_ratio = Some(16. / 9.);
-        column()
-            .id("rightbar-video-preview")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(px(20.))
-            .gap(px(10.))
-            .child(screen)
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(
-                        button(control, label, palette)
-                            .text_size(crate::theme::scaled(12.))
-                            .children(probe::region(&self.probe, control, None))
-                            .on_click(
-                                cx.listener(|app, _, window, cx| {
-                                    app.toggle_right_video(window, cx)
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family("JetBrains Mono")
-                            .text_size(crate::theme::scaled(12.))
-                            .text_color(palette.muted)
-                            .child(elapsed),
-                    )
-                    .children(note.map(|note| {
-                        muted(note, palette)
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(crate::theme::scaled(12.))
-                            .line_clamp(2)
-                            .when(failed, |note| note.text_color(palette.error))
-                    })),
+            .h(px(32.))
+            .gap(px(12.))
+            .px(px(12.))
+            .children(probe::region(&self.probe, "sidebar-artifacts", None))
+            .child(icons::icon("image", palette.muted, 16.))
+            .child(div().flex_1().child("Artifacts"))
+            .when(
+                matches!(self.visible_page(), Some(Page::Artifacts | Page::Results)),
+                |row| row.bg(palette.selected),
             )
-            .children(no_sound.map(|reason| {
-                muted(format!("Playing without sound · {reason}"), palette)
-                    .text_size(crate::theme::scaled(11.))
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.show(super::Overlay::Page(Page::Artifacts), window, cx);
             }))
-            .into_any_element()
     }
-}
 
-/// A filled play triangle (the icon set has none), drawn to fill its box.
-fn play_glyph(color: Hsla, size: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let mut path = PathBuilder::fill();
-            path.move_to(point(px(x + w * 0.28), px(y + h * 0.18)));
-            path.line_to(point(px(x + w * 0.84), px(y + h * 0.5)));
-            path.line_to(point(px(x + w * 0.28), px(y + h * 0.82)));
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
+    pub(crate) fn artifacts_loaded(&self) -> bool {
+        self.artifacts.gallery.loaded()
+    }
+
+    pub(super) fn open_artifacts(&mut self, cx: &mut Context<Self>) {
+        let read = self.artifacts.gallery.read_newest();
+        self.read_artifacts(read, cx);
+    }
+
+    fn read_artifacts(&mut self, read: Option<(u64, ListArtifacts)>, cx: &mut Context<Self>) {
+        let Some((token, read)) = read else {
+            return;
+        };
+        if !self.call(Operation::Artifacts(token), read, cx) {
+            self.artifacts
+                .gallery
+                .finish(token, Err("offline".into()), Instant::now());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn artifacts_response(&mut self, token: u64, reply: Reply, cx: &mut Context<Self>) {
+        self.artifacts
+            .gallery
+            .finish(token, reply.decode::<ListArtifacts>(), Instant::now());
+        cx.notify();
+    }
+
+    /// While the page is open: what threads made since.
+    pub(super) fn artifacts_poll(&mut self, cx: &mut Context<Self>) {
+        if self.visible_page() == Some(Page::Artifacts) {
+            let read = self.artifacts.gallery.read_due(Instant::now());
+            self.read_artifacts(read, cx);
+        }
+    }
+
+    fn artifacts_typed(&mut self, cx: &mut Context<Self>) {
+        let editor = self.artifacts.search.read(cx);
+        if editor.is_composing() || editor.text.trim() == self.artifacts.gallery.query() {
+            return;
+        }
+        self.artifacts.typed += 1;
+        let typed = self.artifacts.typed;
+        cx.spawn(async move |app, cx| {
+            cx.background_executor().timer(SEARCH_AFTER).await;
+            let _ = app.update(cx, |app, cx| {
+                if app.artifacts.typed == typed {
+                    app.choose_artifacts(app.artifacts.gallery.kind(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn choose_artifacts(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
+        let query = self.artifacts.search.read(cx).text.trim().to_owned();
+        if self.artifacts.gallery.choose(kind, &query) {
+            self.artifacts.scroll.set_offset(Point::default());
+            self.open_artifacts(cx);
+        }
+    }
+
+    /// The cards on screen: read their pictures, let go of far ones, and read on near the end.
+    fn artifacts_seen(&mut self, seen: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let page = &mut self.artifacts;
+        let items = page.gallery.items();
+        let near_end = seen.end + seen.len() >= items.len();
+        let mut reading = page
+            .pictures
+            .values()
+            .filter(|picture| matches!(picture, Picture::Reading))
+            .count();
+        let mut wanted = Vec::new();
+        for item in items.get(seen.clone()).unwrap_or_default() {
+            if reading < READS && pictured(item) && !page.pictures.contains_key(&item.id) {
+                reading += 1;
+                wanted.push(item.clone());
             }
-        },
-    )
-    .size(px(size))
-}
-
-pub(super) fn text_preview(
-    title: String,
-    language: String,
-    text: String,
-    diff: bool,
-    note: Option<String>,
-) -> Preview {
-    let mut end = text.len().min(512 * 1024);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let note = if end < text.len() {
-        Some("Showing first 512 KB · Copy includes the full text".into())
-    } else {
-        note
-    };
-    let lines = Arc::new(text[..end].lines().map(str::to_owned).collect());
-    Preview::Text {
-        title,
-        language,
-        text: Arc::new(text),
-        lines,
-        diff,
-        note,
-    }
-}
-pub(super) fn shortened(path: &str) -> String {
-    let parts = path
-        .trim_end_matches('/')
-        .rsplit('/')
-        .take(2)
-        .collect::<Vec<_>>();
-    format!(
-        "…/{}",
-        parts.into_iter().rev().collect::<Vec<_>>().join("/")
-    )
-}
-pub(super) fn data_image(url: &str) -> Option<ImageSource> {
-    crate::transcript_media::data_image(url).map(ImageSource::Image)
-}
-fn highlight_line(line: &str, language: &str, palette: Palette) -> StyledText {
-    let mut highlights = Vec::new();
-    if language != "diff" {
-        let comment = line.find("//").or_else(|| {
-            (language == "python" || language == "sh")
-                .then(|| line.find('#'))
-                .flatten()
-        });
-        if let Some(start) = comment {
-            highlights.push((
-                start..line.len(),
-                HighlightStyle {
-                    color: Some(palette.muted),
-                    ..Default::default()
-                },
-            ));
-        } else {
-            for (start, word) in line.unicode_word_indices() {
-                if [
-                    "fn", "let", "pub", "use", "const", "struct", "impl", "return", "def",
-                    "import", "from", "class", "if", "else", "true", "false", "None", "Some",
-                ]
-                .contains(&word)
-                {
-                    highlights.push((
-                        start..start + word.len(),
-                        HighlightStyle {
-                            color: Some(palette.brand_ink),
-                            ..Default::default()
-                        },
-                    ));
+        }
+        let shown = page
+            .pictures
+            .values()
+            .filter(|picture| matches!(picture, Picture::Shown(_)))
+            .count();
+        if shown > KEPT {
+            let middle = seen.start + seen.len() / 2;
+            let place = items
+                .iter()
+                .enumerate()
+                .map(|(at, item)| (item.id.as_str(), at.abs_diff(middle)))
+                .collect::<HashMap<_, _>>();
+            let mut far = page
+                .pictures
+                .iter()
+                .filter(|(_, picture)| matches!(picture, Picture::Shown(_)))
+                .map(|(id, _)| {
+                    (
+                        place.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                        id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            far.sort_unstable_by(|a, b| b.cmp(a));
+            for (_, id) in far.into_iter().take(shown - KEPT) {
+                if let Some(Picture::Shown(image)) = page.pictures.remove(&id) {
+                    if let Some(frame) = image.clone().get_render_image(window, cx) {
+                        let _ = window.drop_image(frame);
+                    }
+                    image.remove_asset(cx);
                 }
             }
         }
+        for item in wanted {
+            let read = ReadMedia {
+                path: item.path,
+                session_id: item.session_id,
+                preview: MediaPreview::Card,
+                second: 0,
+            };
+            if !self.call(Operation::ArtifactPicture(item.id.clone()), read, cx) {
+                break;
+            }
+            self.artifacts.pictures.insert(item.id, Picture::Reading);
+        }
+        if near_end {
+            let read = self.artifacts.gallery.read_older();
+            self.read_artifacts(read, cx);
+        }
     }
-    StyledText::new(line.to_owned()).with_highlights(highlights)
-}
 
-#[cfg(test)]
-mod tests {
-    use super::{Preview, text_preview};
+    pub(super) fn artifact_picture(&mut self, id: String, reply: Reply, cx: &mut Context<Self>) {
+        let picture = reply
+            .decode::<ReadMedia>()
+            .ok()
+            .and_then(|reply| reply.data_url)
+            .and_then(|url| crate::transcript_media::data_image(&url))
+            .map_or(Picture::Missing, Picture::Shown);
+        self.artifacts.pictures.insert(id, picture);
+        cx.notify();
+    }
 
-    #[test]
-    fn bounded_unicode_preview_keeps_the_full_clipboard_text() {
-        let text = "é".repeat(300_000);
-        let Preview::Text {
-            text: copy,
-            lines,
-            note,
-            ..
-        } = text_preview(
-            "Large text".into(),
-            "text".into(),
-            text.clone(),
-            false,
-            None,
-        )
-        else {
-            panic!("expected text preview")
+    fn open_made(&mut self, item: &Artifact, cx: &mut Context<Self>) {
+        if is_url(&item.path) {
+            cx.open_url(&item.path);
+        } else if opens_in_app(&item.path) {
+            self.file_verb(self.active, item.path.clone(), FileVerb::OpenWithApp, cx);
+        } else {
+            self.open_stored_file(
+                item.path.clone(),
+                item.title.clone(),
+                item.session_id.clone(),
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn artifacts_panel(
+        &self,
+        width: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let gallery = &self.artifacts.gallery;
+        let grid = page_ui::columns(width, 3);
+        let title = row()
+            .gap(px(12.))
+            .child(page_ui::page_title("Artifacts"))
+            .when(gallery.gathering(), |row| {
+                row.child(page_ui::small("Gathering from past threads…", palette))
+            })
+            .child(self.hub_button(
+                "artifacts-recap",
+                "Daily recap",
+                true,
+                palette,
+                |app, window, cx| app.show(super::Overlay::Page(Page::Results), window, cx),
+                cx,
+            ));
+        let retry = |cx: &mut Context<Self>| {
+            self.hub_button(
+                "artifacts-retry",
+                "Try again",
+                self.boot == Boot::Ready,
+                palette,
+                |app, _, cx| app.open_artifacts(cx),
+                cx,
+            )
+            .into_any_element()
         };
-        assert_eq!(copy.as_str(), text);
-        assert!(lines.iter().map(String::len).sum::<usize>() <= 512 * 1024);
-        assert!(note.unwrap().contains("full text"));
+        let failed = gallery.failed().map(|reason| {
+            if reason.contains("unknown method") {
+                "Update the gateway to see artifacts here"
+            } else {
+                "Could not load artifacts"
+            }
+        });
+        let page = column()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(page_ui::page_header(title))
+            .child(page_ui::page_header(self.artifacts_filter(palette, cx)));
+        if gallery.items().is_empty() {
+            let body = if let Some(failed) = failed {
+                page_ui::blank(failed, None, Some(retry(cx)), palette)
+            } else if !gallery.loaded() || gallery.gathering() {
+                page_ui::skeleton(grid, palette)
+            } else if gallery.query().is_empty() {
+                page_ui::blank(
+                    "Nothing here yet",
+                    Some("Images, web apps, reports and files your threads make show up here."),
+                    None,
+                    palette,
+                )
+            } else {
+                page_ui::blank("No matching artifacts", None, None, palette)
+            };
+            return page.child(page_ui::page_scroll("artifacts-blank", body));
+        }
+        let per_row = usize::from(grid);
+        let rows = gallery.items().len().div_ceil(per_row);
+        page.when_some(failed, |page, failed| {
+            page.child(page_ui::page_header(page_ui::notice(
+                failed,
+                Some(retry(cx)),
+                palette,
+            )))
+        })
+        .child(
+            div().flex_1().min_h_0().child(Scrollbar::uniform(
+                "artifacts-scroll",
+                &self.artifacts.scroll,
+                palette,
+                uniform_list(
+                    "artifacts-grid",
+                    rows,
+                    cx.processor(move |app: &mut Self, lines: Range<usize>, window, cx| {
+                        let count = app.artifacts.gallery.items().len();
+                        let seen =
+                            (lines.start * per_row).min(count)..(lines.end * per_row).min(count);
+                        if !seen.is_empty() {
+                            cx.defer_in(window, move |app, window, cx| {
+                                app.artifacts_seen(seen, window, cx);
+                            });
+                        }
+                        lines
+                            .map(|line| app.artifacts_row(line, per_row, palette, cx))
+                            .collect()
+                    }),
+                )
+                .size_full(),
+            )),
+        )
+    }
+
+    /// What to show, and the search field.
+    fn artifacts_filter(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        crate::ui::tint_editor(&self.artifacts.search, palette, cx);
+        let gallery = &self.artifacts.gallery;
+        let kinds = std::iter::once(None).chain(Kind::ALL.map(Some));
+        row()
+            .gap(px(4.))
+            .flex_wrap()
+            .children(kinds.enumerate().map(|(index, kind)| {
+                let selected = gallery.kind() == kind;
+                let count = gallery.count(kind);
+                button(("artifacts-kind", index), kind_label(kind), palette)
+                    .relative()
+                    .h(px(32.))
+                    .px(px(12.))
+                    .gap(px(6.))
+                    .rounded(px(8.))
+                    .text_size(scaled(13.))
+                    .when(selected, |tab| tab.bg(palette.selected))
+                    .when(count > 0, |tab| {
+                        tab.child(page_ui::small(count.to_string(), palette))
+                    })
+                    .children(probe::region(
+                        &self.probe,
+                        format!("artifacts-kind-{index}"),
+                        None,
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| app.choose_artifacts(kind, cx)))
+            }))
+            .child(div().flex_1())
+            .child(
+                row()
+                    .id("artifacts-search")
+                    .relative()
+                    .w(px(220.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .bg(palette.ink.opacity(if palette.dark { 0.05 } else { 0.04 }))
+                    .children(probe::region(&self.probe, "artifacts-search", None))
+                    .child(icons::icon("search", palette.muted, 14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .child(self.artifacts.search.clone()),
+                    ),
+            )
+    }
+
+    fn artifacts_row(
+        &self,
+        line: usize,
+        per_row: usize,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let items = self.artifacts.gallery.items();
+        let cells = (line * per_row..(line + 1) * per_row).map(|index| {
+            div().flex().flex_col().flex_1().min_w_0().children(
+                items
+                    .get(index)
+                    .map(|item| self.artifact_card(item, index, palette, cx)),
+            )
+        });
+        page_ui::page_line(
+            div()
+                .flex()
+                .gap(px(page_ui::GAP))
+                .pb(px(page_ui::GAP))
+                .children(cells.collect::<Vec<_>>()),
+        )
+    }
+
+    fn artifact_card(
+        &self,
+        item: &Artifact,
+        index: usize,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let source: Option<ImageSource> = match self.artifacts.pictures.get(&item.id) {
+            Some(Picture::Shown(image)) => Some(image.clone().into()),
+            _ if item.kind == Kind::Image && item.path.starts_with("https://") => {
+                Some(SharedUri::from(item.path.clone()).into())
+            }
+            _ => None,
+        };
+        let age = project_board::age(project_board::now() - item.created_at as i64);
+        let (open, menu) = (item.clone(), item.path.clone());
+        let (session, thread) = (item.session_id.clone(), item.thread.clone());
+        page_ui::card_button(SharedString::from(format!("artifact-{}", item.id)), palette)
+            .h(px(CARD))
+            .flex_none()
+            .p(px(0.))
+            .overflow_hidden()
+            .children(probe::region(
+                &self.probe,
+                format!("artifact-card-{index}"),
+                Some(probe::Control {
+                    role: "button",
+                    name: item.title.clone(),
+                    focus: self.focus.clone(),
+                    disabled: false,
+                }),
+            ))
+            .child(
+                div()
+                    .h(px(PICTURE))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // A cover-fitted image paints past its box: without this a tall one hides the title.
+                    .overflow_hidden()
+                    .rounded_t(px(11.))
+                    .bg(palette.ink.opacity(if palette.dark { 0.04 } else { 0.03 }))
+                    .child(match source {
+                        Some(source) => img(source)
+                            .size_full()
+                            .rounded_t(px(11.))
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element(),
+                        None => icons::icon(kind_icon(item.kind), palette.ink.opacity(0.35), 32.)
+                            .into_any_element(),
+                    }),
+            )
+            .child(
+                column()
+                    .px(px(12.))
+                    .pt(px(10.))
+                    .gap(px(2.))
+                    .min_w_0()
+                    .child(
+                        row()
+                            .text_size(scaled(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(row_title(item.title.clone())),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .text_size(scaled(12.))
+                            .text_color(palette.muted)
+                            .child(
+                                row()
+                                    .id(("artifact-thread", index))
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .py(px(2.))
+                                    .cursor_pointer()
+                                    .hover(move |link| link.text_color(palette.ink))
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("artifact-thread-{index}"),
+                                        None,
+                                    ))
+                                    .child(row_title(item.thread.clone()))
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        cx.stop_propagation();
+                                        app.open_stored(
+                                            session.clone(),
+                                            thread.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(muted(age, palette).text_size(scaled(12.)).flex_none()),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    app.open_file_menu(app.active, menu.clone(), event.position, false, cx);
+                }),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| app.open_made(&open, cx)))
     }
 }

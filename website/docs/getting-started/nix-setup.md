@@ -24,7 +24,7 @@ Hermes Agent ships a Nix flake, a NixOS module, and a Home Manager module.
 :::info What's different from the standard install
 The `curl | bash` installer manages Python, Node, and dependencies itself. The Nix flake replaces all of that — every Python dependency is a Nix derivation built by [uv2nix](https://github.com/pyproject-nix/uv2nix), and runtime tools (Node.js, git, ripgrep, ffmpeg) are wrapped into the binary's PATH. There is no runtime pip, no venv activation, no `npm install`.
 
-**For non-NixOS users**, this only changes the install step. Everything after (`hermes setup`, `hermes gateway install`, config editing) works identically to the standard install.
+**For non-NixOS users**, this only changes the install step. Everything after (`pantheon setup`, `pantheon gateway install`, config editing) works identically to the standard install.
 
 **For NixOS module users**, the entire lifecycle is different: configuration lives in `configuration.nix`, secrets go through sops-nix/agenix, the service is a systemd unit, and CLI config commands are blocked. You manage hermes the same way you manage any other NixOS service.
 :::
@@ -74,11 +74,11 @@ nix run github:NousResearch/hermes-agent -- --tui
 
 # or install it in your profile
 nix profile install github:NousResearch/hermes-agent
-hermes setup
-hermes --tui
+pantheon setup
+pantheon --tui
 ```
 
-After `nix profile install`, `hermes`, `hermes-agent`, and `hermes-acp` are on your PATH. From here, the workflow is identical to the [standard installation](./installation.md) — `hermes setup` walks you through provider selection, `hermes gateway install` sets up a launchd (macOS) or systemd user service, and config lives in `~/.hermes/`.
+After `nix profile install`, `hermes`, `hermes-agent`, and `hermes-acp` are on your PATH. From here, the workflow is identical to the [standard installation](./installation.md) — `pantheon setup` walks you through provider selection, `pantheon gateway install` sets up a launchd (macOS) or systemd user service, and config lives in `~/.hermes/`.
 
 :::warning Messaging platforms (Discord, Telegram, Slack)
 The default package includes ALL libraries hermes-agent might need. if you want a smaller variant, check the other flake outputs. 
@@ -160,15 +160,15 @@ services.hermes-agent.environmentFiles = [ "/var/lib/hermes/env" ];
 :::
 
 :::tip addToSystemPackages
-Setting `addToSystemPackages = true` does two things: puts the `hermes` CLI on your system PATH **and** sets `HERMES_HOME` system-wide so the interactive CLI shares state (sessions, skills, cron) with the gateway service. Without it, running `hermes` in your shell creates a separate `~/.hermes/` directory.
+Setting `addToSystemPackages = true` does two things: puts the `pantheon` CLI on your system PATH **and** sets `HERMES_HOME` system-wide so the interactive CLI shares state (sessions, skills, cron) with the gateway service. Without it, running `pantheon` in your shell creates a separate `~/.hermes/` directory.
 :::
 
 ### Container-aware CLI
 
 :::info
-When `container.enable = true` and `addToSystemPackages = true`, **every** `hermes` command on the host automatically routes into the managed container. This means your interactive CLI session runs inside the same environment as the gateway service — with access to all container-installed packages and tools.
+When `container.enable = true` and `addToSystemPackages = true`, **every** `pantheon` command on the host automatically routes into the managed container. This means your interactive CLI session runs inside the same environment as the gateway service — with access to all container-installed packages and tools.
 
-- The routing is transparent: `hermes chat`, `hermes sessions list`, `hermes --version`, etc. all exec into the container under the hood
+- The routing is transparent: `pantheon chat`, `pantheon sessions list`, `pantheon --version`, etc. all exec into the container under the hood
 - All CLI flags are forwarded as-is
 - If the container isn't running, the CLI retries briefly (5s with a spinner for interactive use, 10s silently for scripts) then fails with a clear error — no silent fallback
 - For developers working on the hermes codebase, set `HERMES_DEV=1` to bypass container routing and run the local checkout directly
@@ -197,7 +197,7 @@ security.sudo.extraRules = [{
 }];
 ```
 
-The CLI auto-detects when sudo is needed and uses it transparently. Without this, you'll need to run `sudo hermes chat` manually.
+The CLI auto-detects when sudo is needed and uses it transparently. Without this, you'll need to run `sudo pantheon chat` manually.
 :::
 
 ### Verify It Works
@@ -212,8 +212,8 @@ systemctl status hermes-agent
 journalctl -u hermes-agent -f
 
 # If addToSystemPackages is true, test the CLI
-hermes --version
-hermes config       # shows the generated config
+pantheon --version
+pantheon config       # shows the generated config
 ```
 
 ### Choosing a Deployment Mode
@@ -551,11 +551,11 @@ The first OAuth authorization requires a browser-based consent flow. In a headle
 ```bash
 # Container mode
 docker exec -it hermes-agent \
-  hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+  pantheon mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
 
 # Native mode
 sudo -u hermes HERMES_HOME=/var/lib/hermes/.hermes \
-  hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+  pantheon mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
 ```
 
 The container uses `--network=host`, so the OAuth callback listener on `127.0.0.1` is reachable from the host browser.
@@ -563,7 +563,7 @@ The container uses `--network=host`, so the OAuth callback listener on `127.0.0.
 **Option B: Pre-seed tokens** — complete the flow on a workstation, then copy tokens:
 
 ```bash
-hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+pantheon mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
 scp ~/.hermes/mcp-tokens/my-oauth-server{,.client}.json \
     server:/var/lib/hermes/.hermes/mcp-tokens/
 # Ensure: chown hermes:hermes, chmod 0600
@@ -599,16 +599,16 @@ When hermes runs via the NixOS module, the following CLI commands are **blocked*
 
 | Blocked command | Why |
 |---|---|
-| `hermes setup` | Config is declarative — edit `settings` in your Nix config |
-| `hermes config edit` | Config is generated from `settings` |
-| `hermes config set <key> <value>` | Config is generated from `settings` |
-| `hermes gateway install` | The systemd service is managed by NixOS |
-| `hermes gateway uninstall` | The systemd service is managed by NixOS |
+| `pantheon setup` | Config is declarative — edit `settings` in your Nix config |
+| `pantheon config edit` | Config is generated from `settings` |
+| `pantheon config set <key> <value>` | Config is generated from `settings` |
+| `pantheon gateway install` | The systemd service is managed by NixOS |
+| `pantheon gateway uninstall` | The systemd service is managed by NixOS |
 
 This prevents drift between what Nix declares and what's on disk. Detection uses two signals:
 
 1. **The `HERMES_MANAGED` environment variable.** The service sets it, and the gateway process reads it.
-2. **The `.managed` marker file** in `HERMES_HOME`. The activation script writes it, and an interactive shell reads it. Thus the CLI also blocks a command such as `docker exec -it hermes-agent hermes config set ...`.
+2. **The `.managed` marker file** in `HERMES_HOME`. The activation script writes it, and an interactive shell reads it. Thus the CLI also blocks a command such as `docker exec -it hermes-agent pantheon config set ...`.
 
 Both signals hold the name of the system that manages the install. Thus the refusal names the correct rebuild command. The NixOS module gives `sudo nixos-rebuild switch`. The Home Manager module gives `home-manager switch`.
 
@@ -677,7 +677,7 @@ macOS has no equivalent option. A `launchd` agent with `RunAtLoad` starts at log
 
 ### Running the Desktop / Dashboard Backend
 
-`gateway.enable` runs the messaging gateway for Telegram, Discord, Slack and the other platforms. A Hermes Desktop **remote** connection and the web dashboard connect to a *different* process, which is `hermes serve` or `hermes dashboard`. (A Desktop running on the same host attaches to the gateway itself via `hermes gateway ensure`.) `backend.mode` runs that process with the gateway:
+`gateway.enable` runs the messaging gateway for Telegram, Discord, Slack and the other platforms. A Hermes Desktop **remote** connection and the web dashboard connect to a *different* process, which is `pantheon serve` or `pantheon dashboard`. (A Desktop running on the same host attaches to the gateway itself via `pantheon gateway ensure`.) `backend.mode` runs that process with the gateway:
 
 ```nix
 {
@@ -714,11 +714,11 @@ The package ships the [Webapp](../user-guide/desktop.md#use-the-desktop-workspac
 }
 ```
 
-Open it with `hermes webapp`. A non-loopback `host` or a `public_url` needs one of the [Webapp sign-in providers](../user-guide/features/webapp-auth.md). `nix build .#webapp` builds the bundle on its own. The wrapper points `HERMES_WEBAPP_DIST` at it, so `hermes webapp --force-build` has nothing to rebuild and says so.
+Open it with `pantheon webapp`. A non-loopback `host` or a `public_url` needs one of the [Webapp sign-in providers](../user-guide/features/webapp-auth.md). `nix build .#webapp` builds the bundle on its own. The wrapper points `HERMES_WEBAPP_DIST` at it, so `pantheon webapp --force-build` has nothing to rebuild and says so.
 
 ### Moving the Backend to the Gateway {#moving-the-backend-to-the-gateway}
 
-The `hermes-backend` unit (or launchd agent) that `backend.mode` runs is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the backend's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this on Nix: the unit is generated by Nix and the configuration is declarative (`hermes config set` is [blocked](#managed-mode)), so it exits 6 (also with `--detach`, which starts nothing) and changes nothing; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. Make the change in your Nix configuration instead. Turn the backend off and give its address to the Webapp:
+The `hermes-backend` unit (or launchd agent) that `backend.mode` runs is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the backend's address instead, so every chat runs in the gateway. `pantheon gateway migrate --backends --apply` does not do this on Nix: the unit is generated by Nix and the configuration is declarative (`pantheon config set` is [blocked](#managed-mode)), so it exits 6 (also with `--detach`, which starts nothing) and changes nothing; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. Make the change in your Nix configuration instead. Turn the backend off and give its address to the Webapp:
 
 ```nix
 {
@@ -751,7 +751,7 @@ home-manager switch
 launchctl kickstart -k gui/$(id -u)/org.nix-community.home.hermes-agent
 ```
 
-Check it with `hermes webapp --status` (a gateway that has just restarted takes a few seconds to serve the address: if it prints "The gateway is not running", wait 5 seconds and run it again) and `hermes gateway migrate --backends --dry-run` (no backend left), then open the old address in a browser (the public `https://` one when there is one) and sign in.
+Check it with `pantheon webapp --status` (a gateway that has just restarted takes a few seconds to serve the address: if it prints "The gateway is not running", wait 5 seconds and run it again) and `pantheon gateway migrate --backends --dry-run` (no backend left), then open the old address in a browser (the public `https://` one when there is one) and sign in.
 
 - **A public address.** A backend reached through a proxy or tunnel at its own `https://` hostname has that address in `HERMES_DASHBOARD_PUBLIC_URL` or `settings.dashboard.public_url`. The Webapp reads neither: it builds its sign-in callback on `webapp.public_url`. When `settings.webapp.public_url` is unset, set it to the address the backend actually used, the first of these that is an `http://` or `https://` URL (a blank or malformed value is skipped): `HERMES_DASHBOARD_PUBLIC_URL` (from `environment` or `environmentFiles`, which the module writes into the Hermes home's `.env`), then `settings.dashboard.public_url`. `settings.dashboard.trusted_proxies` already applies to the Webapp.
 
@@ -772,8 +772,8 @@ journalctl --user -u hermes-agent -f
 launchctl list | grep hermes
 tail -f ~/Library/Logs/hermes-agent.log
 
-hermes --version
-hermes config     # shows the configuration that Nix wrote
+pantheon --version
+pantheon config     # shows the configuration that Nix wrote
 ```
 
 ---
@@ -840,7 +840,7 @@ The `preStart` script creates a GC root at `${stateDir}/.gc-root` pointing to th
 
 ## Plugins
 
-The NixOS module supports declarative plugin installation — no imperative `hermes plugins install` needed.
+The NixOS module supports declarative plugin installation — no imperative `pantheon plugins install` needed.
 
 ### Directory Plugins (`extraPlugins`)
 
@@ -880,7 +880,7 @@ services.hermes-agent.extraPythonPackages = [
 ];
 ```
 
-The package and its Python dependencies join the sealed venv, so Hermes imports them however it is started, and `hermes plugins enable` admits a plugin that needs them. `importlib.metadata` discovers the entry point at session start. A package that ships a distribution the venv already has fails the build: remove it from `extraPythonPackages`.
+The package and its Python dependencies join the sealed venv, so Hermes imports them however it is started, and `pantheon plugins enable` admits a plugin that needs them. `importlib.metadata` discovers the entry point at session start. A package that ships a distribution the venv already has fails the build: remove it from `extraPythonPackages`.
 
 ### Optional Dependency Groups (`extraDependencyGroups`)
 
@@ -914,7 +914,7 @@ requirements can still fail that resolution. The table lists common groups;
 | `firecrawl` | Firecrawl web search |
 | `fal` | FAL image generation |
 
-Memory providers that live in the [plugin catalog](../user-guide/features/plugins.md) rather than in the Hermes tree (e.g. Hindsight) are not extras. Install them like any catalog plugin with `hermes plugins install hindsight`, or declaratively via [`extraPlugins`](#directory-plugins-extraplugins) pointing at the plugin's source tree.
+Memory providers that live in the [plugin catalog](../user-guide/features/plugins.md) rather than in the Hermes tree (e.g. Hindsight) are not extras. Install them like any catalog plugin with `pantheon plugins install hindsight`, or declaratively via [`extraPlugins`](#directory-plugins-extraplugins) pointing at the plugin's source tree.
 
 The same goes for Google Meet: the `google-meet` extra no longer exists, so drop it from `extraDependencyGroups`. Meet support is the [`google-meet`](https://github.com/NousResearch/hermes-official-plugins/tree/main/google-meet) catalog plugin, which brings its own Python dependencies (Playwright, `websockets`). On Nix the plugin source alone does not bring them: add the plugin through [`extraPlugins`](#directory-plugins-extraplugins) and Playwright through `extraPythonPackages` (`websockets` already ships with Hermes), e.g. `extraPythonPackages = with config.services.hermes-agent.package.python.pkgs; [ playwright ];`.
 
@@ -986,7 +986,7 @@ and it needs no `PYTHONPATH`. It does not install
 Python dependencies into a repository-local `.venv`. The shell also provides
 Node.js and runtime tools. Its pnpm hook refreshes JS workspaces when their inputs change.
 
-The shell does not change which `hermes` runs. `hermes` stays your installed Hermes, so you
+The shell does not change which `pantheon` runs. `pantheon` stays your installed Hermes, so you
 can keep using it while you work on the checkout. `hermes-checkout` runs this checkout's code
 and takes the same arguments. Give it a separate `HERMES_HOME` when a change touches stored
 state, because both commands read the same one by default.
@@ -1014,7 +1014,7 @@ direnv allow    # one-time
 The flake builds every JavaScript surface from one fixed-output pnpm store whose
 hash is in `nix/pnpm-deps-hash`. A `pnpm-lock.yaml` change that adds, removes or
 re-resolves a package changes that hash, and every frontend build fails with a
-hash mismatch until it is updated. `hermes pm update --pnpm`, a plain
+hash mismatch until it is updated. `pantheon pm update --pnpm`, a plain
 `pnpm install` and the `nix develop` shell hook rewrite the lockfile but not the
 hash. From the checkout, run:
 
@@ -1049,10 +1049,10 @@ nix build .#checks.x86_64-linux.config-roundtrip    # merge script preserves use
 
 | Check | What it tests |
 |---|---|
-| `package-contents` | `hermes` and `hermes-agent` binaries exist and `hermes --version` runs |
+| `package-contents` | `hermes` and `hermes-agent` binaries exist and `pantheon --version` runs |
 | `entry-points-sync` | Every `[project.scripts]` entry in `pyproject.toml` has a wrapped binary in the Nix package |
-| `cli-commands` | `hermes --help` exposes `gateway` and `config` subcommands |
-| `managed-guard` | `HERMES_MANAGED=true hermes config set ...` prints the NixOS error |
+| `cli-commands` | `pantheon --help` exposes `gateway` and `config` subcommands |
+| `managed-guard` | `HERMES_MANAGED=true pantheon config set ...` prints the NixOS error |
 | `bundled-skills` | Skills directory exists, contains SKILL.md files, `HERMES_BUNDLED_SKILLS` is set in wrapper |
 | `config-roundtrip` | 7 merge scenarios: fresh install, Nix override, user key preservation, mixed merge, MCP additive merge, nested deep merge, idempotency |
 
@@ -1073,7 +1073,7 @@ nix build .#checks.x86_64-linux.config-roundtrip    # merge script preserves use
 | `createUser` | `bool` | `true` | Auto-create user/group |
 | `stateDir` | `str` | `"/var/lib/hermes"` | State directory (`HERMES_HOME` parent) |
 | `workingDirectory` | `str` | `"${stateDir}/workspace"` | Agent working directory |
-| `addToSystemPackages` | `bool` | `false` | Add `hermes` CLI to system PATH and set `HERMES_HOME` system-wide |
+| `addToSystemPackages` | `bool` | `false` | Add `pantheon` CLI to system PATH and set `HERMES_HOME` system-wide |
 
 ### Configuration
 
@@ -1119,7 +1119,7 @@ nix build .#checks.x86_64-linux.config-roundtrip    # merge script preserves use
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `extraArgs` | `listOf str` | `[]` | Extra args for `hermes gateway` |
+| `extraArgs` | `listOf str` | `[]` | Extra args for `pantheon gateway` |
 | `extraPackages` | `listOf package` | `[]` | Extra packages available to the agent. Added to the hermes user's per-user profile so terminal commands, skills, and cron jobs all see them |
 | `extraPlugins` | `listOf package` | `[]` | Directory plugin packages to symlink into `$HERMES_HOME/plugins/`. Each must contain `plugin.yaml` |
 | `extraPythonPackages` | `listOf package` | `[]` | Python packages added to the sealed venv for entry-point plugin discovery. Use the selected package’s `python.pkgs` |
@@ -1127,7 +1127,7 @@ nix build .#checks.x86_64-linux.config-roundtrip    # merge script preserves use
 | `restart` | `str` | `"always"` | The systemd `Restart=` policy. macOS does not use it. |
 | `restartSec` | `int` | `5` | The systemd `RestartSec=` value. macOS does not use it. |
 
-### Backend (`hermes serve` / `hermes dashboard`)
+### Backend (`pantheon serve` / `pantheon dashboard`)
 
 This option runs the process that a remote Hermes Desktop connection and the web dashboard connect to, with the gateway. You cannot use it with `container.enable`.
 
@@ -1154,7 +1154,7 @@ daemons. `programs.hermes-agent` installs what you use, and reads
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enable` | `bool` | `false` | Add the `hermes` CLI to `home.packages`, and export `HERMES_HOME` for your shells |
+| `enable` | `bool` | `false` | Add the `pantheon` CLI to `home.packages`, and export `HERMES_HOME` for your shells |
 | `package` | `package` | `services.hermes-agent.package` | The package to install. The default applies `extraPythonPackages` and `extraDependencyGroups` from the services, so both are one build. |
 | `desktop.enable` | `bool` | `false` | Add the Hermes Desktop application, with a launcher entry on Linux |
 | `desktop.package` | `package` | `package.hermesDesktop` | The desktop package. The default follows `package`, so the application and the services run one Hermes runtime. |
@@ -1333,7 +1333,7 @@ nix-store --query --roots $(docker exec hermes-agent readlink /data/current-pack
 | `Cannot save configuration: managed by NixOS` | CLI guards active | Edit `configuration.nix` and `nixos-rebuild switch` |
 | `No adapter available for discord` (or telegram/slack) | Messaging deps missing from the sealed Nix venv | Install `#messaging` variant: `nix profile install ...#messaging`. For NixOS module: `extraDependencyGroups = [ "messaging" ]`. Read `journalctl -u hermes-agent` for `InstallError` or `requirements not met` and the underlying cause. |
 | Container recreated unexpectedly | `extraVolumes`, `extraOptions`, or `image` changed | Expected — writable layer resets. Reinstall packages or use a custom image |
-| `hermes --version` shows old version | Container not restarted | `systemctl restart hermes-agent` |
+| `pantheon --version` shows old version | Container not restarted | `systemctl restart hermes-agent` |
 | Permission denied on `/var/lib/hermes` | State dir is `0750 hermes:hermes` | Use `docker exec` or `sudo -u hermes` |
 | `nix-collect-garbage` removed hermes | GC root missing | Restart the service (preStart recreates the GC root) |
 | `no container with name or ID "hermes-agent"` (Podman) | Podman rootful container not visible to regular user | Add passwordless sudo for podman (see [Container Mode](#container-mode) section) |

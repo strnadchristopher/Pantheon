@@ -6,8 +6,8 @@ use crate::wire::Attachment;
 
 /// Today's refusal on an owner without `steer-attachments-v1`.
 pub const STEER_REFUSAL: &str = "Send attachments after this turn finishes";
-pub const NOT_READY: &str =
-    "Attachments are still uploading · wait, or retry or remove a failed one";
+/// The one state a send cannot wait out: only the person can retry or remove a failed file.
+pub const FAILED: &str = "Attachment upload failed · retry or remove the file";
 /// Shown when the owner steered the text and queued the attachments behind the running turn.
 pub const QUEUED_NOTICE: &str = "Attachments will be sent when this turn finishes";
 
@@ -15,27 +15,35 @@ pub const QUEUED_NOTICE: &str = "Attachments will be sent when this turn finishe
 pub struct Chip<'a> {
     pub staged: Option<&'a Attachment>,
     pub reference: Option<&'a str>,
+    pub failed: bool,
+}
+
+impl Chip<'_> {
+    fn ready(&self) -> bool {
+        self.staged.is_some() || self.reference.is_some()
+    }
 }
 
 /// The text and attachments a busy-time send carries, as `submit_text` builds a normal prompt's: the
-/// typed text followed by each file reference, and the staged images.
+/// typed text followed by each file reference, and the staged images. `None` while a file still has to
+/// upload: the send is accepted and waits for it.
 pub fn busy_payload(
     text: &str,
     chips: &[Chip],
     steer: bool,
     steer_attachments: bool,
-) -> Result<(String, Vec<Attachment>), &'static str> {
+) -> Result<Option<(String, Vec<Attachment>)>, &'static str> {
     if chips.is_empty() {
-        return Ok((text.to_owned(), Vec::new()));
+        return Ok(Some((text.to_owned(), Vec::new())));
     }
     if steer && !steer_attachments {
         return Err(STEER_REFUSAL);
     }
-    if chips
-        .iter()
-        .any(|chip| chip.staged.is_none() && chip.reference.is_none())
-    {
-        return Err(NOT_READY);
+    if chips.iter().any(|chip| chip.failed && !chip.ready()) {
+        return Err(FAILED);
+    }
+    if !chips.iter().all(Chip::ready) {
+        return Ok(None);
     }
     let text = std::iter::once(text)
         .chain(chips.iter().filter_map(|chip| chip.reference))
@@ -45,7 +53,7 @@ pub fn busy_payload(
         .iter()
         .filter_map(|chip| chip.staged.cloned())
         .collect();
-    Ok((text, attachments))
+    Ok(Some((text, attachments)))
 }
 
 #[cfg(test)]
@@ -63,7 +71,7 @@ mod tests {
     fn no_chips_sends_the_text_alone_everywhere() {
         assert_eq!(
             busy_payload("hi", &[], true, false),
-            Ok(("hi".into(), Vec::new()))
+            Ok(Some(("hi".into(), Vec::new())))
         );
     }
 
@@ -73,6 +81,7 @@ mod tests {
         let chips = [Chip {
             staged: Some(&staged),
             reference: None,
+            failed: false,
         }];
         assert_eq!(busy_payload("hi", &chips, true, false), Err(STEER_REFUSAL));
         // A queued send is prompt.submit, which takes attachments on every owner.
@@ -86,24 +95,39 @@ mod tests {
             Chip {
                 staged: Some(&staged),
                 reference: None,
+                failed: false,
             },
             Chip {
                 staged: None,
                 reference: Some("@file:`/w/notes.md`"),
+                failed: false,
             },
         ];
         assert_eq!(
             busy_payload("look", &chips, true, true),
-            Ok(("look\n\n@file:`/w/notes.md`".into(), vec![image()]))
+            Ok(Some(("look\n\n@file:`/w/notes.md`".into(), vec![image()])))
         );
     }
 
     #[test]
-    fn an_unstaged_chip_holds_the_send() {
-        let chips = [Chip {
-            staged: None,
-            reference: None,
-        }];
-        assert_eq!(busy_payload("hi", &chips, true, true), Err(NOT_READY));
+    fn an_uploading_chip_is_waited_for_and_only_a_failed_one_refuses() {
+        let staged = image();
+        let mut chips = [
+            Chip {
+                staged: Some(&staged),
+                reference: None,
+                failed: false,
+            },
+            Chip {
+                staged: None,
+                reference: None,
+                failed: false,
+            },
+        ];
+        for steer in [true, false] {
+            assert_eq!(busy_payload("hi", &chips, steer, true), Ok(None));
+        }
+        chips[1].failed = true;
+        assert_eq!(busy_payload("hi", &chips, true, true), Err(FAILED));
     }
 }

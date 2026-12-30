@@ -22,7 +22,7 @@ def resolve_cli_launcher_names() -> Callable[[], frozenset[str]]:
         try:
             name = pm_env.cli_command_name(Path(project_root_str())).lower()
         except (AttributeError, RuntimeError, ValueError, OSError):
-            return frozenset({"hermes", "hermes.exe"})
-        return frozenset({"hermes", "hermes.exe", name, f"{name}.exe"})
+            return frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe"})
+        return frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe", name, f"{name}.exe"})
 
     return _legacy_cli_launcher_names

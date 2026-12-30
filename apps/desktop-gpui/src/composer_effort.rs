@@ -159,8 +159,7 @@ impl Workspace {
     pub fn shown_effort(&self, tile: &Tile) -> Option<Effort> {
         tile.draft_effort
             .or_else(|| {
-                tile.session
-                    .as_ref()
+                tile.shown_session()
                     .and_then(|snapshot| snapshot.info.reasoning_effort.as_ref())
                     .and_then(|value| {
                         serde_json::from_value(serde_json::Value::String(value.clone())).ok()
@@ -175,7 +174,7 @@ impl Workspace {
         };
         let (model, provider) = if let Some(choice) = &tile.draft_model {
             (Some(choice.model.as_str()), Some(choice.provider.as_str()))
-        } else if let Some(session) = &tile.session {
+        } else if let Some(session) = tile.shown_session() {
             (
                 session.info.model.as_deref(),
                 session.info.provider.as_deref(),

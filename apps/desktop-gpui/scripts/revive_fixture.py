@@ -46,6 +46,7 @@ class ReviveLane:
                                       "reason": ""}
         self.running = False
         self.holder = None
+        self.shown = "browser"
         self.screen = SyntheticScreen(self) if os.environ.get("PARITY_REVIVE_ONLY") == "1" else None
         self.viewers: set[str] = set()
 
@@ -61,9 +62,6 @@ class ReviveLane:
         if self.calls is not None:
             with self.calls.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"method": method, "params": params}) + "\n")
-
-    def capabilities(self):
-        return []
 
     def request(self, method, p):
         if not self.on:
@@ -133,7 +131,9 @@ class ReviveLane:
         return {"profile": "synthetic", "supported": True, "installed": installed,
                 "missing": [] if installed else ["xvnc", "xfce4"], "running": self.running and installed,
                 "geometry": "1920x1080", "install_command": None if installed else "sudo apt install tigervnc",
-                "blocker": None, "lease": dict(self.lease), "profile_key": "synthetic"}
+                "blocker": None, "lease": dict(self.lease), "profile_key": "synthetic",
+                "screens": [{"id": name, "display": display, "missing": None} for name, display in
+                            (("browser", ":99"), ("desktop", ":20"))] if self.running and installed else []}
 
     def display(self, method, p):
         verb = method.split(".", 1)[1]
@@ -156,7 +156,8 @@ class ReviveLane:
                 viewer = f"viewer-{len(self.viewers) + 1}"
                 self.viewers.add(viewer)
             ticket = self.screen.ticket(viewer)
-            return {**self.status(), "ticket": ticket, "path": "/api/display/ws", "viewer_id": viewer}
+            self.shown = p.get("screen") or "browser"
+            return {**self.status(), "screen": self.shown, "ticket": ticket, "path": "/api/display/ws", "viewer_id": viewer}
         if verb == "lease.acquire" and viewer in self.viewers:
             if self.holder != viewer:
                 self.holder = viewer
@@ -174,5 +175,5 @@ class ReviveLane:
 
     def set_lease(self, holder, viewer_hash, reason):
         self.lease = {"holder": holder, "viewer_hash": viewer_hash, "since": time.time(),
-                      "epoch": self.lease["epoch"] + 1, "reason": reason}
+                      "epoch": self.lease["epoch"] + 1, "reason": reason, "screen": self.shown}
         self.fixture.screen_lease_event(dict(self.lease))

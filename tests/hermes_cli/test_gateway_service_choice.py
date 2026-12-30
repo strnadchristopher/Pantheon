@@ -621,7 +621,7 @@ def test_recorded_choice_honours_env_refs_and_the_managed_overlay(supervisor, mo
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("marker", [None, "nixos"])
 def test_service_status_cli_writes_nothing_under_hermes_home(tmp_path, marker):
-    """The real ``hermes --profile default gateway service-status --json`` entrypoint answers before
+    """The real ``pantheon --profile default gateway service-status --json`` entrypoint answers before
     startup logging and boot maintenance, so an empty writable home and a minimal Nix-managed home
     stay exactly as they were. TMPDIR is set like a desktop session's, which keeps the bootstrap's
     temp-dir setup (shared by every command) out of the home."""
@@ -979,7 +979,7 @@ def test_install_decline_says_existing_enabled_service_stays_on(supervisor, caps
     args.func(args)
     out = capsys.readouterr().out
     assert "existing login service stays on" in out
-    assert "hermes gateway uninstall --keep-running" in out
+    assert "pantheon gateway uninstall --keep-running" in out
     assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
     assert setup_service.service_enabled("systemd") is True
 

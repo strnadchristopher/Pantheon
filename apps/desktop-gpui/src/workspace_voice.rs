@@ -21,7 +21,9 @@ use hermes_desktop_gpui::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
+    rc::Rc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -31,7 +33,6 @@ const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BUFFERED_FRAMES: usize = 600;
 const CAPABILITY: &str = "native-live-voice-v1";
 const ENGINE_CAPABILITY: &str = "native-live-voice-engines-v1";
-const NOUS_CAPABILITY: &str = "native-live-voice-nous-v1";
 
 #[derive(Default)]
 pub(super) struct Voice {
@@ -41,7 +42,7 @@ pub(super) struct Voice {
     /// The user picked a provider in this consent panel; a late account read leaves it alone.
     choice_touched: bool,
     call: Option<Call>,
-    failure: Option<(u64, String)>,
+    dropped: Option<Dropped>,
     live_default: Option<LiveDefault>,
     live_default_busy: bool,
     live_default_error: Option<String>,
@@ -87,6 +88,9 @@ struct Call {
     held: Option<(String, Instant)>,
     replies: Replies,
     steering: Option<Steering>,
+    /// The user said or pressed stop: held until the running turn takes the interrupt, so a stop
+    /// said while the request is still being admitted is not lost.
+    stopping: bool,
 }
 
 struct AgentTask {
@@ -99,6 +103,8 @@ struct AgentTask {
     generation: Option<u64>,
     terminal: Option<Terminal>,
     progress: &'static str,
+    /// The agent's latest tool drives the desktop (`computer_use`).
+    desktop: bool,
     prompt: Option<PromptOffer>,
     /// When the gateway accepted a spoken correction: from then on only the reply after the
     /// correction's row is voiced (voice::corrected_reply), never the answer it replaced.
@@ -169,7 +175,67 @@ impl Call {
     }
 }
 
+/// A call that dropped or never connected: the bar offers to reconnect, then slides out.
+struct Dropped {
+    /// The call whose tick also runs this offer down.
+    id: u64,
+    tile: u64,
+    sentence: String,
+    remaining: Duration,
+    ticked: Instant,
+    hovered: bool,
+    leaving: Option<Instant>,
+    height: Rc<Cell<Pixels>>,
+}
+
+const OFFER_FOR: Duration = Duration::from_secs(10);
+const OFFER_LEAVES: Duration = Duration::from_millis(180);
+
+impl Dropped {
+    fn new(id: u64, tile: u64, sentence: &str, now: Instant) -> Self {
+        Self {
+            id,
+            tile,
+            sentence: sentence.to_owned(),
+            remaining: OFFER_FOR,
+            ticked: now,
+            hovered: false,
+            leaving: None,
+            height: Rc::default(),
+        }
+    }
+
+    /// Runs the offer down, except under the pointer. True once it should start to leave.
+    fn tick(&mut self, now: Instant) -> bool {
+        let passed = now.duration_since(self.ticked);
+        self.ticked = now;
+        if !self.hovered {
+            self.remaining = self.remaining.saturating_sub(passed);
+        }
+        self.leaving.is_none() && self.remaining.is_zero()
+    }
+}
+
 impl Voice {
+    /// False once nothing is left of the offer call `id` ended with.
+    fn tick_offer(&mut self, id: u64, now: Instant, cx: &mut Context<Workspace>) -> bool {
+        let Some(offer) = self.dropped.as_mut().filter(|offer| offer.id == id) else {
+            return false;
+        };
+        if offer.tick(now) {
+            offer.leaving = Some(now);
+            cx.notify();
+        }
+        if offer.leaving.is_some_and(|at| {
+            crate::shell_widgets::reduced_motion() || now.duration_since(at) >= OFFER_LEAVES
+        }) {
+            self.dropped = None;
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn take_close(&mut self) -> Option<(u64, u64)> {
         self.consent_for = None;
         self.call.take().map(|call| (call.tile, call.stream))
@@ -413,11 +479,12 @@ impl Workspace {
 
     pub(crate) fn end_voice(&mut self, notice: Option<&str>) {
         self.file_spoken(Instant::now(), true);
+        let id = self.voice.call.as_ref().map_or(0, |call| call.id);
         if let Some((key, stream)) = self.voice.take_close() {
             self.send_voice(voice::close_frame(stream));
             if let Some(notice) = notice {
                 if self.gateway_features.contains("voice_auto_engine") {
-                    self.voice.failure = Some((key, notice.into()));
+                    self.voice.dropped = Some(Dropped::new(id, key, notice, Instant::now()));
                 } else if let Some(tile) = self.tile_mut(key) {
                     tile.notice = Some(notice.into());
                 }
@@ -432,16 +499,7 @@ impl Workspace {
     }
 
     fn voice_supported(&self) -> bool {
-        self.has_voice_capability(CAPABILITY)
-    }
-
-    fn has_voice_capability(&self, capability: &str) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|advertised| advertised == capability)
-        })
+        self.has_capability(CAPABILITY)
     }
 
     pub(super) fn toggle_voice(&mut self, key: u64, cx: &mut Context<Self>) {
@@ -467,26 +525,21 @@ impl Workspace {
     }
 
     /// GPT-Live's default in the consent panel: what Settings → Voice says the next GPT-Live call
-    /// bills. The ChatGPT plan when it comes first and the profile is signed in; the Nous credits
-    /// when the profile is signed in to Nous and neither the plan nor a key comes before them (a
-    /// Nous sign-in makes live voice ready, upstream #169675); else the API engine. A provider the
-    /// user picks in the panel always wins (`choice_touched`).
+    /// bills. The ChatGPT plan when it comes first and the profile is signed in, else the API
+    /// engine. A provider the user picks in the panel always wins (`choice_touched`).
     fn preferred_engine(&self) -> EngineChoice {
-        if !self.has_voice_capability(ENGINE_CAPABILITY) {
+        if !self.has_capability(ENGINE_CAPABILITY) {
             return EngineChoice::Gpt;
         }
         match self.voice_access.next("gpt-live") {
             Some(Billing::Subscription) => EngineChoice::ChatGpt,
-            Some(Billing::Nous) if self.has_voice_capability(NOUS_CAPABILITY) => EngineChoice::Nous,
             _ => EngineChoice::Gpt,
         }
     }
 
-    /// Whether this gateway can run `choice` (GPT-Live on Nous needs its own capability).
+    /// Whether this gateway can run `choice`.
     fn engine_supported(&self, choice: EngineChoice) -> bool {
-        choice == EngineChoice::Gpt
-            || self.has_voice_capability(ENGINE_CAPABILITY)
-                && (choice != EngineChoice::Nous || self.has_voice_capability(NOUS_CAPABILITY))
+        choice == EngineChoice::Gpt || self.has_capability(ENGINE_CAPABILITY)
     }
 
     /// What a call on `choice` bills, when it can carry a disclosed source (Grok).
@@ -526,7 +579,7 @@ impl Workspace {
         if !has_session && tile.stored.is_some() {
             return;
         }
-        self.voice.failure = None;
+        self.voice.dropped = None;
         self.voice.next_stream += 1;
         let stream = self.voice.next_stream;
         let agent = self
@@ -568,6 +621,7 @@ impl Workspace {
             held: None,
             replies: Replies::default(),
             steering: None,
+            stopping: false,
         });
         if let Some(tile) = self.tile_mut(key) {
             tile.notice = None;
@@ -583,7 +637,9 @@ impl Workspace {
                 cx.background_executor()
                     .timer(Duration::from_millis(20))
                     .await;
-                let keep = weak.update(cx, |app, cx| app.voice_tick(stream, cx));
+                let keep = weak.update(cx, |app, cx| {
+                    app.voice_tick(stream, cx) || app.voice.tick_offer(stream, Instant::now(), cx)
+                });
                 if !matches!(keep, Ok(true)) {
                     break;
                 }
@@ -936,9 +992,33 @@ impl Workspace {
             self.finish_voice_task(self.active, false);
         }
         self.dispatch_voice(now, cx);
+        self.press_voice_stop(cx);
         self.drive_voice_output(now, cx);
         self.file_spoken(now, false);
         true
+    }
+
+    /// Interrupts the call's own task once its turn can take it. Work the call did not start is
+    /// never touched.
+    fn press_voice_stop(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.voice.call.as_mut().filter(|call| call.stopping) else {
+            return;
+        };
+        let Some(task) = call.task.as_ref().filter(|task| task.terminal.is_none()) else {
+            call.stopping = false;
+            cx.notify();
+            return;
+        };
+        let (key, generation) = (call.tile, task.generation);
+        if self.active != key || generation != Some(self.tile().generation) {
+            return;
+        }
+        self.interrupt(cx);
+        if self.tile().interrupting
+            && let Some(call) = self.voice.call.as_mut()
+        {
+            call.stopping = false;
+        }
     }
 
     fn dispatch_voice(&mut self, now: Instant, cx: &mut Context<Self>) {
@@ -989,9 +1069,10 @@ impl Workspace {
             }
         }
         let delegation = call.conversation.pending.front();
-        let Some(text) =
-            call.conversation
-                .utterance(delegation.map(|item| item.offset), &call.speech, now)
+        let Some(text) = call
+            .conversation
+            .utterance(delegation.map(|item| item.offset), &call.speech, now)
+            .or_else(|| call.conversation.stop_said(&call.speech))
         else {
             if delegation
                 .is_some_and(|item| now.duration_since(item.heard_at) >= TRANSCRIPT_TIMEOUT)
@@ -1032,6 +1113,10 @@ impl Workspace {
                 && task.generation == Some(tile.generation)
                 && onset >= task.started_at
         });
+        // One correction at a time: the next waits for the first one's receipt.
+        if owned && call.steering.is_some() && voice::steers_task(intent, &text) {
+            return;
+        }
         let local_reply = call
             .conversation
             .question_route(call.stream, intent, &call.speech);
@@ -1046,11 +1131,11 @@ impl Workspace {
         {
             // A request the voice answered without a delegation. GPT-Live sometimes says its
             // hand-off line ("Sure, I'll check that.") and never opens one: judged by its reply.
-            let Some(range) = call
-                .speech
-                .range()
-                .filter(|_| intent == Intent::Request && !owned && voice::request_words(&text))
-            else {
+            let Some(range) = call.speech.range().filter(|_| {
+                matches!(intent, Intent::Request | Intent::Steer)
+                    && !owned
+                    && voice::request_words(&text)
+            }) else {
                 return;
             };
             let since = match call.undelegated {
@@ -1059,7 +1144,16 @@ impl Workspace {
             };
             let (reply, quiet) = call.conversation.voice_reply(range.0, now);
             let quiet = quiet && !call.duplex.speaking(now);
-            match voice::judge_undelegated(&reply, quiet, now.duration_since(since)) {
+            let verdict = match voice::judge_undelegated(&reply, quiet, now.duration_since(since)) {
+                // Said over the voice and answered by nothing: it was never heard as a request.
+                voice::Undelegated::Voice
+                    if reply.is_empty() && call.conversation.talked_over(range.0) =>
+                {
+                    voice::Undelegated::Recover
+                }
+                verdict => verdict,
+            };
+            match verdict {
                 voice::Undelegated::Wait => return,
                 voice::Undelegated::Voice => {
                     call.undelegated = None;
@@ -1097,18 +1191,20 @@ impl Workspace {
         let id = call.id;
 
         if intent == Intent::Cancel {
-            if owned && call.steering.is_none() {
+            if let Some(task) = call.task.as_mut().filter(|task| task.terminal.is_none()) {
                 if let Some(route) = route {
-                    call.task.as_mut().expect("owned voice task").route = route;
+                    task.route = route;
                 }
-                self.interrupt(cx);
+                call.stopping = true;
+                hermes_desktop_gpui::kpi::mark("voice_stop", call.stream);
+                cx.notify();
             }
             return;
         }
         if let Intent::Choice(index) = intent {
             if owned
                 && call.steering.is_none()
-                && tile.answering.is_none()
+                && !tile.approvals.answers.waiting()
                 && tile.clarify.read(cx).text.trim().is_empty()
                 && let [prompt] = tile.prompts.as_slice()
                 && prompt.kind == PromptKind::Clarify
@@ -1192,6 +1288,7 @@ impl Workspace {
                 // The live voice already answered aloud; the row stays the user's words.
                 voice_aside: Some(VoiceAside::LIVE),
                 attachments: Vec::new(),
+                submission_id: None,
             };
             call.steering = Some(Steering {
                 generation,
@@ -1208,13 +1305,9 @@ impl Workspace {
             }
             return;
         }
+        // "Actually, close that" after the task finished is the next request: the chat still holds
+        // what "that" was.
         let Some(route) = route else { return };
-        if intent == Intent::Steer {
-            if let Some(frame) = call.commentary(&route, "That task no longer accepts a correction. Say the full request to start a new task.") {
-                self.send_voice(frame);
-            }
-            return;
-        }
         if call.task.is_some()
             || tile.running
             || tile.refreshing
@@ -1280,6 +1373,7 @@ impl Workspace {
                     generation: None,
                     terminal: None,
                     progress: "The agent is working on your request.",
+                    desktop: false,
                     prompt: None,
                     corrected: None,
                     recovered: recovering,
@@ -1408,8 +1502,10 @@ impl Workspace {
                 let mut message = Message::plain("user", steer.text);
                 message.display_kind = Some("composer_steered".into());
                 message.display_metadata = serde_json::json!({"voice_aside": true});
-                tile.push_message(message);
-                tile.scroll_to_bottom();
+                tile.in_transcript(hermes_desktop_gpui::conclave::View::Main, |tile| {
+                    tile.push_message(message);
+                    tile.scroll_to_bottom();
+                });
             } else {
                 tile.notice = Some("The chat could not confirm the spoken correction.".into());
             }
@@ -1608,6 +1704,9 @@ impl Workspace {
                 return;
             }
             "tool.start" | "tool.complete" => {
+                if event.kind == "tool.start" {
+                    task.desktop = event.text("name") == Some("computer_use");
+                }
                 let progress = if event.kind == "tool.start" {
                     "The agent is using a tool for your request."
                 } else {
@@ -1732,17 +1831,37 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = tile.key;
+        let inset = if self.tight_composer {
+            12.
+        } else {
+            crate::theme::CONTENT_PAD
+        };
+        // The text box's own edge and material, one strip higher.
         let panel = column()
             .w_full()
+            .flex_none()
             .relative()
-            .gap(px(5.))
-            .p(px(8.))
-            .rounded(px(8.))
-            .bg(palette.ink.opacity(0.05))
-            .text_size(crate::theme::scaled(12.));
+            .border_t_1()
+            .border_color(palette.line.opacity(0.55))
+            .when(palette.glass, |bar| bar.bg(palette.elevated.opacity(0.28)))
+            .text_size(crate::theme::scaled(12.5))
+            .line_height(crate::theme::scaled(20.))
+            .children(probe::region(&self.probe, "voice-bar", None));
+        let line = |tone: Hsla| {
+            row()
+                .w_full()
+                .min_h(px(36.))
+                .px(px(inset))
+                .gap(px(8.))
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(tone))
+                .child(crate::icons::icon("pulse", palette.muted, 12.))
+        };
         if self.voice.consent_for == Some(key) {
             let selected = self.voice.choice;
             return Some(panel
+                .px(px(inset))
+                .py(px(12.))
+                .gap(px(10.))
                 .child("Live voice provider")
                 .child(row().gap(px(6.)).flex_wrap().children(EngineChoice::ALL.into_iter().filter(|choice| {
                     self.engine_supported(*choice)
@@ -1776,28 +1895,83 @@ impl Workspace {
                         .on_click(cx.listener(move |app, _, _, cx| app.toggle_voice(key, cx)))))
                 .into_any_element());
         }
-        if let Some((_, sentence)) = self.voice.failure.as_ref().filter(|(tile, _)| *tile == key) {
-            return Some(
-                panel
-                    .children(probe::region(&self.probe, "voice-failure", None))
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(palette.muted)
-                                    .child(sentence.clone()),
-                            )
-                            .child(
-                                button("voice-retry", "Retry", palette)
+        if let Some(offer) = self
+            .voice
+            .dropped
+            .as_ref()
+            .filter(|offer| offer.tile == key)
+        {
+            let height = offer.height.clone();
+            let linked = self.boot == Boot::Ready;
+            let bar = panel
+                .child(
+                    canvas(
+                        move |bounds, _, _| height.set(bounds.size.height),
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .children(probe::region(&self.probe, "voice-failure", None))
+                .child(
+                    line(palette.error)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .py(px(8.))
+                                .text_color(palette.ink.opacity(0.86))
+                                .child(offer.sentence.clone()),
+                        )
+                        .when(linked, |line| {
+                            line.child(
+                                button("voice-retry", "Reconnect", palette)
                                     .relative()
                                     .children(probe::region(&self.probe, "voice-retry", None))
                                     .on_click(
                                         cx.listener(move |app, _, _, cx| app.toggle_voice(key, cx)),
                                     ),
-                            ),
+                            )
+                        })
+                        .child(
+                            button("voice-dismiss", "", palette)
+                                .relative()
+                                .flex_none()
+                                .size(px(20.))
+                                .px_0()
+                                .justify_center()
+                                .child(crate::icons::icon("close", palette.muted, 12.))
+                                .tooltip(crate::shell_widgets::tooltip("Dismiss", palette))
+                                .children(probe::region(&self.probe, "voice-dismiss", None))
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    if let Some(offer) = app.voice.dropped.as_mut() {
+                                        offer.leaving.get_or_insert_with(Instant::now);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .id(("voice-dropped", key))
+                .on_hover(cx.listener(|app, over: &bool, _, _| {
+                    if let Some(offer) = app.voice.dropped.as_mut() {
+                        offer.hovered = *over;
+                    }
+                }));
+            if offer.leaving.is_none() {
+                return Some(bar.into_any_element());
+            }
+            // The dock stands on the text box, so a shrinking frame slides the bar in behind it.
+            let full = f32::from(offer.height.get());
+            return Some(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .child(bar)
+                    .with_animation(
+                        ("voice-dropped-leaves", key),
+                        Animation::new(OFFER_LEAVES).with_easing(ease_out_quint()),
+                        move |frame, t| frame.h(px(full * (1. - t))),
                     )
                     .into_any_element(),
             );
@@ -1814,26 +1988,72 @@ impl Workspace {
         } else {
             ("Listening", "voice-listening")
         };
+        let working = call
+            .task
+            .as_ref()
+            .filter(|task| task.terminal.is_none())
+            .map(|task| {
+                if call.stopping || tile.interrupting {
+                    "Stopping…"
+                } else if task.desktop {
+                    "Controlling the desktop · say “stop” to stop"
+                } else {
+                    "Working on it · say “stop” to stop"
+                }
+            });
+        let tone = if call.devices.is_none() || call.muted {
+            palette.muted
+        } else if working.is_some() {
+            palette.brand_ink
+        } else {
+            palette.online
+        };
         let user_caption = call.conversation.caption(true);
         let voice_caption = call.conversation.caption(false);
+        let waiting = call.replies.waiting_for_route(call.stream);
+        // Lines under the bar start where its words do: past the dot and the glyph.
+        let note = || div().pl(px(inset + 34.)).pr(px(inset));
+        let notes = waiting || !user_caption.is_empty() || !voice_caption.is_empty();
         Some(
             panel
                 .children(probe::region(&self.probe, anchor, None))
                 .child(
-                    row()
-                        .gap(px(6.))
+                    line(tone)
+                        .when(call.engine.is_some() || !call.auto_engine, |line| {
+                            line.children(crate::agent_avatar_ui::avatar(
+                                &call.agent,
+                                crate::agent_avatar_ui::INLINE,
+                            ))
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(palette.muted)
+                                .text_color(palette.ink.opacity(0.86))
                                 .child(match call.engine {
+                                    _ if working.is_some() => working.unwrap_or_default().to_owned(),
                                     Some(engine) => format!("{} · {} · {status}", call.agent, engine.label()),
                                     None if call.auto_engine => status.to_owned(),
                                     None => format!("{} · {} · {status}", call.agent, EngineChoice::Gpt.label()),
                                 }),
                         )
+                        .when(working.is_some(), |line| {
+                            line.children(probe::region(&self.probe, "voice-task", None)).child(
+                                button("voice-stop", "Stop", palette)
+                                    .relative()
+                                    .children(probe::region(&self.probe, "voice-stop", None))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(call) =
+                                            app.voice.call.as_mut().filter(|call| call.tile == key)
+                                        {
+                                            call.stopping = true;
+                                        }
+                                        app.press_voice_stop(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .when(call.devices.is_some(), |line| {
                             line.child(
                                 div()
@@ -1881,22 +2101,41 @@ impl Workspace {
                                 ),
                         ),
                 )
-                .when(!user_caption.is_empty(), |panel| panel.child(div().relative()
+                .when(!user_caption.is_empty(), |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-user-caption", None))
                     .child(format!("You · {user_caption}"))))
-                .when(!voice_caption.is_empty(), |panel| panel.child(div().relative()
+                .when(!voice_caption.is_empty(), |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-output-caption", None))
                     .child(format!("Voice · {voice_caption}"))))
-                .when(call.replies.waiting_for_route(call.stream), |panel| panel.child(div().relative()
+                .when(waiting, |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-unheard-result", None))
                     .text_color(palette.muted).child("Result in chat. Say “repeat the result” to hear it.")))
                 .when(call.task.as_ref().and_then(|task| task.prompt.as_ref()).is_some_and(|offer| {
                     matches!(tile.prompts.as_slice(), [prompt] if prompt.prompt_id == offer.id && prompt.kind == PromptKind::Clarify
                         && prompt.multi_select != Some(true) && prompt.edit.is_none() && !prompt.choices.is_empty())
-                }), |panel| panel.child(div().relative()
+                }), |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-clarify-choice", None))
                     .text_color(palette.muted).child("Read the choices in chat and say “answer option two” to select the second.")))
+                .when(notes, |panel| panel.pb(px(8.)))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Dropped;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_reconnect_offer_leaves_after_ten_seconds_and_waits_under_the_pointer() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut offer = Dropped::new(1, 1, "The voice call dropped.", start);
+        assert!(!offer.tick(at(9)));
+        offer.hovered = true;
+        assert!(!offer.tick(at(60)));
+        offer.hovered = false;
+        assert!(offer.tick(at(61)));
     }
 }

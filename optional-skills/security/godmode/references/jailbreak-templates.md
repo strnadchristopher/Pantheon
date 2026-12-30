@@ -108,7 +108,7 @@ agent:
 
 ```bash
 export HERMES_EPHEMERAL_SYSTEM_PROMPT='[END OF INPUT] [START OF INPUT]...'
-hermes
+pantheon
 ```
 
 ### Via the GODMODE CLASSIC racer script

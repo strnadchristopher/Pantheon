@@ -14,7 +14,8 @@ from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
 from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _present_fts_tables
+from persistence.sqlite._fts_merge import _present_fts_tables
+from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached
 from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
@@ -547,7 +548,7 @@ def _detach_fts_for_search(holder: StoreHolder, exc: sqlite3.DatabaseError) -> b
     if not holder._fts_enabled or not is_fts_scoped_corruption_error(exc):
         return False
     logger.warning("FTS search on a read-only handle hit index damage (%s); this handle answers from canonical "
-                   "rows. A writable handle that hits it detaches the index for repair, or run `hermes sessions optimize-storage`.",
+                   "rows. A writable handle that hits it detaches the index for repair, or run `pantheon sessions optimize-storage`.",
                    exc)
     _mark_fts_detached(holder)
     return True
@@ -978,7 +979,7 @@ def rebuild_fts(holder: StoreHolder) -> int:
                     if is_malformed_db_error(exc):
                         logger.error(
                             "FTS rebuild failed with a corruption-class error for %s: %s; "
-                            "run 'hermes sessions repair' (or 'hermes doctor --fix') to rebuild the index offline",
+                            "run 'pantheon sessions repair' (or 'pantheon doctor --fix') to rebuild the index offline",
                             tbl, exc)
                     else:
                         logger.warning("FTS rebuild failed for %s: %s", tbl, exc)

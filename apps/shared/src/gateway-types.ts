@@ -89,7 +89,10 @@ export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
  *  declare (it has no server→client prompt frames; controls ride the event stream). */
 export interface CanonicalGatewayEventMap {
   'approval.request': CanonicalApprovalPrompt
-  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
+  /** `outcome` says how it ended when the gateway knows; older gateways omit it. */
+  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & {
+    outcome?: 'approved' | 'denied' | 'timeout'
+  }
   'clarify.request': CanonicalClarifyPrompt
   'clarify.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
 }
@@ -684,5 +687,3 @@ export interface SpawnTreeLoadResponse {
   started_at?: null | number
   subagents?: unknown[]
 }
-
-export type { CleanupSettings, CleanupStatus, CleanupUpdateParams } from './gateway-contract.generated.js'

@@ -22,6 +22,8 @@ class StoredTranscriptParams(CanonicalSessionParams):
     order: Literal['oldest', 'latest'] = 'oldest'
     # Image parts as stored (data URLs); by default they read ``[image]``, as a byte-bounded resume shows them.
     inline_images: bool = False
+    # Home only (``conclave-v1``): the rows of one view. Each view has its own cursors. Omitted: every row.
+    view: Literal['main', 'conclave'] | None = None
 
 
 class StoredTranscriptRow(TranscriptMessage):

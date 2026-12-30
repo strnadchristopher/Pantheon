@@ -179,11 +179,11 @@ def test_cli_only_commands_refuse_with_what_to_use_instead(tmp_path):
         async def probe():
             async with websocket(home, desc) as ws:
                 sid = (await rpc(ws, 'session.create', request_id='refuse', source='tui', toolsets=[]))['result']['session_id']
-                for command, hint in [('backup export', 'hermes profile export'),
-                                      ('backup import x.tar.gz', 'hermes profile import'),
-                                      ('backup snapshot', 'hermes backup'), ('backup snapshot list', 'hermes backup'),
-                                      ('handoff telegram', 'hermes --cli'), ('pet hatch a cat', 'hermes --cli'),
-                                      ('worktree new', 'hermes -w'), ('palette', 'Type /')]:
+                for command, hint in [('backup export', 'pantheon profile export'),
+                                      ('backup import x.tar.gz', 'pantheon profile import'),
+                                      ('backup snapshot', 'pantheon backup'), ('backup snapshot list', 'pantheon backup'),
+                                      ('handoff telegram', 'pantheon --cli'), ('pet hatch a cat', 'pantheon --cli'),
+                                      ('worktree new', 'pantheon -w'), ('palette', 'Type /')]:
                     refused = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['error']
                     assert refused['message'] == 'unsupported_command', (command, refused)
                     assert hint in refused['data'].get('detail', ''), (command, refused)

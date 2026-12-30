@@ -2,6 +2,7 @@
 complete it, and a tick whose admission left the queue without running is released."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -148,6 +149,24 @@ def test_a_stopped_or_replaced_loop_drops_its_unstarted_tick_turn(home):
     dispatch_loop_command(LoopManager("sid-x"), "1m new loop")
     assert not current(old_turn, "sid-x")
     assert asyncio.run(loop_tick_is_current(runner, SimpleNamespace(message_id="human-1", metadata={}), "sid-x"))
+
+
+def test_worker_compression_keeps_every_goal_field(home):
+    """The carry keeps the stored goal whole: its recorded evidence and any field a newer release adds."""
+    from hermes_cli.goals.manager import GoalState
+    from persistence.sqlite.workers._compression import _migrate_worker_automation
+
+    goal = GoalState(goal="ship it", status="paused", criteria_initialized=True,
+                     evidence={"draft": ["done", "notes.md written"]})
+    raw = json.dumps(dict(json.loads(goal.to_json()), added_by_a_later_release=True))
+    meta = goals._get_session_db()._store.state_meta
+    meta.set("goal:parent-1", raw)
+    holder = goals._get_session_db()._store.holder()
+    with holder._lock:
+        _migrate_worker_automation(holder, holder._conn, "parent-1", "child-1")
+        holder._conn.commit()
+    assert meta.get("goal:child-1") == raw
+    assert json.loads(meta.get("goal:parent-1")) == dict(json.loads(raw), status="cleared")
 
 
 def test_worker_compression_keeps_the_tick_claim(home):

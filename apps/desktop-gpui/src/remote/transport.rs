@@ -18,7 +18,7 @@ use tokio::{
     time::{Duration, timeout},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    MaybeTlsStream, connect_async_with_config,
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 use url::Url;
@@ -28,6 +28,14 @@ const BACKLOG_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL: &str = "hermes-gateway-v1";
 const WIRE_COMPRESSION_HEADER: &str = "X-Hermes-Wire-Compression";
 const WIRE_COMPRESSION_ALGO: &str = "deflate-stream";
+/// Something must be in flight for the kernel to notice that a link died.
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// How long the peer's kernel may leave sent bytes unacknowledged.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const UNACKED_LIMIT: Duration = Duration::from_secs(10);
+/// Pongs come from the gateway's event loop, which can stall for tens of seconds
+/// on a healthy link, so silence alone gets much longer than a missing ACK.
+const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 const DEFLATE_SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Persistent raw-deflate (RFC 1951, wbits=-15) bidirectional WS frame codec.
@@ -305,6 +313,36 @@ pub fn ws_request(
     Ok(request)
 }
 
+/// Fails the socket once sent bytes go unacknowledged for `UNACKED_LIMIT`. A busy
+/// gateway's kernel still acknowledges, so this only sees a dead link. Best effort:
+/// without it (Windows, or a refused option) `SILENCE_LIMIT` still applies.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn drop_dead_link(tcp: &tokio::net::TcpStream) {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "linux")]
+    let (option, limit) = (
+        libc::TCP_USER_TIMEOUT,
+        UNACKED_LIMIT.as_millis() as libc::c_int,
+    );
+    // TCP_RXT_CONNDROPTIME in <netinet/tcp.h>, in seconds.
+    #[cfg(target_os = "macos")]
+    let (option, limit) = (0x80, UNACKED_LIMIT.as_secs() as libc::c_int);
+    // SAFETY: the descriptor is open for the whole call, and the pointer and
+    // length describe one live c_int, which is what both options take.
+    unsafe {
+        libc::setsockopt(
+            tcp.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            option,
+            (&raw const limit).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn drop_dead_link(_: &tokio::net::TcpStream) {}
+
 async fn run(
     remote: &Remote,
     outgoing: Receiver<String>,
@@ -326,6 +364,11 @@ async fn run(
     // refused upgrade can be a consumed/expired one-use ticket: the workspace
     // must reconnect with a fresh ticket rather than latch a valid login out.
     .map_err(|_| Failure::Network)?;
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(tcp) => drop_dead_link(tcp),
+        MaybeTlsStream::Rustls(tls) => drop_dead_link(tls.get_ref().0),
+        _ => {}
+    }
     if response
         .headers()
         .get("Sec-WebSocket-Protocol")
@@ -342,10 +385,7 @@ async fn run(
         .then(DeflateStreamCodec::new);
     let describe_req =
         json!({"jsonrpc":"2.0","id":0,"method":"runtime.describe","params":{}}).to_string();
-    let describe_msg = match codec.as_mut() {
-        Some(c) => Message::Binary(c.encode(&describe_req)?.into()),
-        None => Message::Text(describe_req.into()),
-    };
+    let describe_msg = wire_message(codec.as_mut(), describe_req)?;
     socket
         .send(describe_msg)
         .await
@@ -374,7 +414,7 @@ async fn run(
         let mut early = Vec::new();
         let mut early_bytes = 0;
         let bootstrap_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
         let mut last_frame = Instant::now();
         let mut reads = JoinSet::new();
@@ -390,7 +430,7 @@ async fn run(
             tokio::select! {
                 _ = tokio::time::sleep_until(bootstrap_deadline), if !identity => return Err(Failure::InvalidResponse),
                 _ = ping.tick() => {
-                    if last_frame.elapsed() > Duration::from_secs(60) { return Err(Failure::Network); }
+                    if last_frame.elapsed() > SILENCE_LIMIT { return Err(Failure::Network); }
                     socket.send(Message::Ping(Vec::new().into())).await.map_err(|_| Failure::Network)?;
                 }
                 frame = socket.next() => {
@@ -421,7 +461,7 @@ async fn run(
                                 if !line.contains("\"jsonrpc\"") {
                                     return Err(Failure::InvalidResponse);
                                 }
-                                let decoded = decode_with_hints(line.as_bytes(), false, Some(&hints))
+                                let decoded = decode_with_hints(line.as_bytes(), Some(&hints))
                                     .map_err(|_| Failure::InvalidResponse)?;
                                 if let Some(frame) = decoded {
                                     stats.lock().unwrap().observe_incoming(&frame);
@@ -448,10 +488,7 @@ async fn run(
                                 cached_describe = Some(value["result"].clone());
                                 pending_identity = Some(id);
                                 let prof_req = json!({"jsonrpc":"2.0","id":"gpui-profile","method":"profiles.list","params":{"include_sessions":false}}).to_string();
-                                let prof_msg = match codec.as_mut() {
-                                    Some(c) => Message::Binary(c.encode(&prof_req)?.into()),
-                                    None => Message::Text(prof_req.into()),
-                                };
+                                let prof_msg = wire_message(codec.as_mut(), prof_req)?;
                                 socket.send(prof_msg).await.map_err(|_| Failure::Network)?;
                             } else if value["id"] == "gpui-profile" && !identity {
                                 let mut id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
@@ -464,7 +501,7 @@ async fn run(
                                 profile_id = id.profile_id.clone();
                                 enqueue(Incoming::Connected(id), line.len())?;
                                 for (frame, size) in early.drain(..) { enqueue(frame, size)?; }
-                            } else if let Some(frame) = decode_with_hints(line.as_bytes(), false, Some(&hints)).map_err(|_| Failure::InvalidResponse)? {
+                            } else if let Some(frame) = decode_with_hints(line.as_bytes(), Some(&hints)).map_err(|_| Failure::InvalidResponse)? {
                                 if identity { enqueue(frame, line.len())?; }
                                 else {
                                     early_bytes += line.len();
@@ -502,24 +539,20 @@ async fn run(
                         match plugin_frame(&value, &profile_name, &profile_id) {
                             Ok(Some(frame)) => {
                                 let text = frame.to_string();
-                                let msg = match codec.as_mut() {
-                                    Some(c) => Message::Binary(c.encode(&text)?.into()),
-                                    None => Message::Text(text.into()),
-                                };
+                                let msg = wire_message(codec.as_mut(), text)?;
                                 socket.send(msg).await.map_err(|_| Failure::Network)?;
                             }
                             Ok(None) if reads.len() < 4 => {
                                 let session = remote.session.clone();
                                 let profile = profile_name.clone();
-                                let owner = profile_id.clone();
-                                reads.spawn(async move { plugin_http(session, value, &profile, &owner).await });
+                                reads.spawn(async move { plugin_http(session, value, &profile).await });
                             }
                             Ok(None) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway_busy".into()) }, 64)?,
                             Err(_) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("plugin_request_refused".into()) }, 64)?,
                         }
-                    } else if ["http_get", "http_post", "http_put"].iter().any(|verb| value.get(*verb).is_some()) {
+                    } else if ["http_get", "http_post", "http_put", "http_delete"].iter().any(|verb| value.get(*verb).is_some()) {
                         if reads.len() >= 4 {
                             enqueue(crate::gateway::Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway busy".into()) }, 64)?;
@@ -529,19 +562,15 @@ async fn run(
                             reads.spawn(async move { workflow(session, value, &profile).await });
                         }
                     } else {
-                        let msg = match codec.as_mut() {
-                            Some(c) => Message::Binary(c.encode(&frame)?.into()),
-                            None => Message::Text(frame.into()),
-                        };
+                        let msg = wire_message(codec.as_mut(), frame)?;
                         socket.send(msg).await.map_err(|_| Failure::Network)?;
                     }
                 }
                 reply = reads.join_next(), if !reads.is_empty() => {
-                    let (id, reply) = reply.ok_or(Failure::Network)?.map_err(|_| Failure::Network)??;
-                    let size = reply.to_string().len();
-                    if let Some(frame) = decode(reply.to_string().as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
-                        let _ = id;
-                        enqueue(frame, size)?;
+                    let (_, reply) = reply.ok_or(Failure::Network)?.map_err(|_| Failure::Network)??;
+                    let text = reply.to_string();
+                    if let Some(frame) = decode(text.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
+                        enqueue(frame, text.len())?;
                     }
                 }
             }
@@ -646,14 +675,46 @@ pub(crate) fn plugin_route(
     ))
 }
 
+/// A frame as the socket sends it: compressed when a codec was negotiated.
+pub(crate) fn wire_message(
+    codec: Option<&mut DeflateStreamCodec>,
+    text: String,
+) -> Result<Message, Failure> {
+    Ok(match codec {
+        Some(codec) => Message::Binary(codec.encode(&text)?.into()),
+        None => Message::Text(text.into()),
+    })
+}
+
+/// The error code a plugin request reports, `fallback` for failures with none of their own.
+pub(crate) fn plugin_error_code(
+    error: &Failure,
+    frame: &Value,
+    fallback: &'static str,
+) -> &'static str {
+    let genui_board = || {
+        frame["native_plugin"]["plugin"] == "hermes-genui"
+            && frame["native_plugin"]["route"]["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("/blocks/"))
+    };
+    match error {
+        Failure::Http(403) => "plugin_disabled",
+        Failure::Http(404) if genui_board() => "board_unavailable",
+        Failure::Http(404) => "plugin_unavailable",
+        Failure::Http(405) => "plugin_route_unavailable",
+        Failure::Http(502) => "plugin_failed",
+        Failure::Http(504) => "plugin_timeout",
+        _ => fallback,
+    }
+}
+
 async fn plugin_http(
     session: SharedSession,
     frame: Value,
     profile: &str,
-    owner: &str,
 ) -> Result<(u64, Value), Failure> {
     let id = frame["id"].as_u64().ok_or(Failure::InvalidResponse)?;
-    plugin_frame(&frame, profile, owner)?;
     let (method, path, body) = plugin_route(&frame, profile)?;
     let seconds = frame["native_plugin"]["timeout_secs"]
         .as_u64()
@@ -666,15 +727,8 @@ async fn plugin_http(
     let reply = match result {
         Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
         Err(Failure::SignInRequired) => return Err(Failure::SignInRequired),
-        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":match error {
-            Failure::Http(403) => "plugin_disabled",
-                    Failure::Http(404) if frame["native_plugin"]["plugin"] == "hermes-genui" && frame["native_plugin"]["route"]["path"].as_str().is_some_and(|p| p.starts_with("/blocks/")) => "board_unavailable",
-                    Failure::Http(404) => "plugin_unavailable",
-            Failure::Http(405) => "plugin_route_unavailable",
-                    Failure::Http(502) => "plugin_failed",
-                    Failure::Http(504) => "plugin_timeout",
-            Failure::SignInRequired | Failure::Network | Failure::Http(_) | Failure::ImageAccessDenied | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "plugin_load_failed",
-        }}}),
+        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,
+            "message":plugin_error_code(&error, &frame, "plugin_load_failed")}}),
     };
     Ok((id, reply))
 }
@@ -687,9 +741,16 @@ pub(crate) fn workflow_route(
         .as_object()
         .cloned()
         .ok_or(Failure::InvalidResponse)?;
-    let verbs = ["http_get", "http_post", "http_put"].map(|verb| frame.get(verb).is_some());
+    let verbs =
+        ["http_get", "http_post", "http_put", "http_delete"].map(|verb| frame.get(verb).is_some());
     if verbs.iter().filter(|present| **present).count() != 1 {
         return Err(Failure::InvalidResponse);
+    }
+    if let Some((method, route)) = crate::credentials::env_request(frame, &params) {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("profile", profile);
+        let body = (method != reqwest::Method::GET).then_some(Value::Object(params));
+        return Ok((method, format!("{route}?{}", query.finish()), body));
     }
     if verbs[2] {
         // Settings → Voice: the one scoped PUT, carrying only the picked row.
@@ -757,6 +818,7 @@ pub(crate) fn workflow_route(
             | "/api/audio/transcribe"
             | "/api/hermes/fork-runtime/update"
             | "/api/hermes/fork-runtime/stage"
+            | "/api/hermes/fork-runtime/restart"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
             | "/api/git/review/commit",
@@ -842,7 +904,9 @@ async fn workflow(
                 // An older backend without the readiness picker, or a row it no longer lists.
                 Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
                 Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
+                Failure::Http(429) if frame["http_post"] == crate::credentials::REVEAL_ROUTE => "http_429",
                 Failure::ImageAccessDenied => "http_403",
+                Failure::Http(code) if file_refusal(&frame, code).is_some() => file_refusal(&frame, code).unwrap_or_default(),
                 Failure::Http(_) => "gateway_http_failed", Failure::SignInRequired | Failure::Network | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "gateway_read_failed",
             }}})
         }
@@ -850,9 +914,44 @@ async fn workflow(
     Ok((id, reply))
 }
 
+/// A file the chat named that is gone, or too large to read: each is said in its own words
+/// (as the local bridge's `http_404`/`http_413`), not as a generic gateway failure.
+fn file_refusal(frame: &Value, code: u16) -> Option<&'static str> {
+    if !frame["http_get"]
+        .as_str()
+        .is_some_and(|route| route.starts_with("/api/fs/"))
+    {
+        return None;
+    }
+    match code {
+        404 => Some("http_404"),
+        413 => Some("http_413"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_or_too_large_remote_file_keeps_its_reason() {
+        let read = json!({"http_get": "/api/fs/read-text"});
+        assert_eq!(file_refusal(&read, 404), Some("http_404"));
+        assert_eq!(
+            file_refusal(&json!({"http_get": "/api/fs/read-data-url"}), 413),
+            Some("http_413")
+        );
+        assert_eq!(file_refusal(&read, 500), None);
+        assert_eq!(
+            file_refusal(&json!({"http_get": "/api/git/status"}), 404),
+            None
+        );
+        assert_eq!(
+            file_refusal(&json!({"http_post": "/api/fs/rename"}), 404),
+            None
+        );
+    }
     #[test]
     fn websocket_uses_canonical_protocol_ticket_and_tls_and_prefix() {
         let request = ws_request("https://host/hermes", "one-use-ticket").unwrap();
@@ -1242,7 +1341,7 @@ mod tests {
             .unwrap()
             .unwrap()
         {
-            Incoming::ServerRequest { id, method } => {
+            Incoming::ServerRequest { id, method, .. } => {
                 assert_eq!(method, "secret");
                 gateway.unsupported_request(&id).unwrap();
             }
@@ -1420,5 +1519,123 @@ mod tests {
         );
         drop(gateway);
         peer.await.unwrap();
+    }
+
+    /// Attaches to a one-connection gateway whose event loop stops for `stall`
+    /// right after the handshake, runs `after_attach`, and times the disconnect.
+    #[cfg(target_os = "linux")]
+    async fn time_to_disconnect(
+        stall: Duration,
+        after_attach: impl FnOnce(u16),
+        limit: Duration,
+    ) -> Option<Duration> {
+        use crate::remote::auth::{Session, TokenStore, Tokens, tests::MemoryStore};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(
+                &base,
+                &Tokens {
+                    access_token: "owned-fixture".into(),
+                    refresh_token: String::new(),
+                    expires_at: 1e12,
+                    provider: "fixture".into(),
+                    user_id: "owner".into(),
+                },
+            )
+            .unwrap();
+        let remote = Remote {
+            base: base.clone(),
+            session: Arc::new(tokio::sync::Mutex::new(Session::new(base, store).unwrap())),
+            diagnostics: None,
+        };
+        let peer = tokio::spawn(async move {
+            let (mut http, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(http.read_u8().await.unwrap());
+            }
+            http.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"ticket\":\"t\"}")
+                .await
+                .unwrap();
+            drop(http);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    response
+                        .headers_mut()
+                        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse().unwrap());
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            for reply in [
+                json!({"jsonrpc":"2.0","id":0,"result":{"instance_id":"instance","profile_id":"profile"}}),
+                json!({"jsonrpc":"2.0","id":"gpui-profile","result":{"profiles":[{"name":"named","path":"profile"}]}}),
+            ] {
+                ws.next().await.unwrap().unwrap();
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(stall).await;
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        let (_outgoing, inbox, _cancel) = launch(remote);
+        assert!(matches!(
+            timeout(Duration::from_secs(5), inbox.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            Incoming::Connected(_)
+        ));
+        after_attach(port);
+        let started = Instant::now();
+        let ended = timeout(limit, inbox.recv()).await.ok().map(|frame| {
+            assert!(matches!(frame.unwrap(), Incoming::Disconnected(_)));
+            started.elapsed()
+        });
+        peer.abort();
+        ended
+    }
+
+    /// Drops loopback packets, so it needs its own network namespace:
+    /// `unshare -Urn sh -c 'ip link set lo up && <test binary> --ignored dead_link'`
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "needs a private network namespace"]
+    async fn dead_link_is_noticed_in_seconds() {
+        let ended = time_to_disconnect(
+            Duration::ZERO,
+            |port| {
+                let rules = format!(
+                    "add table inet t; add chain inet t c {{ type filter hook input priority 0; }}; add rule inet t c tcp sport {port} drop; add rule inet t c tcp dport {port} drop"
+                );
+                let status = std::process::Command::new("nft").arg(rules).status();
+                assert!(status.unwrap().success());
+            },
+            Duration::from_secs(100),
+        )
+        .await;
+        println!("dead link noticed after {ended:?}");
+        assert!(ended.unwrap() < Duration::from_secs(20));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "waits out a 40 second gateway stall"]
+    async fn stalled_gateway_on_a_live_link_keeps_its_connection() {
+        let ended =
+            time_to_disconnect(Duration::from_secs(40), |_| {}, Duration::from_secs(50)).await;
+        assert_eq!(ended, None);
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
+    chat_files::{Artifact, collect_artifacts_with_display},
     markdown::{self, MdBlock},
-    right_sidebar::{Artifact, collect_artifacts_with_display},
     wire::{Event, Identity, Message, Method, Snapshot},
 };
 use async_channel::{Receiver, Sender};
@@ -31,19 +31,37 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/voice_fixture.py"),
     "\n",
+    include_str!("../scripts/backend_update_fixture.py"),
+    "\n",
     include_str!("../scripts/project_board_fixture.py"),
     "\n",
     include_str!("../scripts/project_manager_fixture.py"),
     "\n",
     include_str!("../scripts/active_chats_fixture.py"),
     "\n",
+    include_str!("../scripts/sidebar_groups_fixture.py"),
+    "\n",
+    include_str!("../scripts/session_links_fixture.py"),
+    "\n",
     include_str!("../scripts/oracle_overview_fixture.py"),
+    "\n",
+    include_str!("../scripts/oracle_attention_fixture.py"),
+    "\n",
+    include_str!("../scripts/notifications_fixture.py"),
+    "\n",
+    include_str!("../scripts/approvals_fixture.py"),
+    "\n",
+    include_str!("../scripts/slow_answers_fixture.py"),
+    "\n",
+    include_str!("../scripts/credentials_fixture.py"),
     "\n",
     include_str!("../scripts/goal_fixture.py"),
     "\n",
     include_str!("../scripts/five_fixture.py"),
     "\n",
     include_str!("../scripts/genui_rounds_fixture.py"),
+    "\n",
+    include_str!("../scripts/genui_gallery_fixture.py"),
     "\n",
     include_str!("../scripts/genui_app_fixture.py"),
     "\n",
@@ -61,7 +79,11 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/turn_retry_fixture.py"),
     "\n",
+    include_str!("../scripts/usage_hold_fixture.py"),
+    "\n",
     include_str!("../scripts/media_fixture.py"),
+    "\n",
+    include_str!("../scripts/chat_files_fixture.py"),
     "\n",
     include_str!("../scripts/agent_settings_fixture.py"),
     "\n",
@@ -92,6 +114,7 @@ pub enum Incoming {
     ServerRequest {
         id: String,
         method: String,
+        params: Value,
     },
     Disconnected(String),
     SignInRequired,
@@ -114,9 +137,23 @@ pub struct HydratedSnapshot {
     pub messages: Vec<Message>,
     pub parsed_tail: Vec<(usize, Arc<Vec<MdBlock>>)>,
     pub artifacts: Vec<Artifact>,
+    /// Where the rows above `messages` continue, when only the newest page was read.
+    pub older: Option<String>,
 }
 
 impl HydratedSnapshot {
+    /// The newest page of a transcript its resume left out.
+    pub fn with_page(mut self, page: crate::wire::TranscriptPage) -> Self {
+        self.older = page.next_cursor.clone();
+        self.messages = page.messages();
+        self.artifacts = collect_artifacts_with_display(&self.messages, &[]);
+        self.parsed_tail = Vec::new();
+        // These describe the whole transcript, which this client does not hold.
+        self.snapshot.transcript_etag = None;
+        self.snapshot.prefix_etag = None;
+        self
+    }
+
     pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
         if snapshot.not_modified == Some(true) {
             snapshot.messages = Vec::new();
@@ -126,6 +163,7 @@ impl HydratedSnapshot {
                 messages: Vec::new(),
                 parsed_tail: Vec::new(),
                 artifacts: Vec::new(),
+                older: None,
             };
         }
         // Older owners can send active and archived Home digests in either projection.
@@ -136,16 +174,10 @@ impl HydratedSnapshot {
             rows.retain(|row| !is_digest(row));
         }
         let digests_removed = stored_count - snapshot.messages.len();
-        // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
+        // The chat's files and outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
-        let index_offset = if snapshot.delta == Some(true) {
-            snapshot.base_message_count.unwrap_or(0)
-        } else {
-            0
-        };
         let display_slice = snapshot.display_messages.as_deref().unwrap_or(&[]);
-        let artifacts =
-            collect_artifacts_with_display(&snapshot.messages, display_slice, index_offset);
+        let artifacts = collect_artifacts_with_display(&snapshot.messages, display_slice);
         // Preserve evidence of stored history before dropping its rows. An empty
         // display projection must not make a meaningful session replaceable.
         snapshot.message_count = Some(
@@ -167,6 +199,7 @@ impl HydratedSnapshot {
             messages,
             parsed_tail,
             artifacts,
+            older: None,
         }
     }
 }
@@ -219,6 +252,11 @@ impl Reply {
             }
             Self::Refused(reason) => Err(reason),
         }
+    }
+
+    /// The gateway is busy or silent, not refusing: the same id is sent again (`delivery`).
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Refused(reason) if crate::delivery::retryable(reason))
     }
 
     pub fn declined_before_admission(&self) -> bool {
@@ -380,6 +418,8 @@ impl Gateway {
             json!({ "http_post": M::NAME, "id": id, "params": params })
         } else if M::HTTP_PUT {
             json!({ "http_put": M::NAME, "id": id, "params": params })
+        } else if M::HTTP_DELETE {
+            json!({ "http_delete": M::NAME, "id": id, "params": params })
         } else {
             json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
         };
@@ -423,6 +463,11 @@ impl Gateway {
         }))
     }
 
+    /// Answers a server request later, from another thread.
+    pub fn responder(&self) -> Responder {
+        Responder(self.outgoing.clone())
+    }
+
     fn send(&self, frame: Value) -> Result<(), String> {
         let text = frame.to_string();
         if text.len() + 1 > MAX_FRAME as usize {
@@ -431,6 +476,21 @@ impl Gateway {
         self.outgoing
             .try_send(text)
             .map_err(|_| "Gateway connection cannot accept the request".into())
+    }
+}
+
+pub struct Responder(Sender<String>);
+
+impl Responder {
+    /// Blocks while the connection is busy; an answer to a closed connection is dropped.
+    pub fn answer(self, id: &str, answer: Result<Value, (i64, String)>) {
+        let frame = match answer {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err((code, message)) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
+        };
+        let _ = self.0.send_blocking(frame.to_string());
     }
 }
 
@@ -567,9 +627,10 @@ fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
 fn old_gateway_home_refusal_explains_how_to_open_home() {
     let frame = br#"{"jsonrpc":"2.0","id":1,"error":{"code":4001,"message":"invalid_params","data":{"reason":"invalid_params","fields":["home","display_only","include_inventory"]}}}"#;
     let hint = Mutex::new(HashMap::from([(1, ReplyHint::Snapshot("session.resume"))]));
-    let expected = "This gateway does not support Oracle. Update the gateway to open it.";
+    let expected =
+        "This gateway does not support the main agent view. Update the gateway to open it.";
     for hints in [None, Some(&hint)] {
-        assert!(matches!(decode_with_hints(frame, false, hints).unwrap(),
+        assert!(matches!(decode_with_hints(frame, hints).unwrap(),
             Some(Incoming::Reply { reply: Reply::Refused(reason), .. }) if reason == expected));
     }
     assert!(matches!(refused_from_error(&serde_json::json!({
@@ -588,7 +649,8 @@ fn refused_from_error(error: &Value) -> Reply {
             .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("home")))
     {
         return Reply::Refused(
-            "This gateway does not support Oracle. Update the gateway to open it.".into(),
+            "This gateway does not support the main agent view. Update the gateway to open it."
+                .into(),
         );
     }
     // The one free-text reason that crosses: a refused transcription, as one short line.
@@ -616,7 +678,6 @@ pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<In
 
 pub(crate) fn decode_with_hints(
     line: &[u8],
-    _fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
 ) -> serde_json::Result<Option<Incoming>> {
     decode_frame(line, false, false, hints)
@@ -678,7 +739,15 @@ fn decode_frame(
                     })
                     .map_or_else(
                         || "Gateway connection failed".into(),
-                        |reason| reason.replace('_', " "),
+                        |reason| match reason.as_str() {
+                            "hermes_runtime_missing" => {
+                                "Hermes isn't installed on this computer yet. Open the install guide to add it.".into()
+                            }
+                            "absent" => {
+                                "The Hermes gateway service is stopped. Run `pantheon gateway start` in a terminal.".into()
+                            }
+                            _ => reason.replace('_', " "),
+                        },
                     ),
             )));
         }
@@ -698,7 +767,11 @@ fn decode_frame(
                 .map(Some)
         }
         (Some(method), Some(Value::String(id))) if id.starts_with("srq-") => {
-            Ok(Some(Incoming::ServerRequest { id, method }))
+            Ok(Some(Incoming::ServerRequest {
+                id,
+                method,
+                params: frame.params.unwrap_or_default(),
+            }))
         }
         (None, Some(Value::Number(id))) => {
             let Some(req_id) = id.as_u64() else {
@@ -1463,8 +1536,8 @@ mod tests {
         })
         .to_string();
         assert_eq!(peek_jsonrpc_reply_id(snap_line.as_bytes()), Some(42));
-        let incoming = decode_with_hints(snap_line.as_bytes(), false, Some(&hints))
-            .expect("hydrated snapshot");
+        let incoming =
+            decode_with_hints(snap_line.as_bytes(), Some(&hints)).expect("hydrated snapshot");
         match incoming {
             Some(Incoming::Reply {
                 id: 42,
@@ -1494,7 +1567,7 @@ mod tests {
         map.insert(7u64, ReplyHint::Snapshot("session.resume"));
         let hints = Mutex::new(map);
         let bad = br#"{"jsonrpc":"2.0","id":7,"result":{"session_id":3}}"#;
-        match decode_with_hints(bad, false, Some(&hints)).expect("frame") {
+        match decode_with_hints(bad, Some(&hints)).expect("frame") {
             Some(Incoming::Reply {
                 id: 7,
                 reply: Reply::Refused(reason),

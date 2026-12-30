@@ -18,7 +18,6 @@ def _title_generation():
     """``auxiliary.title_generation``: the standard keys plus the title switches.
 
     prefer_fast_model opts in to the provider fast tier; auto otherwise = main model.
-    session_search no longer uses an aux LLM (#27590); leftover auxiliary.session_search is ignored.
     """
     return {
         "enabled": True,

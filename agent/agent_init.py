@@ -496,7 +496,7 @@ _SESSION_STATE: dict[str, Any] = {
     "_session_persist_lock": threading.RLock,
     # CLI's just-accepted user dict, reused by turn setup so its durable marker survives a
     # close-persistence race.
-    "_pending_cli_user_message": None,
+    "_pending_cli_user_message": None, "_issued_turn_user_uid": None, "_current_turn_message_uid": None, "_current_turn_staged": None, "_current_turn_uids": set, "_pre_turn_history": None, "_request_context_row": None, "_input_saved_for_compaction": None, "_compaction_put_off": False, "_unsettled_input": None,
     "_last_flushed_db_idx": 0,  # DB-write cursor (prevents duplicate writes)
     "_session_db_created": False,  # DB row deferred to run_conversation()
     # False on helper agents (compression / hygiene / review forks) that hand the session to
@@ -558,7 +558,7 @@ def _init_prompt_cache_config(agent):
         logger.warning(
             "Agent configuration for prompt_caching.cache_ttl could not be loaded (%s); "
             "using default prompt caching settings. Check the active Hermes Python "
-            "environment and dependencies; run 'hermes config check' after "
+            "environment and dependencies; run 'pantheon config check' after "
             "configuration imports work again.",
             type(exc).__name__,
         )
@@ -968,7 +968,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
         "reasoning_config": reasoning_config,
         "max_tokens": max_tokens,
     }
-    # Process-scoped --yolo is persisted so `hermes --resume` restores the bypass
+    # Process-scoped --yolo is persisted so `pantheon --resume` restores the bypass
     # (SessionDB.session_yolo_enabled); session-scoped /yolo toggles persist separately.
     with suppress(Exception):
         from approval.gate import _YOLO_MODE_FROZEN
@@ -1291,7 +1291,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
-        idle_compact_after_seconds=idle_compact_after_seconds,
+        idle_compact_after_seconds=idle_compact_after_seconds, cold_compact_tokens=max(0, _parse_config_int(cfg.get("cold_compact_tokens", 50_000), 50_000)),
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
     )
 
@@ -1752,7 +1752,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         is_codex_backend=(agent.provider or "").strip().lower() == "openai-codex",
     )
     agent.max_compression_attempts = cs.max_attempts
-    agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
+    agent.compression_idle_compact_after_seconds, agent.compression_cold_compact_tokens = cs.idle_compact_after_seconds, cs.cold_compact_tokens
 
 
 def _enforce_minimum_context(agent):
@@ -2038,7 +2038,7 @@ def init_agent(
         logger.warning(
             "Agent configuration could not be loaded (%s); using defaults for "
             "memory, skills, compression and related settings. Check the active "
-            "Hermes Python environment and dependencies; run 'hermes config check' "
+            "Hermes Python environment and dependencies; run 'pantheon config check' "
             "after configuration imports work again.",
             type(exc).__name__,
         )

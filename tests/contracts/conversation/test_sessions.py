@@ -232,6 +232,14 @@ def test_system_prompt_is_byte_stable_and_none_clears(backend, scope_a):
     assert store_a.sessions.get(SessionId("sf-ghost")) is None
 
 
+def test_runtime_counters_read_what_get_reports(backend, scope_a):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("sf-rc"))
+    record = store_a.sessions.get(SessionId("sf-rc"))
+    assert store_a.sessions.runtime_counters(SessionId("sf-rc")) == (record.runtime_revision, record.runtime_generation)
+    assert store_a.sessions.runtime_counters(SessionId("sf-rc-ghost")) is None
+
+
 def test_tool_pin_is_stored_and_returned_whole(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("sf-pr2"))

@@ -355,7 +355,7 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     _plines(
         agent,
         "   Troubleshooting:",
-        "     • Re-authenticate: hermes auth add nous",
+        "     • Re-authenticate: pantheon auth add nous",
         "     • Check credits / billing: https://portal.nousresearch.com",
         f"     • Verify stored credentials: {display_hermes_home()}/auth.json",
         "     • Switch providers temporarily: /model <model> --provider openrouter",
@@ -374,7 +374,7 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
         _plines(
             agent,
             "   Auth method: Microsoft Entra ID (httpx event hook)",
-            "   Run `hermes doctor` for credential-chain diagnostics, or",
+            "   Run `pantheon doctor` for credential-chain diagnostics, or",
             "   `az login` if your developer session expired.",
         )
     else:
@@ -391,10 +391,10 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
         f"     • Check ANTHROPIC_TOKEN in {_dhh}/.env for Hermes-managed OAuth/setup tokens",
         f"     • Check ANTHROPIC_API_KEY in {_dhh}/.env for API keys or legacy token values",
         "     • For API keys: verify at https://platform.claude.com/settings/keys",
-        "     • Hermes login (OAuth): run 'hermes auth add anthropic' to sign in again, then retry",
-        "     • Inspect what Hermes holds: hermes auth list anthropic",
-        "     • Legacy cleanup: hermes config set ANTHROPIC_TOKEN \"\"",
-        "     • Clear stale keys: hermes config set ANTHROPIC_API_KEY \"\"",
+        "     • Hermes login (OAuth): run 'pantheon auth add anthropic' to sign in again, then retry",
+        "     • Inspect what Hermes holds: pantheon auth list anthropic",
+        "     • Legacy cleanup: pantheon config set ANTHROPIC_TOKEN \"\"",
+        "     • Clear stale keys: pantheon config set ANTHROPIC_API_KEY \"\"",
     )
 
 
@@ -837,13 +837,13 @@ def _print_nonretryable_auth_guidance(
             _vlines(
                 agent,
                 f"   💡 xAI OAuth token was rejected (HTTP {status_code}). To fix:",
-                "      re-authenticate with xAI Grok OAuth (SuperGrok / Premium+) from `hermes model`.",
+                "      re-authenticate with xAI Grok OAuth (SuperGrok / Premium+) from `pantheon model`.",
             )
         else:  # nous
             _vlines(
                 agent,
                 f"   💡 The Nous API rejected the credential (HTTP {status_code}).",
-                "      Check NOUS_API_KEY in this profile or choose a provider with `hermes model`.",
+                "      Check NOUS_API_KEY in this profile or choose a provider with `pantheon model`.",
             )
             # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
             # name even after a successful re-auth.
@@ -867,7 +867,7 @@ def _print_nonretryable_auth_guidance(
     _vlines(
         agent,
         "   💡 Your API key was rejected by the provider. Check:",
-        "      • Is the key valid? Run: hermes setup",
+        "      • Is the key valid? Run: pantheon setup",
         f"      • Does your account have access to {model}?",
     )
     if base_url_host_matches(str(base_url), "openrouter.ai"):
@@ -961,7 +961,7 @@ def nonretryable_client_error_result(
         _vlines(
             agent,
             f"   💡 {CONTENT_POLICY_NEXT_STEPS}",
-            "      To route future blocks to another provider automatically: hermes fallback add",
+            "      To route future blocks to another provider automatically: pantheon fallback add",
         )
     # Prompt-injection guardrail (OpenRouter Guardrails #155460): an account-level content filter
     # judged the payload before any model ran, so the fix is a dashboard setting — never
@@ -997,12 +997,12 @@ def nonretryable_client_error_result(
         # filter on every later message and locks the chat (the "stuck session" report); the owner
         # erases the durable turn-start row after the lease releases. Mirrors #1630.
         from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
-        _clean = history_before_current_turn(messages, current_turn_user_idx, conversation_history)
+        _clean = history_before_current_turn(messages, current_turn_user_idx, conversation_history, agent=agent)
         return _content_policy_blocked_result(
             _clean, api_call_count,
             final_response="⚠️ " + content_policy_copy(label=_plabel, summary=_nonretryable_summary),
             error_detail=_nonretryable_summary,
-            boundary_row_id=refused_turn_boundary_row_id(messages, current_turn_user_idx),
+            boundary_row_id=refused_turn_boundary_row_id(messages, current_turn_user_idx, agent=agent),
         )
     # Skip persistence on likely context-overflow (400 + large session): persisting the
     # failed message grows the session and repeats the failure.
@@ -1255,6 +1255,11 @@ def abort_turn_on_interrupt(
     agent._drop_trailing_empty_response_scaffolding(messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
     agent._persist_session(messages, conversation_history)
+    # The person's Stop also ends the route's open provider outage; a gateway shutdown leaves it open.
+    from agent.interrupt_control import is_user_stop
+    if is_user_stop(agent):
+        from agent.provider_outage_budget import close_on_user_stop
+        close_on_user_stop(agent)
     # The turn was stopped, not rebuilt: a pending steer was aimed at this turn's next
     # tool iteration, which will no longer happen — drop it (hard-cancel semantics).
     agent.clear_interrupt(hard_cancel=True)
@@ -1274,11 +1279,13 @@ def interruptible_backoff_sleep(
 
     On interrupt with ``_retry`` given and a redirect pending: preserve the redirect, arm
     ``_retry.restart_with_redirected_messages`` and return ``None`` (caller rebuilds the
-    turn). Otherwise return the ``interrupted`` result dict. ``None`` when the wait completed."""
+    turn). Otherwise return the ``interrupted`` result dict (a zero wait still honours a pending Stop).
+    ``None`` when the wait completed."""
     sleep_end = time.time() + wait_time
     _touch_counter = 0
-    while time.time() < sleep_end:
-        if agent._interrupt_requested:
+    while True:
+        # Checked before the deadline, so a zero wait still honours a pending Stop.
+        if agent._interrupt_requested is True:
             if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
                 _retry.restart_with_redirected_messages = True
                 return None
@@ -1286,6 +1293,8 @@ def interruptible_backoff_sleep(
                 agent, messages, conversation_history, api_call_count,
                 abort_message=abort_message, interrupt_text=interrupt_text,
             )
+        if time.time() >= sleep_end:
+            break
         time.sleep(0.2)
         _touch_counter += 1
         if _touch_counter % 150 == 0:  # 150 × 0.2s = 30s
@@ -1703,7 +1712,8 @@ def route_classified_error(
                 # from the engine's overflow guard (upstream PR #77169 review).
                 messages, system_message,
                 approx_tokens=estimate_request_tokens_rough(api_messages, tools=agent.tools or None),
-                task_id=effective_task_id, trigger="overflow", overflow_reason=classified.reason.value,
+                task_id=effective_task_id, bypass_cooldown=True, trigger="overflow",
+                overflow_reason=classified.reason.value,
             )
             conversation_history = conversation_history_after_compression(agent, messages, conversation_history)
             if len(messages) < original_len or old_ctx > _LONG_CONTEXT_TIER_CAP:

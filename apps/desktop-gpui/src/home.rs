@@ -2,13 +2,29 @@ use super::{Boot, Tile, Workspace};
 use gpui::{Context, Window};
 use hermes_desktop_gpui::drafts::Home as SavedHome;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Offered {
+    pub(super) overview: bool,
+    pub(super) attention: bool,
+    pub(super) conclave: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Home {
     pub(super) saved: SavedHome,
     pub(super) restored: bool,
     pub(super) resolved: bool,
+    /// The tile whose resume in flight leaves the transcript out.
+    pub(super) paged: Option<u64>,
+    pub(super) opening: Option<super::older_messages::Opening>,
+    pub(super) conclave_focus: std::cell::OnceCell<gpui::FocusHandle>,
+    /// What the last connection offered, kept while the next one is dialled, so a dropped
+    /// socket does not put Oracle back among the tiles.
+    pub(super) offered: Offered,
     /// Oracle's overview pane (`home-overview-v1`).
     pub(super) overview: super::oracle::Overview,
+    /// Oracle's attention panel in that pane (`home_attention`).
+    pub(super) attention: super::attention::Attention,
 }
 
 impl Workspace {
@@ -26,7 +42,10 @@ impl Workspace {
     }
 
     pub(crate) fn home_name(&self) -> &str {
-        "Oracle"
+        super::main_agent_name(
+            self.agent_name.as_ref().map(|name| name.as_ref()),
+            self.home.saved.agent_name.as_deref(),
+        )
     }
 
     pub(crate) fn is_home(&self, tile: &Tile) -> bool {
@@ -65,7 +84,16 @@ impl Workspace {
     }
 
     pub(crate) fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.home_enabled() {
+        self.open_home_view(hermes_desktop_gpui::conclave::View::Main, window, cx);
+    }
+
+    pub(super) fn open_home_view(
+        &mut self,
+        view: hermes_desktop_gpui::conclave::View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.home_enabled() || !view.is_main() && !self.conclave_supported() {
             return;
         }
         let replacement = self.navigation_replacement(cx);
@@ -81,9 +109,12 @@ impl Workspace {
             || !matches!(self.boot, Boot::Ready | Boot::Offline | Boot::Reconnecting)
         {
             return;
-        } else if self.layout_count() >= 8 {
+        } else if !self.overview_supported() && self.layout_count() >= 8 {
+            // Oracle covers the chats and takes no place among them. Only where it is an ordinary
+            // tile (Classic, a gateway without its overview) does the limit apply.
+            let notice = format!("Close a tile to open {}.", self.home_name());
             if let Some(tile) = self.tile_mut(self.active) {
-                tile.notice = Some("Close a tile to open Oracle.".into());
+                tile.notice = Some(notice);
             }
             cx.notify();
             return;
@@ -100,6 +131,7 @@ impl Workspace {
             self.blank_tile(cx)
         };
         self.home.saved.key = Some(key);
+        self.select_home_transcript(key, view, window, cx);
         self.select_navigation(key, replacement, window, cx);
         self.focus_draft(window, cx);
         self.resume(key, cx);
@@ -114,7 +146,22 @@ impl Workspace {
         {
             return;
         }
+        self.configure_home_views(key, cx);
+        let paged = self.transcript_pages_supported() || self.conclave_supported();
+        self.request_home(key, created, paged, cx);
+    }
+
+    /// `paged`: leave the transcript out and read its newest page next (`older_messages`).
+    pub(super) fn request_home(
+        &mut self,
+        key: u64,
+        created: bool,
+        paged: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.home.resolved = false;
+        self.home.paged = paged.then_some(key);
+        hermes_desktop_gpui::kpi::mark("resume_sent", "home");
         let operation = if created {
             super::Operation::Create(key)
         } else {
@@ -128,6 +175,7 @@ impl Workspace {
                 display_projection: true,
                 display_only: self.compact_wire_supported(),
                 include_inventory: false,
+                omit_messages: paged,
             },
             cx,
         );
@@ -138,6 +186,8 @@ impl Workspace {
 
     pub(super) fn home_disconnected(&mut self) {
         self.home.resolved = false;
+        self.home.paged = None;
+        self.home.opening = None;
     }
 
     pub(super) fn home_snapshot(&mut self, key: u64, id: &str) {
@@ -177,8 +227,8 @@ impl Workspace {
             self.active = existing;
             self.focus_on_landing = true;
         }
-        if self.fullscreen == Some(key) {
-            self.fullscreen = Some(existing);
+        if self.tiling.fullscreen == Some(key) {
+            self.tiling.fullscreen = Some(existing);
         }
         existing
     }

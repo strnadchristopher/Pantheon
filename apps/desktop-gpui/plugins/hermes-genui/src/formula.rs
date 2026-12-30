@@ -324,13 +324,17 @@ pub(super) fn on_step(n: f64, min: f64, max: f64, step: f64) -> f64 {
     (snapped * factor).round() / factor
 }
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
+    let local_number = |key: &str| {
+        let v = view.local.get(key)?;
+        v.as_f64().or_else(|| v.as_str()?.parse().ok())
+    };
     let mut vars: BTreeMap<String, f64> = b["values"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| v.as_f64().map(|n| (k.clone(), n)))
         .collect();
-    let mut root = Node::new(path, Kind::Column, "").children([Node::new(
+    let mut root = Node::new(path, Kind::Card, "").children([Node::new(
         format!("{path}/title"),
         Kind::Heading,
         title(b),
@@ -340,13 +344,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         let key = format!("{path}/input/{id}");
         let min = value(input, &["min"], 0.);
         let max = value(input, &["max"], 100.);
-        let n = view
-            .local
-            .get(&key)
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
+        let n = local_number(&key)
             .unwrap_or(value(input, &["value", "default"], min))
             .clamp(min, max.max(min));
         let n = on_step(n, min, max.max(min), slider_step(input, min, max));
@@ -366,16 +364,10 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     if b["type"] == "simulate" {
         let name = word(&b["t"], &["name"]);
         let key = format!("{path}/time");
-        let t = view
-            .local
-            .get(&key)
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
+        let t = local_number(&key)
             .unwrap_or(value(&b["t"], &["to"], 30.))
             .clamp(0., value(&b["t"], &["to"], 30.));
-        vars.insert(name, t);
+        vars.insert(name.clone(), t);
         root.children.push(
             Node::new(
                 format!("{path}/time"),
@@ -387,8 +379,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             )
             .action("select", json!({"key":key})),
         );
-        let time = word(&b["t"], &["name"]);
-        let curve = json!({"kind":"line","unit":b["unit"],"title":format!("{} over time",title(b)),"x":{"name":time,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
+        let curve = json!({"kind":"line","unit":b["unit"],"title":format!("{} over time",title(b)),"x":{"name":name,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
         root.children
             .push(sample_chart(&curve, &format!("{path}/simulation"), &vars));
         for (i, pile) in list(&b["view"], &["piles"]).iter().enumerate() {
@@ -397,8 +388,12 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         }
     } else {
         for (i, o) in list(b, &["outputs", "results"]).iter().take(6).enumerate() {
-            root.children
-                .push(output(o, &format!("{path}/output/{i}"), &vars));
+            let mut out = output(o, &format!("{path}/output/{i}"), &vars);
+            // The first result is the answer the tool exists for.
+            if let Kind::Readout { big, .. } = &mut out.kind {
+                *big = i == 0;
+            }
+            root.children.push(out);
         }
     }
     if b["chart"].is_object() {
@@ -448,16 +443,26 @@ fn sample_chart(chart: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node 
     )])
 }
 fn output(o: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node {
+    let unit = text(&o["unit"]);
+    let (prefix, suffix) = split_unit(&unit);
+    let value = evaluate(&word(o, &["formula", "expr", "value"]), vars);
     Node::new(
         key,
-        Kind::Metric,
+        Kind::Readout {
+            label: named(o),
+            value,
+            prefix,
+            unit: suffix,
+            decimals: 2,
+            big: false,
+        },
         format!(
             "{}: {} {}",
             named(o),
-            evaluate(&word(o, &["formula", "expr", "value"]), vars)
+            value
                 .map(|n| format!("{n:.2}"))
                 .unwrap_or_else(|| "No data".into()),
-            text(&o["unit"])
+            unit
         ),
     )
 }

@@ -219,7 +219,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         runtime_revision=int(row.get("runtime_revision") or 0),
         runtime_generation=int(row.get("runtime_generation") or 0),
         lineage_origin_id=origin_id,
-        model_config_corrupt=is_corrupt_model_config(row.get("model_config")),
+        # A config that decoded to something is not corrupt: parse the cell a second time only when it did not.
+        model_config_corrupt=not config and is_corrupt_model_config(row.get("model_config")),
         model_config_json=row.get("model_config"),
         origin_json=row.get("origin_json"),
         tool_names=row.get("tool_names"),
@@ -727,6 +728,12 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             row = get_session(holder, session_id)
         return session_record(row) if row else None
+
+    def runtime_counters(self, session_id: SessionId) -> Optional[tuple[int, int]]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            row = holder._read_one("SELECT runtime_revision, runtime_generation FROM sessions WHERE id = ?", (session_id,))
+        return None if row is None else (int(row["runtime_revision"] or 0), int(row["runtime_generation"] or 0))
 
     def owns_session(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

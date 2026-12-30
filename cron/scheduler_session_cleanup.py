@@ -39,6 +39,9 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
     from cron.scheduler_detached_worker import defer_teardown_to_running_worker
 
     job_id = job["id"]
+    if job.get("name"):  # sessions are titled with what the person reads: the routine's plain title
+        from cron.routine_titles import title_for
+        job_name = title_for(job)
     workdir = scope.workdir if scope is not None else None
     deferred = defer_teardown_to_running_worker(
         worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir)

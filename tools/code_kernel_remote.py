@@ -29,6 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from tools.clean_truncation import captured_stream
 from tools.code_execution_rpc import _execute_checked, _private_dirs_cmd, _remote_write
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, stale_modules_warning
 
@@ -434,7 +435,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         rpc_thread.join(timeout=5)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
     result: dict[str, Any] = {
-        "status": "error", "stdout": cell_payload.get("stdout", ""), "stderr": cell_payload.get("stderr", ""),
+        "status": "error", "stdout": captured_stream(cell_payload, "stdout"), "stderr": captured_stream(cell_payload, "stderr"),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
         "tool_errors": tool_errors_since(tool_call_log),
     }

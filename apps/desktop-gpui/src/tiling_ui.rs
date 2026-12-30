@@ -1,4 +1,5 @@
 use crate::{
+    editor::Editor,
     probe,
     shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
@@ -112,6 +113,37 @@ mod tests {
     }
 }
 
+/// How the open tiles are arranged, the drag that is resizing them, and the saved workspaces.
+pub(crate) struct TilingState {
+    pub(crate) layout: Layout,
+    pub(crate) flipped: bool,
+    pub(crate) fullscreen: Option<u64>,
+    pub(crate) portrait: bool,
+    pub(crate) master_ratio: f32,
+    pub(crate) sash: Option<SidebarDrag>,
+    pub(crate) master_drag: Option<(tiling::Axis, Pixels, f32, f32)>,
+    pub(crate) workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
+    pub(crate) workspace_names: Vec<Entity<Editor>>,
+    pub(crate) preferences: hermes_desktop_gpui::drafts::TilingPreferences,
+}
+
+impl Default for TilingState {
+    fn default() -> Self {
+        Self {
+            layout: Default::default(),
+            flipped: false,
+            fullscreen: None,
+            portrait: false,
+            master_ratio: 0.55,
+            sash: None,
+            master_drag: None,
+            workspaces: Vec::new(),
+            workspace_names: Vec::new(),
+            preferences: Default::default(),
+        }
+    }
+}
+
 pub(super) struct SidebarDrag {
     start: Pixels,
     sidebar_width: f32,
@@ -120,16 +152,21 @@ pub(super) struct SidebarDrag {
 
 impl Workspace {
     pub(super) fn cycle_layout(&mut self, cx: &mut Context<Self>) {
-        let layouts = &self.tiling_preferences.layouts;
+        let layouts = &self.tiling.preferences.layouts;
         let index = layouts
             .iter()
-            .position(|layout| *layout == self.layout)
+            .position(|layout| *layout == self.tiling.layout)
             .unwrap_or(0);
         self.set_tile_layout(layouts[(index + 1) % layouts.len()], cx);
     }
 
-    fn tile_arrangement(&self, size: Size<Pixels>) -> (tiling::Node, Area) {
+    /// The open chats laid out on the stage, or `None` with no chat to lay out
+    /// (Oracle is not one, so a workspace holding only Oracle has none).
+    fn tile_arrangement(&self, size: Size<Pixels>) -> Option<(tiling::Node, Area)> {
         let ids = self.layout_keys();
+        if ids.is_empty() {
+            return None;
+        }
         let shell = self.shell_geometry(size);
         let area = Area {
             width: shell.stage_width.max(1.),
@@ -141,33 +178,33 @@ impl Workspace {
                 })
             .max(1.),
         };
-        let node = if let Some(key) = self.fullscreen {
+        let node = if let Some(key) = self.tiling.fullscreen {
             tiling::fullscreen(&ids, key, area)
         } else {
             tiling::arrangement(
-                self.layout,
+                self.tiling.layout,
                 &ids,
                 area,
-                self.portrait,
-                self.flipped,
-                self.master_ratio,
+                self.tiling.portrait,
+                self.tiling.flipped,
+                self.tiling.master_ratio,
             )
         };
-        (node, area)
+        Some((node, area))
     }
 
     pub(super) fn advance_panes(&mut self, size: Size<Pixels>, now: std::time::Instant) -> bool {
         if self.classic
             || !self.shows_session_stage()
             || self.board_covers()
+            || self.oracle_view()
             || self.screen.open
-            || self.layout_count() == 0
         {
-            self.shell.pane_layout = None;
-            self.shell.pane_reflow = Default::default();
-            return false;
+            return self.clear_panes();
         }
-        let (node, area) = self.tile_arrangement(size);
+        let Some((node, area)) = self.tile_arrangement(size) else {
+            return self.clear_panes();
+        };
         let mut target = Vec::new();
         node.rects(
             Rect {
@@ -182,12 +219,18 @@ impl Workspace {
         );
         self.shell.pane_layout = Some((node, area));
         let animate = !crate::shell_widgets::reduced_motion()
-            && self.fullscreen.is_none()
-            && self.sash.is_none()
-            && self.master_drag.is_none()
-            && self.right_sidebar.drag.is_none();
+            && self.tiling.fullscreen.is_none()
+            && self.tiling.sash.is_none()
+            && self.tiling.master_drag.is_none();
         self.shell.pane_reflow.update(target, now, animate);
         self.shell.pane_reflow.moving()
+    }
+
+    /// No tiles on the stage, so nothing is moving.
+    fn clear_panes(&mut self) -> bool {
+        self.shell.pane_layout = None;
+        self.shell.pane_reflow = Default::default();
+        false
     }
 
     pub(super) fn tile_area(
@@ -200,7 +243,10 @@ impl Workspace {
         let (node, area) = if let Some(layout) = &self.shell.pane_layout {
             layout
         } else {
-            fallback = self.tile_arrangement(size);
+            let Some(arranged) = self.tile_arrangement(size) else {
+                return div();
+            };
+            fallback = arranged;
             &fallback
         };
         let area = *area;
@@ -233,8 +279,8 @@ impl Workspace {
             .into_iter()
             .map(|seam| seam.bg(palette.hairline))
             .collect::<Vec<_>>();
-        let master_sash = if self.fullscreen.is_none()
-            && self.layout == Layout::Master
+        let master_sash = if self.tiling.fullscreen.is_none()
+            && self.tiling.layout == Layout::Master
             && !self.shell.pane_reflow.moving()
         {
             if let tiling::Node::Split { axis, weights, .. } = node {
@@ -256,7 +302,8 @@ impl Workspace {
                     .enumerate()
                     .filter_map(|(index, (key, bounds))| {
                         let tile = self.tile_ref(key)?;
-                        let header_only = self.fullscreen.is_some_and(|focused| key != focused);
+                        let header_only =
+                            self.tiling.fullscreen.is_some_and(|focused| key != focused);
                         let header = if self.classic {
                             LOWER_HEADER
                         } else {
@@ -265,32 +312,6 @@ impl Workspace {
                         };
                         let caption_edge = header == landing::CHAT_BAR_HEIGHT
                             && bounds.x + bounds.area.width >= area.width - 0.5;
-                        if !header_only && self.is_home(tile) && self.oracle_view() {
-                            // Oracle alone on the stage: its header over its conversation and
-                            // the overview pane (`home-overview-v1`).
-                            return Some(
-                                column()
-                                    .absolute()
-                                    .left(px(bounds.x))
-                                    .top(px(bounds.y))
-                                    .w(px(bounds.area.width))
-                                    .h(px(bounds.area.height))
-                                    .child(self.chat_header(
-                                        tile,
-                                        header,
-                                        caption_edge,
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(self.oracle_body(tile, palette, bounds.area.width, cx))
-                                    .children(probe::region(
-                                        &self.probe,
-                                        format!("session-pane/{key}"),
-                                        None,
-                                    ))
-                                    .into_any_element(),
-                            );
-                        }
                         Some(
                             self.chat_surface(
                                 tile,
@@ -345,12 +366,15 @@ impl Workspace {
             });
         let project = self.tile_project(tile);
         let bot = tile.canonical_bot_chat || self.is_home(tile);
+        // Covering the stage, Oracle wears the project view's header: a plain bar over a hairline.
+        let covers = self.is_home(tile) && self.oracle_view();
         let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
             && self.shell.leading_tile.get() == Some(key);
         let name = crate::ui::pantheon_ui::chat_name(
             project.as_ref(),
+            self.tile_agent(tile).as_deref(),
             if bot && (self.is_home(tile) || title == "Bot Chat") {
                 String::new()
             } else {
@@ -397,13 +421,12 @@ impl Workspace {
                 .px(px(0.))
                 .rounded(px(6.))
                 .justify_center()
-                .child(crate::theme::icon(
-                    icon,
-                    "",
-                    palette.ink.opacity(0.6),
-                    16.,
-                    true,
-                ))
+                .child(crate::theme::icon(icon, palette.ink.opacity(0.6), 16.))
+        };
+        let close_label = if covers {
+            format!("Close {}", self.home_name())
+        } else {
+            "Close chat".to_owned()
         };
         row()
             .id(("chat-header", key as usize))
@@ -422,15 +445,20 @@ impl Workspace {
             ))
             .gap(px(6.))
             .pl(px(if leading { 8. } else { 16. }))
+            .when(covers, |header| {
+                header.border_b_1().border_color(palette.hairline)
+            })
             .pr(px(8.))
             .when(bot, |header| {
+                header.children(probe::region(
+                    &self.probe,
+                    format!("bot-chat-header/{key}"),
+                    None,
+                ))
+            })
+            .when(bot && !covers, |header| {
                 let ink = palette.brand_ink;
                 header
-                    .children(probe::region(
-                        &self.probe,
-                        format!("bot-chat-header/{key}"),
-                        None,
-                    ))
                     .child(div().absolute().inset_0().bg(linear_gradient(
                         90.,
                         linear_color_stop(ink.opacity(if palette.dark { 0.12 } else { 0.09 }), 0.),
@@ -481,7 +509,11 @@ impl Workspace {
                 header.child(
                     icon_button("back-to-home".into(), "chevron-left")
                         .children(probe::region(&self.probe, "back-to-home", None))
-                        .tooltip(tooltip_with("Back to Oracle", None::<&str>, palette))
+                        .tooltip(tooltip_with(
+                            format!("Back to {}", self.home_name()),
+                            None::<&str>,
+                            palette,
+                        ))
                         .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
                 )
             })
@@ -496,19 +528,31 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::brand::eye(palette.ink, 24.))
+                        .child(crate::agent_avatar_ui::home_mark(
+                            self.home_name(),
+                            if covers { 20. } else { 24. },
+                            palette.ink,
+                        ))
                         .child(
                             div()
                                 .text_size(crate::theme::scaled(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
-                                .child(self.home_name().to_owned()),
+                                .child(if tile.showing_conclave() {
+                                    "Conclave".to_owned()
+                                } else {
+                                    self.home_name().to_owned()
+                                }),
                         )
-                        .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
-                            90.,
-                            linear_color_stop(palette.ink.opacity(0.42), 0.),
-                            linear_color_stop(palette.ink.opacity(0.), 1.),
-                        ))),
+                        .when(!covers, |identity| {
+                            identity.child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(
+                                linear_gradient(
+                                    90.,
+                                    linear_color_stop(palette.ink.opacity(0.42), 0.),
+                                    linear_color_stop(palette.ink.opacity(0.), 1.),
+                                ),
+                            ))
+                        }),
                 )
             })
             .children(self.subagent_lineage(tile, palette, cx))
@@ -518,7 +562,7 @@ impl Workspace {
             })
             // Oracle's overview pane (`home-overview-v1`), with a dot while it is away and
             // something needs the person.
-            .when(self.is_home(tile) && self.oracle_view(), |header| {
+            .when(covers && !tile.showing_conclave(), |header| {
                 header.child(self.pane_toggle(
                     crate::workspace::manager::Pane::Oracle,
                     self.oracle_needs_you(),
@@ -534,61 +578,25 @@ impl Workspace {
                         format!("tile-close-{key}"),
                         Some(probe::Control {
                             role: "button",
-                            name: "Close chat".into(),
+                            name: close_label.clone(),
                             focus: tile.close_focus.clone(),
                             disabled: false,
                         }),
                     ))
-                    .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
+                    .tooltip(tooltip_with(close_label, Some("Ctrl W"), palette))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.close_tile(key, w, cx);
                         // The clicked button is gone; hand focus to the draft.
                         app.focus_draft(w, cx);
                     })),
             )
-            // The right sidebar has no closed rail; the top-right header opens
-            // it. Rightmost, where the panel's own close button was, so a
-            // second click after closing reopens it instead of closing the chat.
-            .when(
-                caption_edge && !self.classic && !self.right_sidebar.prefs.open,
-                |header| {
-                    header.child(
-                        icon_button("rightbar-toggle".into(), "layout-sidebar-right")
-                            .track_focus(&self.rightbar_toggle_focus)
-                            .children(probe::region(
-                                &self.probe,
-                                "rightbar-toggle",
-                                Some(probe::Control {
-                                    role: "button",
-                                    name: "Show right sidebar".into(),
-                                    focus: self.rightbar_toggle_focus.clone(),
-                                    disabled: false,
-                                }),
-                            ))
-                            .tooltip(tooltip_with(
-                                "Artifacts, changes and routines",
-                                Some(if cfg!(target_os = "macos") {
-                                    "⌘ Shift D"
-                                } else {
-                                    "Ctrl Shift D"
-                                }),
-                                palette,
-                            ))
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.toggle_right_sidebar(cx);
-                                // The opener goes away with the click; keep typing.
-                                app.focus_draft(window, cx);
-                            })),
-                    )
-                },
-            )
             .when(caption_edge && cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(8.)).flex_none())
             })
     }
 
-    /// A Thrall (subagent) session's header names its parent, quietly, before the
-    /// title: "Thrall of Release notes /". The parent's name opens (or
+    /// A subagent session's header names its parent, quietly, before the
+    /// title: "Subagent of Release notes /". The parent's name opens (or
     /// focuses) the parent session. Read from the session itself, so it shows
     /// however the tile was opened, restored or reopened.
     fn subagent_lineage(
@@ -677,7 +685,8 @@ impl Workspace {
         div()
             .id("sidebar-sash")
             .absolute()
-            .left(px(self.shell.sidebar_shown - 4.))
+            // Clear of the sidebar's own scrollbar.
+            .left(px(self.shell.sidebar_shown - crate::scrollbar::EDGE_GAP))
             .top_0()
             .bottom_0()
             .w(px(8.))
@@ -686,14 +695,16 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                    let (node, area) = app.tile_arrangement(size);
-                    let master_width = match node {
-                        tiling::Node::Split {
-                            axis: tiling::Axis::Row,
-                            weights,
-                            ..
-                        } if app.layout == Layout::Master
-                            && app.fullscreen.is_none()
+                    let master_width = match app.tile_arrangement(size) {
+                        Some((
+                            tiling::Node::Split {
+                                axis: tiling::Axis::Row,
+                                weights,
+                                ..
+                            },
+                            area,
+                        )) if app.tiling.layout == Layout::Master
+                            && app.tiling.fullscreen.is_none()
                             && weights.len() == 2 =>
                         {
                             Some((
@@ -703,7 +714,7 @@ impl Workspace {
                         }
                         _ => None,
                     };
-                    app.sash = Some(SidebarDrag {
+                    app.tiling.sash = Some(SidebarDrag {
                         start: event.position.x,
                         sidebar_width: app.sidebar_width,
                         master_width,
@@ -714,14 +725,16 @@ impl Workspace {
     }
 
     pub(super) fn drag_sidebar(&mut self, position: Pixels, cx: &mut Context<Self>) {
-        let Some(drag) = &self.sash else { return };
+        let Some(drag) = &self.tiling.sash else {
+            return;
+        };
         self.sidebar_width =
             (drag.sidebar_width + f32::from(position - drag.start)).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         if let Some((width, master)) = drag.master_width {
             // The sidebar sash borrows from the adjacent master track.
             let delta = (self.sidebar_width - drag.sidebar_width).min((master - 320.).max(0.));
             self.sidebar_width = drag.sidebar_width + delta;
-            self.master_ratio = ((master - delta) / (width - delta)).clamp(0.15, 0.85);
+            self.tiling.master_ratio = ((master - delta) / (width - delta)).clamp(0.15, 0.85);
         }
         self.sidebar_width_dirty = true;
         cx.notify();
@@ -756,31 +769,34 @@ impl Workspace {
                     tiling::Axis::Row => (event.position.x, area.width),
                     tiling::Axis::Column => (event.position.y, area.height),
                 };
-                app.master_drag = Some((axis, position, ratio, dimension));
+                app.tiling.master_drag = Some((axis, position, ratio, dimension));
                 cx.stop_propagation();
             }),
         )
     }
 
     pub(crate) fn set_tile_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        if !self.tiling_preferences.layouts.contains(&layout) {
+        if !self.tiling.preferences.layouts.contains(&layout) {
             return;
         }
-        self.layout = layout;
-        self.fullscreen = None;
+        self.tiling.layout = layout;
+        self.tiling.fullscreen = None;
         self.schedule_save(cx);
         cx.notify();
     }
 
     pub(super) fn flip_tiles(&mut self, cx: &mut Context<Self>) {
-        self.flipped = !self.flipped;
-        self.fullscreen = None;
+        self.tiling.flipped = !self.tiling.flipped;
+        self.tiling.fullscreen = None;
         self.schedule_save(cx);
         cx.notify();
     }
 
     pub(super) fn fullscreen_tile(&mut self, cx: &mut Context<Self>) {
-        self.fullscreen = if self.fullscreen.is_some() {
+        if self.oracle_view() {
+            return;
+        }
+        self.tiling.fullscreen = if self.tiling.fullscreen.is_some() {
             None
         } else {
             Some(self.stage_key())
@@ -794,11 +810,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = vec![muted("Saved workspaces", palette).into_any_element()];
-        rows.extend(self.workspaces.iter().enumerate().map(|(index, _)| {
+        rows.extend(self.tiling.workspaces.iter().enumerate().map(|(index, _)| {
             row()
                 .justify_between()
                 .gap(px(8.))
-                .when_some(self.workspace_names.get(index), |row, editor| {
+                .when_some(self.tiling.workspace_names.get(index), |row, editor| {
                     row.child(
                         div()
                             .flex_1()
@@ -847,7 +863,7 @@ impl Workspace {
         );
         rows.push(muted("Layouts", palette).py(px(8.)).into_any_element());
         rows.extend(Layout::ALL.map(|layout| {
-            let on = self.tiling_preferences.layouts.contains(&layout);
+            let on = self.tiling.preferences.layouts.contains(&layout);
             let name = match layout {
                 Layout::Grid => "Grid",
                 Layout::Master => "Master",
@@ -856,7 +872,7 @@ impl Workspace {
             };
             crate::shell_widgets::switch(("tiling-mode", layout as usize), name, on, palette)
                 .on_toggle(self.act(cx, move |app, _, cx| {
-                    let enabled = &app.tiling_preferences.layouts;
+                    let enabled = &app.tiling.preferences.layouts;
                     let choices: Vec<_> = Layout::ALL
                         .into_iter()
                         .filter(|candidate| {
@@ -868,8 +884,8 @@ impl Workspace {
                         })
                         .collect();
                     if let Some(first) = choices.first().copied() {
-                        app.tiling_preferences.layouts = choices;
-                        if !app.tiling_preferences.layouts.contains(&app.layout) {
+                        app.tiling.preferences.layouts = choices;
+                        if !app.tiling.preferences.layouts.contains(&app.tiling.layout) {
                             app.set_tile_layout(first, cx);
                         }
                         app.schedule_save(cx);
@@ -882,13 +898,13 @@ impl Workspace {
             crate::shell_widgets::switch(
                 "tiling-follow-orientation",
                 "Follow window orientation",
-                self.tiling_preferences.follow_orientation,
+                self.tiling.preferences.follow_orientation,
                 palette,
             )
             .description("Stack tiles vertically when the window is taller than wide.")
             .on_toggle(self.act(cx, |app, _, cx| {
-                app.tiling_preferences.follow_orientation =
-                    !app.tiling_preferences.follow_orientation;
+                app.tiling.preferences.follow_orientation =
+                    !app.tiling.preferences.follow_orientation;
                 app.schedule_save(cx);
                 cx.notify();
             }))
@@ -902,7 +918,6 @@ impl Workspace {
         rows.extend(
             [
                 ("Toggle sidebar", "Ctrl+D"),
-                ("Toggle right sidebar", "Ctrl+Shift+D"),
                 ("New chat in a new tile", "Ctrl+Alt+Enter"),
                 ("Reopen closed chat", "Ctrl+Shift+T"),
                 ("Next layout", "Ctrl+Alt+Space"),
@@ -932,7 +947,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (node, area) = self.tile_arrangement(window.viewport_size());
+        let Some((node, area)) = self.tile_arrangement(window.viewport_size()) else {
+            return;
+        };
         let mut rects = Vec::new();
         node.rects(Rect { x: 0., y: 0., area }, &mut rects);
         let target = if swap {
@@ -956,7 +973,7 @@ impl Workspace {
                 .position(|tile| tile.key == target)
                 .expect("neighbor tile");
             self.tabs.swap(from, to);
-            self.fullscreen = None;
+            self.tiling.fullscreen = None;
             self.schedule_save(cx);
             cx.notify();
         } else {
@@ -964,8 +981,8 @@ impl Workspace {
             // the keys: the next chat's composer takes focus (each tile keeps
             // its own draft).
             let typing = self.tile().draft.read(cx).focus.is_focused(window);
-            if self.fullscreen.is_some() {
-                self.fullscreen = Some(target);
+            if self.tiling.fullscreen.is_some() {
+                self.tiling.fullscreen = Some(target);
             }
             self.select(target, window, cx);
             if typing {
@@ -986,14 +1003,20 @@ impl Workspace {
         if self.current_overlay().is_some() {
             return;
         }
+        if self.attention_move(direction, swap, window, cx) {
+            return;
+        }
         self.navigate_tiles(direction, swap, window, cx);
     }
 
     pub(super) fn promote_tile(&mut self, cx: &mut Context<Self>) {
+        if self.oracle_view() {
+            return;
+        }
         let key = self.stage_key();
         if let Some(index) = self.tabs.iter().position(|tile| tile.key == key) {
             self.tabs[..=index].rotate_right(1);
-            self.fullscreen = None;
+            self.tiling.fullscreen = None;
             self.schedule_save(cx);
             cx.notify();
         }

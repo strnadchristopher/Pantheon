@@ -31,11 +31,12 @@ pub fn intent(text: &str) -> Intent {
     if status_question(text) {
         return Intent::Status;
     }
+    if stop_words(text) {
+        return Intent::Cancel;
+    }
     match text {
-        "cancel that" | "cancel that task" | "cancel this task" | "stop the task"
-        | "stop working" => Intent::Cancel,
         "repeat the result" | "what was the result" | "read the result" => Intent::Replay,
-        "stop" | "wait" | "okay" | "ok" | "thanks" | "thank you" | "yes" | "no" | "go ahead"
+        "wait" | "okay" | "ok" | "thanks" | "thank you" | "yes" | "no" | "go ahead"
         | "yes, go ahead" | "approve" | "deny" | "allow once" => Intent::Aside,
         _ => {
             if let Some(choice) = text
@@ -68,6 +69,39 @@ pub fn intent(text: &str) -> Intent {
             }
         }
     }
+}
+
+/// The whole utterance tells the agent to stop. It may be moving the pointer, so a bare "Stop"
+/// counts; "Stop the music" and "How do I stop a process?" are requests.
+fn stop_words(text: &str) -> bool {
+    let words: Vec<_> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let words = match words.as_slice() {
+        ["hermes" | "hey" | "okay" | "ok" | "no" | "wait", rest @ ..] => rest,
+        all => all,
+    };
+    !words.is_empty() && words.iter().all(|word| *word == "stop")
+        || matches!(
+            words.join(" ").as_str(),
+            "stop it"
+                | "stop that"
+                | "stop this"
+                | "stop now"
+                | "stop right now"
+                | "stop everything"
+                | "stop working"
+                | "stop the task"
+                | "stop that task"
+                | "stop this task"
+                | "cancel"
+                | "cancel it"
+                | "cancel that"
+                | "cancel that task"
+                | "cancel this task"
+                | "cancel the task"
+        )
 }
 
 /// Said while a task runs, these ask how it is going: the voice answers them from the task's
@@ -126,9 +160,6 @@ pub fn without_status_questions(text: &str) -> String {
         .join(" ")
 }
 
-/// "Okay." / "Thanks!" said over a task is a reaction, not a change to it.
-const ASIDE_MIN_WORDS: usize = 3;
-
 /// Words the live voice answered itself without opening a delegation, said while the agent is
 /// still on the task the call gave it. GPT-Live often replies "Okay, I'll compare Lisbon, Madrid
 /// and Rome" to "Actually, swap Paris for Rome" and never hands the change off, so the task never
@@ -137,7 +168,7 @@ const ASIDE_MIN_WORDS: usize = 3;
 pub fn steers_task(intent: Intent, text: &str) -> bool {
     match intent {
         Intent::Steer => true,
-        Intent::Request => text.split_whitespace().count() >= ASIDE_MIN_WORDS,
+        Intent::Request => super::promise::request_words(text),
         _ => false,
     }
 }
@@ -441,7 +472,13 @@ mod tests {
         for (text, expected) in [
             ("Cancel that task.", Intent::Cancel),
             ("Stop. Actually, use the preview.", Intent::Steer),
-            ("Stop", Intent::Aside),
+            ("Stop", Intent::Cancel),
+            ("Stop, stop, stop!", Intent::Cancel),
+            ("Wait, stop.", Intent::Cancel),
+            ("Stop that, please.", Intent::Cancel),
+            ("Wait.", Intent::Aside),
+            ("Stop the music.", Intent::Request),
+            ("Don't stop.", Intent::Request),
             ("How far along are you?", Intent::Status),
             ("Repeat the result, please.", Intent::Replay),
             ("Answer option 2.", Intent::Choice(1)),

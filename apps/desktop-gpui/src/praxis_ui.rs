@@ -155,8 +155,9 @@ impl Workspace {
         let presentation = crate::activity_rows::Presentation {
             probe: self.probe.clone().filter(|_| key == self.active),
             highlighting: self.highlighting.clone(),
+            tile: Some(key),
         };
-        crate::activity_rows::render_thinking(
+        crate::activity_rows::tool_ui::thinking(
             message,
             &format!("{}{key}-{msg_ix}", crate::activity_rows::THINKING_PREFIX),
             self.ui_settings.expand_thinking,
@@ -193,7 +194,8 @@ impl Workspace {
         let active = step.state == State::Active;
         let failed = step.state == State::Failed;
         let details_id = crate::activity_rows::tool_details_id(key, messages, message);
-        let open = crate::activity_rows::is_open(&details_id, cx);
+        let sent_id = details_id.clone();
+        let open = crate::activity_rows::expanded(&details_id, cx);
         let glyph = div().size(px(5.)).rounded_full().bg(if failed {
             palette.error
         } else if active {
@@ -234,10 +236,16 @@ impl Workspace {
         let presentation = crate::activity_rows::Presentation {
             probe: self.probe.clone(),
             highlighting: self.highlighting.clone(),
+            tile: Some(key),
         };
         let details =
             crate::activity_rows::tool_details(key, messages, message, palette, &presentation, cx);
         let ink = if failed { palette.error } else { palette.muted };
+        let hint = if open { "Hide details" } else { "Show details" };
+        let hint = messages[message]
+            .timestamp
+            .and_then(hermes_desktop_gpui::clock::came_through)
+            .map_or_else(|| hint.to_owned(), |at| format!("{at} · {hint}"));
         let line = row()
             .id(SharedString::from(format!("tool-line-{key}-{message}")))
             .group("tool-line")
@@ -288,32 +296,40 @@ impl Workspace {
                     })
                     .child(crate::activity_rows::disclosure(open, palette)),
             )
-            .tooltip(tooltip(
-                if open { "Hide details" } else { "Show details" },
-                palette,
-            ))
+            .tooltip(tooltip(hint, palette))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
-                app.toggle_transcript_row(details_id.clone(), cx);
+                app.toggle_row_in_place(Some(key), details_id.clone(), px(0.), cx);
             }));
+        let sent: Vec<_> = hermes_desktop_gpui::agent_messages::sent(messages, message)
+            .into_iter()
+            .enumerate()
+            .map(|(at, sent)| {
+                let id = format!("{sent_id}-sent-{at}");
+                self.sent_message_card(key, id, sent, palette, cx)
+            })
+            .collect();
         column()
             .w_full()
             .min_w_0()
             .child(line)
             .children(details)
+            .children(sent)
             .into_any_element()
     }
 
     /// Whether the composer's top edge shows the live turn's activity:
     /// from send until the turn ends, cancels or its send fails.
     pub(crate) fn turn_active(&self, tile: &crate::workspace::Tile) -> bool {
-        let failed_send = tile.optimistic.as_ref().is_some_and(|send| {
-            matches!(
-                send.phase,
-                hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
-            )
-        });
-        praxis::activity_lit(tile.running, tile.has_pending_submission(), failed_send)
+        let failed_send = tile
+            .optimistic
+            .as_ref()
+            .is_some_and(|send| send.needs_person());
+        praxis::activity_lit(
+            self.turn_shown(tile),
+            tile.has_pending_submission(),
+            failed_send,
+        )
     }
 }
 

@@ -114,7 +114,7 @@ fn normalized(f: &Value, v: Value) -> Result<Value, String> {
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let values = values(b, path, view);
     let sent = is_sent(b, path, view);
-    let mut root = Node::new(path, Kind::Column, "").children([Node::new(
+    let mut root = Node::new(path, Kind::Card, "").children([Node::new(
         format!("{path}/title"),
         Kind::Heading,
         title(b),
@@ -159,7 +159,11 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                             };
                             Node::new(
                                 format!("{key}/{oi}"),
-                                Kind::Check(selected),
+                                if kind == "checkbox" {
+                                    Kind::Check(selected)
+                                } else {
+                                    Kind::Tab(selected)
+                                },
                                 option_label(o),
                             )
                             .action("form-field", json!({"path":path,"field":id,"value":next}))
@@ -184,16 +188,18 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         root.children
             .push(Node::new(format!("{path}/sent"), Kind::Muted, "Sent"));
     } else {
-        root.children.push(Node::button(
-            format!("{path}/submit"),
-            if b["submit"].is_string() {
-                text(&b["submit"])
-            } else {
-                "Send".into()
-            },
-            "form-submit",
-            json!({"path":path}),
-        ));
+        root.children.push(
+            Node::new(
+                format!("{path}/submit"),
+                Kind::Primary,
+                if b["submit"].is_string() {
+                    text(&b["submit"])
+                } else {
+                    "Send".into()
+                },
+            )
+            .action("form-submit", json!({"path":path})),
+        );
     }
     root
 }

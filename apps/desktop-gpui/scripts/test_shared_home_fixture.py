@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from fixture import Fixture
-from transcript_fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_TITLE
+from transcript_fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_TITLE, finish_home_dispatch
 
 
 class SharedHomeFixture(unittest.TestCase):
@@ -29,7 +29,7 @@ class SharedHomeFixture(unittest.TestCase):
             state.request('session.resume', {'session_id': HOME})
             state.submit(HOME, {'input_id': 'dispatch', 'text': HOME_TASK_PROMPT})
             self.assertTrue(state.snapshot(HOME)['running'])
-            state.finish_home_dispatch()
+            finish_home_dispatch(state)
             home = state.snapshot(HOME)
             child = state.request('session.resume', {'session_id': HOME_TASK})
         self.assertFalse(home['running'])

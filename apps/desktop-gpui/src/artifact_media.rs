@@ -1,15 +1,11 @@
-//! Artifacts media without a browser: which outputs get a 48px thumbnail, a
-//! bounded lazy queue that reads them, and an inline video player paced one
-//! gateway second at a time.
+//! Video without a browser: an inline player paced one gateway second at a time.
 //!
 //! The UI owns gateway reads, image decoding and the window; this module owns
 //! the decisions (what to read next, which frame to show, which audio to
 //! queue, which reply is stale) so they are testable without either.
-use crate::right_sidebar::Output;
 use base64::Engine;
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -18,13 +14,11 @@ pub const FPS: u32 = 15;
 /// `audio` is raw s16le mono at this rate.
 pub const AUDIO_RATE: u32 = 24_000;
 const SAMPLES_PER_FRAME: usize = (AUDIO_RATE / FPS) as usize;
-/// Thumbnail reads in flight per panel.
-pub const THUMB_READS: usize = 2;
 /// Seconds read ahead of the one playing.
 const PREFETCH: u32 = 1;
 
-/// Every queue and player gets its own number, so a reply meant for a replaced
-/// panel or an earlier play-through can never land on the current one.
+/// Every player and play-through gets its own number, so a reply meant for an
+/// earlier one can never land on the current one.
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 fn next_token() -> u64 {
     NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
@@ -39,133 +33,16 @@ pub fn is_video(path: &str) -> bool {
     !ext.contains('/') && matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi")
 }
 
-/// Where an artifact's thumbnail comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThumbSource<'a> {
-    /// A `data:image/` URL already in the chat: decoded locally, never read.
-    Inline(&'a str),
-    /// A file the gateway reads with `preview=thumb` (a video's poster frame).
-    Gateway { path: &'a str, video: bool },
-}
-impl<'a> ThumbSource<'a> {
-    pub fn path(&self) -> &'a str {
-        match *self {
-            Self::Inline(path) | Self::Gateway { path, .. } => path,
-        }
-    }
-}
-
-/// Images and videos on the gateway's filesystem, and inline data images. Web
-/// URLs and other schemes are never read automatically.
-pub fn thumb_source(output: &Output) -> Option<ThumbSource<'_>> {
-    let (path, image) = match output {
-        Output::Image(path) => (path.as_str(), true),
-        Output::File(path) => (path.as_str(), false),
-        _ => return None,
-    };
-    if path.starts_with("data:") {
-        return (image && path.starts_with("data:image/")).then_some(ThumbSource::Inline(path));
-    }
-    if external(path) {
-        return None;
-    }
-    let video = !image && is_video(path);
-    (image || video).then_some(ThumbSource::Gateway { path, video })
-}
-
-/// `https://…`, `file:…`, `artifact:…`: a scheme longer than a drive letter.
-fn external(path: &str) -> bool {
-    path.split_once(':').is_some_and(|(scheme, _)| {
+/// A video on the gateway's filesystem. Web URLs and other schemes (one longer than a
+/// drive letter) keep their link behavior.
+pub fn is_local_video(path: &str) -> bool {
+    let external = path.split_once(':').is_some_and(|(scheme, _)| {
         scheme.len() > 1
             && scheme
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
-}
-
-/// The queue key for a thumbnail. Long inline images are fingerprinted rather
-/// than hashed whole on every frame.
-pub fn thumb_key(path: &str) -> Cow<'_, str> {
-    if path.len() <= 256 {
-        return Cow::Borrowed(path);
-    }
-    let head = path.get(..96).unwrap_or_default();
-    let tail = path.get(path.len() - 96..).unwrap_or_default();
-    Cow::Owned(format!("{}:{head}…{tail}", path.len()))
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Thumb<T> {
-    Loading,
-    Ready(T),
-    Failed,
-}
-
-/// Lazy thumbnail reads: only what the open Artifacts list asks for, in list
-/// order, at most [`THUMB_READS`] at once.
-pub struct ThumbQueue<T> {
-    generation: u64,
-    entries: HashMap<String, Thumb<T>>,
-    reading: usize,
-}
-impl<T> Default for ThumbQueue<T> {
-    fn default() -> Self {
-        Self {
-            generation: next_token(),
-            entries: HashMap::new(),
-            reading: 0,
-        }
-    }
-}
-impl<T> ThumbQueue<T> {
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-    pub fn get(&self, key: &str) -> Option<&Thumb<T>> {
-        self.entries.get(key)
-    }
-    pub fn ready(&self, key: &str) -> Option<&T> {
-        match self.entries.get(key) {
-            Some(Thumb::Ready(thumb)) => Some(thumb),
-            _ => None,
-        }
-    }
-    /// Read slots still free.
-    pub fn free(&self) -> usize {
-        THUMB_READS.saturating_sub(self.reading)
-    }
-    /// Claims `key` for a read; false when it is known or the queue is full.
-    pub fn start(&mut self, key: &str) -> bool {
-        if self.free() == 0 || self.entries.contains_key(key) {
-            return false;
-        }
-        self.entries.insert(key.to_owned(), Thumb::Loading);
-        self.reading += 1;
-        true
-    }
-    /// A read's answer; false (and ignored) when it is stale.
-    pub fn finish(&mut self, generation: u64, key: &str, thumb: Option<T>) -> bool {
-        if generation != self.generation {
-            return false;
-        }
-        let Some(entry) = self.entries.get_mut(key) else {
-            return false;
-        };
-        if !matches!(entry, Thumb::Loading) {
-            return false;
-        }
-        *entry = thumb.map_or(Thumb::Failed, Thumb::Ready);
-        self.reading -= 1;
-        true
-    }
-    /// A lost connection: unanswered and failed reads retry later, shown
-    /// thumbnails stay, and any late answer is ignored.
-    pub fn reset(&mut self) {
-        self.generation = next_token();
-        self.entries
-            .retain(|_, thumb| matches!(thumb, Thumb::Ready(_)));
-        self.reading = 0;
-    }
+    });
+    !external && is_video(path)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,73 +464,19 @@ mod tests {
     }
 
     #[test]
-    fn only_local_media_gets_a_thumbnail_and_web_urls_are_never_read() {
-        let image = Output::Image("./plots/latency.png".into());
-        assert_eq!(
-            thumb_source(&image),
-            Some(ThumbSource::Gateway {
-                path: "./plots/latency.png",
-                video: false
-            })
-        );
-        let video = Output::File("/workspace/out/demo.MP4".into());
-        assert_eq!(
-            thumb_source(&video),
-            Some(ThumbSource::Gateway {
-                path: "/workspace/out/demo.MP4",
-                video: true
-            })
-        );
-        let windows = Output::Image(r"C:\out\chart.png".into());
-        assert!(matches!(
-            thumb_source(&windows),
-            Some(ThumbSource::Gateway { .. })
-        ));
-        let inline = Output::Image("data:image/png;base64,AAAA".into());
-        assert_eq!(
-            thumb_source(&inline),
-            Some(ThumbSource::Inline("data:image/png;base64,AAAA"))
-        );
+    fn only_videos_on_the_gateway_play_inline() {
+        for local in ["/workspace/out/demo.MP4", "./a.webm", r"C:\out\demo.mov"] {
+            assert!(is_local_video(local), "{local}");
+        }
         for skipped in [
-            Output::Image("https://example.com/chart.png".into()),
-            Output::File("https://example.com/demo.mp4".into()),
-            Output::File("file:///tmp/demo.mp4".into()),
-            Output::File("/workspace/report.pdf".into()),
-            Output::File("data:text/plain;base64,AAAA".into()),
-            Output::Metric("42 ms".into()),
+            "https://example.com/demo.mp4",
+            "file:///tmp/demo.mp4",
+            "/workspace/report.pdf",
         ] {
-            assert_eq!(thumb_source(&skipped), None, "{skipped:?}");
+            assert!(!is_local_video(skipped), "{skipped}");
         }
         assert!(is_video("clip.webm?raw=1") && is_video("a/b.mov"));
         assert!(!is_video("archive.mp4/readme") && !is_video("movie"));
-    }
-
-    #[test]
-    fn thumbnail_reads_are_bounded_lazy_and_ignore_stale_answers() {
-        let mut queue = ThumbQueue::<u8>::default();
-        assert!(queue.start("a") && queue.start("b"));
-        assert!(!queue.start("c"), "at most THUMB_READS in flight");
-        assert!(!queue.start("a"), "never read twice");
-        let generation = queue.generation();
-        assert!(queue.finish(generation, "a", Some(1)));
-        assert!(!queue.finish(generation, "a", Some(9)), "answered once");
-        assert_eq!(queue.ready("a"), Some(&1));
-        assert!(queue.start("c"));
-        queue.reset();
-        assert!(!queue.finish(generation, "b", Some(2)), "stale after reset");
-        assert_eq!(queue.ready("a"), Some(&1), "shown thumbnails survive");
-        assert!(queue.get("b").is_none() && queue.free() == THUMB_READS);
-        assert!(queue.start("b"));
-        assert!(queue.finish(queue.generation(), "b", None));
-        assert_eq!(queue.get("b"), Some(&Thumb::Failed));
-        assert!(!queue.start("b"), "a failed read waits for a reconnect");
-        assert_ne!(
-            ThumbQueue::<u8>::default().generation(),
-            ThumbQueue::<u8>::default().generation()
-        );
-        let long = format!("data:image/png;base64,{}", "A".repeat(4000));
-        assert!(thumb_key(&long).len() < 256);
-        assert_eq!(thumb_key("short.png"), "short.png");
     }
 
     #[test]

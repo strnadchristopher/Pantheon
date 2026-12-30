@@ -4,7 +4,7 @@ The native GPUI client (apps/desktop-gpui) is Pantheon's only desktop client. A 
 removed path, package or harness is a bug waiting for the next release, so this guard scans every
 tracked text file. Prose that documents a contract the backend still keeps with *installed*
 Electron builds may name upstream's file, but must say so on the same line ("upstream ...").
-Removed paths themselves are listed in pm/pantheon-removed-paths.txt, which `hermes upstream`
+Removed paths themselves are listed in pm/pantheon-removed-paths.txt, which `pantheon upstream`
 uses to keep them out of every intake.
 """
 
@@ -24,6 +24,9 @@ _REFERENCE = re.compile(
 # Files that name removed paths on purpose.
 _EXEMPT = {
     "pm/pantheon-removed-paths.txt",
+    # Both rewrite the old fixture path inside a runner cached on the build hosts.
+    "apps/desktop-gpui/scripts/archie.sh",
+    "apps/desktop-gpui/scripts/lane-remote.sh",
     "tests/test_no_electron_client.py",
     "tests/hermes_cli/test_upstream_removed_paths.py",
 }

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from hermes_cli import agent_names
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
@@ -52,6 +53,22 @@ CREATE TABLE IF NOT EXISTS project_folders (
 CREATE INDEX IF NOT EXISTS idx_project_folders_path
     ON project_folders(path);
 
+-- What else a project is called, and where it lives on each machine (hermes_cli/project_places.py).
+-- A location's path belongs to its host; only project_folders holds paths on this one.
+CREATE TABLE IF NOT EXISTS project_aliases (
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    alias       TEXT PRIMARY KEY COLLATE NOCASE
+);
+
+CREATE TABLE IF NOT EXISTS project_locations (
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    host         TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    remote       TEXT,
+    verified_at  INTEGER NOT NULL,
+    PRIMARY KEY (project_id, host, path)
+);
+
 CREATE TABLE IF NOT EXISTS project_meta (
     key    TEXT PRIMARY KEY,
     value  TEXT
@@ -79,10 +96,19 @@ CREATE TABLE IF NOT EXISTS project_cards (
     completed_seq INTEGER,
     scan_mark INTEGER,
     attachments TEXT,
+    chat_archived INTEGER,
     PRIMARY KEY(project_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
+
+-- The agent that owns a project thread (hermes_cli/agent_names.py), kept apart from its card, which
+-- can be deleted while the chat lives on. ``session_id`` is the one the thread was created as.
+CREATE TABLE IF NOT EXISTS thread_agents (
+    session_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS project_board_versions (
     project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
@@ -135,6 +161,29 @@ CREATE TABLE IF NOT EXISTS project_decisions (
     PRIMARY KEY(project_id, id)
 );
 
+-- What a day's finished work amounted to (gateway/daily_results.py), written by a small model from the
+-- candidates behind ``fingerprint``. ``judged`` maps a session to its outcome line, or null for noise.
+CREATE TABLE IF NOT EXISTS daily_results (
+    owner TEXT NOT NULL,
+    day TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    judged TEXT NOT NULL,
+    generated_at INTEGER NOT NULL,
+    PRIMARY KEY(owner, day)
+);
+
+-- What threads made (hermes_cli/artifacts.py). ``path`` is the kept copy under ``<home>/artifacts``, or a URL.
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER,
+    created_at REAL NOT NULL
+);
+
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.
@@ -155,17 +204,19 @@ _INITIALIZED_PATHS: set[str] = set()
 # upgrades in place.
 _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color", "instructions")
 # Nullable TEXT columns that may be absent from a legacy row.
-_OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path", "instructions")
+_OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path", "instructions", "manager_name")
 # Desktop project colors: mid-lightness hues that keep contrast on dark, light and glass
 # backgrounds. ``pick_color`` hands out the first one no project uses yet.
 PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#fb7c3c", "#e879c9",
            "#84cc16", "#94a3b8")
 # When a card was made, last changed column, and left the board (Done, dismissed).
 _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
-# Declared completion ('agent' or 'user', and the admission seq it covers) and how far the card's
-# chat was scanned for pull requests it opened (a messages row id). Legacy rows keep NULL: none yet.
+# Declared completion ('agent' or 'user', and the admission seq it covers), how far the card's chat
+# was scanned for pull requests it opened (a messages row id), and whether its move to Done archived
+# the chat (gateway/project_board_archive.py). ``request`` is the manager turn that asked for the work
+# (gateway/project_requests.py). Legacy rows keep NULL: none yet.
 _CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"),
-                       ("attachments", "TEXT"))
+                       ("attachments", "TEXT"), ("chat_archived", "INTEGER"), ("request", "TEXT"))
 _ACTIVE_META_KEY = "active_id"
 # Bumped when the board learns to recognise more ways a chat opens a pull request (``gh -R … pr
 # create``): cards with no link are rescanned once from their first message.
@@ -218,7 +269,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             return
         conn.executescript(SCHEMA_SQL)
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode", "quick_check"):
+        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode", "quick_check", "manager_name"):
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if "manager_notes" not in cols:
@@ -243,6 +294,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             with write_txn(conn):
                 conn.execute("UPDATE project_cards SET scan_mark = NULL WHERE pr IS NULL")
                 _upsert_meta_locked(conn, _PR_SCAN_META_KEY, _PR_SCAN_VERSION)
+        agent_names.name_managers(conn)
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -286,6 +338,8 @@ class Project:
     folders: list[ProjectFolder] = field(default_factory=list)
     instructions: Optional[str] = None
     auto_created: bool = False
+    manager_name: Optional[str] = None  # its Project Manager's, given once (agent_names)
+    aliases: list[str] = field(default_factory=list)  # other names (project_places); not in to_dict
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
@@ -305,11 +359,13 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
         "SELECT path, label, is_primary, added_at FROM project_folders WHERE project_id = ? ORDER BY is_primary DESC, added_at ASC",
         (row["id"],),
     ).fetchall()
+    aliases = conn.execute("SELECT alias FROM project_aliases WHERE project_id = ? ORDER BY alias", (row["id"],))
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
         auto_created=bool(row["auto_created"]) if "auto_created" in keys else False,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
+        aliases=[r["alias"] for r in aliases],
         **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
     )
 
@@ -376,10 +432,10 @@ def create_project(
                 return duplicate.id
         conn.execute(
             "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, "
-            "archived, instructions, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            "archived, instructions, auto_created, manager_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
             (pid, _unique_slug(conn, slug_candidate), name, description, icon, color,
              normalize_slug(board_slug) if board_slug else None, primary, now, (instructions or "").strip() or None,
-             int(bool(auto_created))),
+             int(bool(auto_created)), agent_names.pick_manager_name(conn)),
         )
         conn.executemany(
             "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",
@@ -395,11 +451,11 @@ def pick_color(conn: sqlite3.Connection) -> str:
 
 
 def find_by_name(conn: sqlite3.Connection, name: str) -> Optional[Project]:
-    """The unarchived project whose name or slug matches ``name`` case-insensitively."""
+    """The unarchived project whose name, slug or alias matches ``name`` case-insensitively."""
     key = str(name or "").strip().casefold()
     if not key:
         return None
-    return next((p for p in list_projects(conn) if key in (p.name.casefold(), p.slug.casefold())), None)
+    return next((p for p in list_projects(conn) if key in map(str.casefold, (p.name, p.slug, *p.aliases))), None)
 
 
 def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[Project]:

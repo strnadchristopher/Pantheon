@@ -87,10 +87,6 @@ class TestBootstrapSelector:
         (home / ".env").write_text(dotenv, encoding="utf-8")
         assert cb.get_config_backend().name == expected
 
-    def test_dotenv_backend_override_is_gone(self):
-        # One mechanism: the bootstrap replaces #134362's per-call .env override.
-        assert not hasattr(cb, "_dotenv_backend_override")
-
 
 class TestRemoteBackendShape:
 

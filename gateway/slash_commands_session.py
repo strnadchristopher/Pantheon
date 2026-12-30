@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import shlex
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from agent.i18n import t
 from agent.prepared_compaction import hand_over
@@ -133,7 +133,7 @@ def _branch_message(msg: dict):
     """/branch child row; keeps the api_content sidecar so the branch's first turn replays the
     parent's exact wire bytes (warm provider prompt cache) instead of a cold prefill."""
     from persistence.conversation.messages import NewMessage
-    row = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
+    row: dict[str, Any] = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
     row["tool_calls"] = tuple(row["tool_calls"] or ())
     row["data_use"] = tuple(row["data_use"] or ())
     return NewMessage(role=msg.get("role", "user"), tool_name=msg.get("tool_name") or msg.get("name"),
@@ -169,7 +169,7 @@ def _authority_store(authority):
 async def discard_lost_turns(authority, session_id) -> str:
     """Messaging ``/discard`` (#134889 GW-10): acknowledge every ``unknown`` (lost-in-restart) turn
     of this chat's FIFO through the owner's fenced ``resolve_unknown``, the path Desktop's Discard,
-    the TUI queue and ``hermes sessions discard`` use. Never replays the input; the saved
+    the TUI queue and ``pantheon sessions discard`` use. Never replays the input; the saved
     followers run once it commits."""
     from gateway.session_contract import SessionRef
     from persistence.core.errors import AuthorityRefusal

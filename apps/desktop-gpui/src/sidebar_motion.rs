@@ -53,12 +53,6 @@ pub fn placement(available: f32, wanted: f32, min: f32) -> Placement {
     }
 }
 
-/// The smallest window (excluding the rail) in which the sidebar still
-/// pushes rather than overlays.
-pub fn push_threshold(min: f32) -> f32 {
-    min + MIN_SESSIONS
-}
-
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     1. - (1. - t).powi(3)
@@ -150,7 +144,6 @@ mod tests {
         assert_eq!(placement(720., 340., 280.), Placement::Push { width: 320. });
         assert_eq!(placement(680., 340., 280.), Placement::Push { width: 280. });
         assert!(placement(680., 340., 280.).pushes());
-        assert_eq!(push_threshold(280.), 680.);
     }
 
     #[test]

@@ -19,6 +19,8 @@ import sys
 import threading
 import uuid
 
+from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
+
 logger = logging.getLogger(__name__)
 
 
@@ -362,7 +364,7 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
         if adopted_generation != generation:
             agent = running.get(live.route)
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
-            authority.pending_stops[sid] = generation
+            _latch_shutdown_stop(authority, sid, generation)
         elif managed is not None and isinstance(agent, managed.ManagedWorker):
             # Still adopted after execute_managed dropped it from _managed_workers (settlement pending).
             _stop_managed_worker(agent, reason)
@@ -370,6 +372,28 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
             interrupt_for_stop(authority, agent, 'Profile stopping', tool_reason='gateway shutdown')
         signalled += 1
     return signalled
+
+
+def _latch_shutdown_stop(authority, sid, generation):
+    """Latch the Stop for a turn whose agent does not exist yet, with the shutdown label its direct interrupt
+    carries, for ``fire_latched_stop`` to deliver. A user's Stop latched first keeps no label."""
+    if authority.pending_stops.get(sid) != generation:
+        causes = getattr(authority, 'pending_stop_causes', None)
+        if causes is None:
+            causes = authority.pending_stop_causes = {}
+        causes[sid] = (generation, 'Profile stopping')
+    authority.pending_stops[sid] = generation
+
+
+def fire_latched_stop(authority, session_id, generation, agent):
+    """Deliver the Stop latched for ``generation`` to the agent ``adopt_agent`` installs. One a profile or runtime
+    stop latched keeps its shutdown label: unlabelled, the interrupt reads as the person's Stop, which drops a
+    leftover steer and ends the chat's open provider outage."""
+    from agent.interrupt_compat import request_hard_interrupt
+    latched = getattr(authority, 'pending_stop_causes', {}).pop(session_id, None)
+    if latched and latched[0] == generation:
+        return request_hard_interrupt(agent, latched[1], tool_reason='gateway shutdown')
+    return request_hard_interrupt(agent)
 
 
 def _stop_managed_worker(worker, reason):
@@ -415,8 +439,10 @@ def stop_managed_turns(runner, reason=None):
 
 
 def interrupt_side_agents(runner, reason):
-    """Whole-runtime shutdown: interrupt every counted side agent (``session_runtime_workers``)."""
+    """Whole-runtime shutdown: interrupt every counted side agent (``session_runtime_workers``) and end
+    the waits of turns whose agent is not built yet."""
     from gateway.session_runtime_workers import interrupt_side_agents as interrupt
+    interrupt_boot_mcp_discovery()
     return interrupt(runner, reason)
 
 
@@ -452,6 +478,9 @@ async def _retire_profile_authority(authority, timeout=None):
         logger.error('Profile %s hosted rooms did not stop; ownership retained', authority.profile_id)
     if not (workers_stopped and rooms_stopped):
         return False
+    # Lost-turn notices are sent beside recovery: let them finish (bounded) while the adapters are up.
+    from gateway.session_unattended_unknown import drain_lost_turn_notices
+    await drain_lost_turn_notices(authority)
     # Idle drains and receipt watchers wait on admissions this profile will no longer run.
     rest = _authority_tasks(authority)
     for task in rest:
@@ -623,13 +652,13 @@ async def _recover_profile_bot_mailbox(runner, authority):
             # settle, but the profile leaves the served set, so later boot never starts it.
             _withdraw_profile_home(runner, home)
             park_profile(runner, name, f'startup recovery failed; ownership retained (a control-socket rescan, '
-                                       f'`hermes -p {name} gateway run`, serves it once its writer stops): {exc}')
+                                       f'`pantheon -p {name} gateway run`, serves it once its writer stops): {exc}')
             return
         registry.remove(home)
         _publish_served_set(runner)
         release_profile_home(runner, home)
         park_profile(runner, name, f'startup recovery failed (a control-socket rescan, '
-                                   f'`hermes -p {name} gateway run`, serves it again): {exc}')
+                                   f'`pantheon -p {name} gateway run`, serves it again): {exc}')
 
 
 async def recover_gateway_native_sessions(runner):
@@ -817,6 +846,10 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
         except TimeoutError:
             logger.warning('Profile %s still has live writers at shutdown; its admissions stay for recovery',
                            getattr(authority, 'profile_id', '?'))
+    # Lost-turn notices go out before the adapters are torn down, within what the budget has left.
+    from gateway.session_unattended_unknown import NOTICE_SHUTDOWN_GRACE_S, drain_lost_turn_notices
+    grace = max(0.0, min(NOTICE_SHUTDOWN_GRACE_S, deadline - asyncio.get_running_loop().time()))
+    await asyncio.gather(*(drain_lost_turn_notices(authority, grace) for authority in authorities))
     # Work settled above. ACP has no per-session destroy,
     # so the stop is the end of every ACP session nobody is viewing (#118216).
     for authority in _authorities(runner):

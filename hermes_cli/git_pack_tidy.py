@@ -4,7 +4,7 @@ A partial clone downloads objects when git first needs them, and git asks for th
 the server what it already has, so the same trees (and, for history downloads, commits) land again
 and again, each download as its own packfile that nothing removes: ``.git`` reached 39 GiB on a
 ~1 GiB repository. A full ``git gc`` over that is all-or-nothing and on a big checkout runs for tens
-of minutes, so ``hermes update`` instead spends at most ``TIDY_BUDGET_SECONDS`` per run and every
+of minutes, so ``pantheon update`` instead spends at most ``TIDY_BUDGET_SECONDS`` per run and every
 unit of work it finishes is kept:
 
 1. Erase promisor packs whose every object is also in another promisor pack. Nothing is lost, and
@@ -317,8 +317,10 @@ def _merge_smallest_packs(repo_root: Path, pack_dir: Path, deadline: float, resu
                 return
             outputs = list(staging.glob("pack-*.idx"))
             if done.returncode != 0 or len(outputs) != 1:
+                from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- failure path only
+                from agent.redaction.cut import hidden_tail  # health: allow PLC0415 -- failure path only
                 logger.warning("Merging %d packs failed (%d outputs): %s", len(batch), len(outputs),
-                               done.stderr.strip()[-300:])
+                               hidden_tail(done.stderr.strip(), 300, redact_sensitive_text))
                 return
             new = outputs[0].with_suffix("")
             # Payload last: git ignores an index whose .pack is absent, so a kill before the final move

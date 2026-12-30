@@ -50,50 +50,27 @@ impl Appearance {
     }
 }
 
-/// How the sidebar groups chats. `Date` is the original age-based grouping.
+/// How the sidebar groups chats. `Status` is Oracle's Needs You / In Progress / Done; it is saved
+/// as `date`, the grouping it replaced, so older clients read the same document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionGrouping {
     Project,
     /// Unknown future values fall back to the default.
     #[default]
-    #[serde(other)]
-    Date,
+    #[serde(rename = "date", other)]
+    Status,
 }
 
 impl SessionGrouping {
-    pub const ALL: [SessionGrouping; 2] = [Self::Date, Self::Project];
+    pub const ALL: [SessionGrouping; 2] = [Self::Status, Self::Project];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Date => "Date",
+            Self::Status => "Status",
             Self::Project => "Project",
         }
     }
-}
-
-/// Sort rank of each chat when grouped by project, for a list already in
-/// activity order: pinned chats first, then projects by their most recent
-/// chat, chats without a project last. Equal ranks keep list order (stable
-/// sort), so each group keeps the list's activity order.
-pub fn project_ranks(chats: &[(bool, Option<&str>)]) -> Vec<u32> {
-    let mut seen: Vec<&str> = Vec::new();
-    for &(pinned, project) in chats {
-        if let Some(id) = project
-            && !pinned
-            && !seen.contains(&id)
-        {
-            seen.push(id);
-        }
-    }
-    chats
-        .iter()
-        .map(|&(pinned, project)| match project {
-            _ if pinned => 0,
-            Some(id) => 1 + seen.iter().position(|known| *known == id).unwrap_or(0) as u32,
-            None => u32::MAX,
-        })
-        .collect()
 }
 
 /// What fills the window behind the UI. `Window` keeps the window look
@@ -200,6 +177,18 @@ pub fn set_text_scale(scale: f32) -> bool {
     TEXT_SCALE.swap(scale.to_bits(), std::sync::atomic::Ordering::Relaxed) != scale.to_bits()
 }
 
+/// Whether agents' names wear their avatars.
+static AGENT_AVATARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn agent_avatars() -> bool {
+    AGENT_AVATARS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Shows or hides every avatar; true when it changed (so layouts must be redone).
+pub fn set_agent_avatars(on: bool) -> bool {
+    AGENT_AVATARS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
 /// How strongly the veil darkens (or, in Light, pales) an artwork, in
 /// percent. Higher reads more calmly; lower shows more of the painting.
 pub const VEIL_DEFAULT: u8 = 62;
@@ -209,14 +198,6 @@ pub const VEIL_MAX: u8 = 90;
 /// Five steps relative to the wallpaper palette's original glass opacity.
 pub const GLASS_DEFAULT: u8 = 3;
 
-fn veil() -> u8 {
-    VEIL_DEFAULT
-}
-
-fn yes() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiSettings {
@@ -224,56 +205,52 @@ pub struct UiSettings {
     pub status_open: bool,
     pub sidebar_width: Option<f32>,
     pub appearance: Appearance,
-    #[serde(default = "yes")]
     pub window_transparent: bool,
-    #[serde(default = "yes")]
     pub window_blur: bool,
-    #[serde(default)]
     pub backdrop: Backdrop,
-    #[serde(default = "veil")]
     pub backdrop_veil: u8,
     pub walglass_transparency: u8,
     /// The backend's auto-archiver reads this key from the profile's
     /// `desktop/ui-settings.json`, so it keeps its snake_case name on disk.
-    #[serde(
-        rename = "auto_archive_inactive",
-        alias = "autoArchiveInactive",
-        default = "yes"
-    )]
+    #[serde(rename = "auto_archive_inactive", alias = "autoArchiveInactive")]
     pub auto_archive_inactive: bool,
     /// Prompt enhancement (the model picker's toggle): sent as
     /// `prompt.submit { enhance }` when the backend offers it.
-    #[serde(default = "yes")]
     pub enhance_prompts: bool,
     /// Sessions show the model's thinking in full (each row can still be
     /// folded or opened on its own).
-    #[serde(default)]
     pub expand_thinking: bool,
     /// Sidebar grouping: by date (the original) or by project.
-    #[serde(default)]
     pub session_grouping: SessionGrouping,
+    /// The sidebar sections folded to their heading (`sidebar_groups::section`).
+    pub collapsed_sections: Vec<String>,
     /// The app-wide text size.
-    #[serde(default)]
     pub text_size: TextSize,
     /// The release channel this app updates from. Unset follows the installed build's own
     /// channel (`native_update::installed_channel`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<Channel>,
     /// The release channel the backend's runtime follows. The backend reads this key from the
     /// profile's `desktop/ui-settings.json` (hermes_cli/fork_runtime_release.py). Unset means
     /// stable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_update_channel: Option<Channel>,
     /// The status bar's optional context-use chip. Its own key, not a `statusItems` entry:
     /// builds that predate it ignore an unknown key but would reject an unknown item.
-    #[serde(default)]
     pub context_meter: bool,
     /// The composer's predicted next prompt after a reply (one small helper call per reply).
-    #[serde(default = "yes")]
     pub suggest_next: bool,
     /// The radial context meter beside Live voice in the composer.
-    #[serde(default = "yes")]
     pub composer_context_meter: bool,
+    /// The creature beside each agent's name. Off, names keep their colour and their link.
+    pub agent_avatars: bool,
+    /// Avatars picked for or given to agents, by `avatar_choice::key`, as `avatar_choice::Choice`
+    /// text. An agent that is not here has the one its name makes.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub avatar_choices: std::collections::BTreeMap<String, String>,
+    /// Agents whose thread began after this time (Unix seconds) are given a PetDex pet. Unset: off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pets_since: Option<f64>,
 }
 
 impl Default for UiSettings {
@@ -291,13 +268,17 @@ impl Default for UiSettings {
             auto_archive_inactive: true,
             enhance_prompts: true,
             expand_thinking: false,
-            session_grouping: SessionGrouping::Date,
+            session_grouping: SessionGrouping::Status,
+            collapsed_sections: Vec::new(),
             text_size: TextSize::Default,
             update_channel: None,
             backend_update_channel: None,
             context_meter: false,
             suggest_next: true,
             composer_context_meter: true,
+            agent_avatars: true,
+            avatar_choices: Default::default(),
+            pets_since: None,
         }
     }
 }
@@ -371,6 +352,18 @@ impl UiSettings {
         self.backdrop_veil = look.backdrop_veil.clamp(VEIL_MIN, VEIL_MAX);
     }
 
+    pub fn section_collapsed(&self, section: &str) -> bool {
+        self.collapsed_sections.iter().any(|known| known == section)
+    }
+
+    pub fn toggle_section(&mut self, section: &str) {
+        if self.section_collapsed(section) {
+            self.collapsed_sections.retain(|known| known != section);
+        } else {
+            self.collapsed_sections.push(section.to_owned());
+        }
+    }
+
     pub fn shows(&self, item: StatusItem) -> bool {
         self.status_items.contains(&item)
     }
@@ -409,6 +402,17 @@ mod tests {
     }
 
     #[test]
+    fn folded_sections_round_trip_and_start_open() {
+        let mut settings = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert!(!settings.section_collapsed("status:done"));
+        settings.toggle_section("status:done");
+        let mut settings = UiSettings::from_value(serde_json::to_value(&settings).unwrap());
+        assert!(settings.section_collapsed("status:done"));
+        settings.toggle_section("status:done");
+        assert!(settings.collapsed_sections.is_empty());
+    }
+
+    #[test]
     fn next_prompt_and_composer_meter_default_on_and_opt_out_round_trips() {
         let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
         assert!(old.suggest_next && old.composer_context_meter);
@@ -419,6 +423,33 @@ mod tests {
         assert_eq!(saved["suggestNext"], false);
         let back = UiSettings::from_value(saved);
         assert!(!back.suggest_next && !back.composer_context_meter);
+    }
+
+    #[test]
+    fn agent_avatars_default_on_and_opt_out_round_trips() {
+        assert!(UiSettings::from_value(serde_json::json!({"statusOpen": false})).agent_avatars);
+        let mut settings = UiSettings::default();
+        settings.agent_avatars = false;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["agentAvatars"], false);
+        assert!(!UiSettings::from_value(saved).agent_avatars);
+    }
+
+    #[test]
+    fn avatar_choices_round_trip_and_nobody_gets_a_pet_unasked() {
+        let mut settings = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert!(settings.avatar_choices.is_empty() && settings.pets_since.is_none());
+        settings
+            .avatar_choices
+            .insert("@main".into(), "pet:7:homelander".into());
+        // A kind a newer build saved is kept for it.
+        settings
+            .avatar_choices
+            .insert("gwen".into(), "photo:x".into());
+        settings.pets_since = Some(1_798_000_000.5);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["avatarChoices"]["@main"], "pet:7:homelander");
+        assert_eq!(UiSettings::from_value(saved), settings);
     }
 
     #[test]
@@ -467,34 +498,25 @@ mod tests {
     }
 
     #[test]
-    fn session_grouping_defaults_to_date_and_round_trips() {
+    fn session_grouping_defaults_to_status_and_round_trips() {
         assert_eq!(
             UiSettings::default().session_grouping,
-            SessionGrouping::Date
+            SessionGrouping::Status
         );
-        // A document saved before the toggle existed keeps the date grouping.
+        // A document saved before the toggle existed takes the default grouping.
         let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
-        assert_eq!(old.session_grouping, SessionGrouping::Date);
+        assert_eq!(old.session_grouping, SessionGrouping::Status);
         let mut settings = UiSettings::default();
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["sessionGrouping"],
+            "date"
+        );
         settings.session_grouping = SessionGrouping::Project;
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["sessionGrouping"], "project");
         assert_eq!(UiSettings::from_value(value), settings);
         let future = UiSettings::from_value(serde_json::json!({"sessionGrouping": "folder"}));
-        assert_eq!(future.session_grouping, SessionGrouping::Date);
-    }
-
-    #[test]
-    fn project_ranks_put_pinned_first_projects_by_recency_and_none_last() {
-        let chats = [
-            (false, None),
-            (false, Some("b")),
-            (true, Some("a")),
-            (false, Some("a")),
-            (false, Some("b")),
-        ];
-        assert_eq!(project_ranks(&chats), vec![u32::MAX, 1, 0, 2, 1]);
-        assert!(project_ranks(&[]).is_empty());
+        assert_eq!(future.session_grouping, SessionGrouping::Status);
     }
 
     #[test]

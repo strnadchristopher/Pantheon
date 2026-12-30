@@ -69,7 +69,7 @@ EXCLUDED: tuple[tuple[str, str, str], ...] = (
     ("persistence/sqlite/_state/holders.py", "def _argv_scoped_to_other_home(", IDENTITY),
     ("scripts/code_health/py_rules.py", "def argv_identity(", IDENTITY),
     ("scripts/install.ps1", "$completionArgs = @('-I', '-B', '-X', 'utf8', 'hermes_cli/source_completion.py', '--source', $InstallDir)", SHIPPED),
-    ("scripts/install.ps1", 'Invoke-Logged "Publishing the hermes command" { & $bootPy -I -X utf8 hermes_cli/_launchers.py $binDir }', SHIPPED),
+    ("scripts/install.ps1", 'Invoke-Logged "Publishing the pantheon command" { & $bootPy -I -X utf8 hermes_cli/_launchers.py $binDir }', SHIPPED),
     ("scripts/install.sh", '"$boot_py" -I -B -X utf8 hermes_cli/source_completion.py "${args[@]}") \\', SHIPPED),
     ("setup-hermes.sh", 'if ! "$boot_py" -I -X utf8 hermes_cli/_launchers.py "$bin_dir"; then', SHIPPED),
     ("tests/hermes_cli/test_stale_root_module_bridge.py", "def pre_handoff_purge(", OLD_NAMES),
@@ -91,7 +91,7 @@ BY_HAND: tuple[tuple[str, str], ...] = (
     ("hermes_cli/update_receipt.py", 'if (parent / "hermes_cli" / "main.py").is_file():'),
     ("hermes_cli/windows_ssh_runtime.py", 'launches_module = logical_argv[1:3] == ["-m", "hermes_cli.main"]'),
     ("persistence/sqlite/_state/holders.py", "_HERMES_PYTHON_MODULES = frozenset({"),
-    ("tools/skill_lock.py", 'if verb == "hermes" or (verb.startswith("python") and "hermes_cli.main" in args):'),
+    ("tools/skill_lock.py", 'if verb in ("pantheon", "hermes") or (verb.startswith("python") and "hermes_cli.main" in args):'),
 )
 
 

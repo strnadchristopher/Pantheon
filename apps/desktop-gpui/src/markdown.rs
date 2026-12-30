@@ -80,10 +80,6 @@ fn media_directive(line: &str) -> Option<String> {
     (!value.is_empty() && !value.contains(['\n', '\r'])).then(|| value.to_owned())
 }
 
-pub fn parse(src: &str) -> Vec<MdBlock> {
-    parse_markdown(src)
-}
-
 pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
     parse_live(src, true)
 }
@@ -93,7 +89,7 @@ pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
 /// reply still streams; a half-typed tag line is held back rather than shown raw.
 pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
     if !src.contains("MEDIA:") && !src.contains("::") {
-        return parse_markdown(src);
+        return parse(src);
     }
     let held = (!complete && !src.ends_with('\n'))
         .then(|| src.rfind('\n').map_or(0, |end| end + 1))
@@ -146,11 +142,11 @@ pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
         } else {
             continue;
         };
-        out.extend(parse_markdown(&src[start..at]));
+        out.extend(parse(&src[start..at]));
         out.push(block);
         start = offset;
     }
-    out.extend(parse_markdown(&src[start..]));
+    out.extend(parse(&src[start..]));
     out
 }
 
@@ -158,7 +154,7 @@ fn markdown_options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES
 }
 
-fn parse_markdown(src: &str) -> Vec<MdBlock> {
+pub fn parse(src: &str) -> Vec<MdBlock> {
     let mut out = Vec::new();
     let mut inline = Inline {
         text: String::new(),
@@ -434,6 +430,35 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
     out
 }
 
+/// The one chat a message is about: the `@session:` token of the only session its prose
+/// links, however often. Several chats, or none, name no subject; `own` (the chat the
+/// message is in) never counts.
+pub fn about<'a>(blocks: &'a [MdBlock], own: Option<&str>) -> Option<&'a str> {
+    let mut subject: Option<(&str, &str)> = None;
+    let inlines = blocks.iter().flat_map(|block| match block {
+        MdBlock::Heading(_, body)
+        | MdBlock::Paragraph(body)
+        | MdBlock::Quote(body)
+        | MdBlock::Item { body, .. } => std::slice::from_ref(body),
+        MdBlock::TableRow { cells, .. } => cells.as_slice(),
+        _ => &[],
+    });
+    for (_, token) in inlines.flat_map(|inline| &inline.links) {
+        let Some((_, id)) = crate::session_ref::parts(token) else {
+            continue;
+        };
+        if own == Some(id) {
+            continue;
+        }
+        match subject {
+            Some((_, seen)) if seen != id => return None,
+            Some(_) => {}
+            None => subject = Some((token, id)),
+        }
+    }
+    subject.map(|(token, _)| token)
+}
+
 /// `@session:` references in prose become links to that token; code and
 /// authored links keep them literal. The transcript shows each by its title.
 fn with_session_links(mut inline: Inline) -> Inline {
@@ -473,6 +498,27 @@ mod tests {
         MdBlock::Media {
             path: path.into(),
             settled: true,
+        }
+    }
+
+    #[test]
+    fn a_message_is_about_the_only_chat_it_links() {
+        let about = |text: &str| super::about(&super::parse(text), Some("me")).map(str::to_owned);
+        assert_eq!(
+            about("Sent: @session:d/s1.\n\n- again @session:s1").as_deref(),
+            Some("@session:d/s1")
+        );
+        assert_eq!(
+            about("From @session:me, see @session:s1").as_deref(),
+            Some("@session:s1")
+        );
+        for none in [
+            "@session:s1 and @session:s2",
+            "`@session:s1`",
+            "@session:me",
+            "plain",
+        ] {
+            assert_eq!(about(none), None, "{none}");
         }
     }
 

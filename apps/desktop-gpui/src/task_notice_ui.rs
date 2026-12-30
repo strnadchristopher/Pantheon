@@ -24,7 +24,7 @@ fn tone(state: TaskState, palette: Palette) -> (&'static str, Hsla) {
     }
 }
 
-/// A Project Manager note names a thread, not a Thrall: its status in the board's words.
+/// A Project Manager note names a thread, not a subagent: its status in the board's words.
 fn thread_status(state: TaskState) -> &'static str {
     match state {
         TaskState::Started => "Working",
@@ -60,8 +60,9 @@ impl Workspace {
             if manager {
                 app.open_thread_note(session.clone(), card.clone(), title.clone(), window, cx);
             } else {
-                // In Oracle's view the Thrall opens in its pane; elsewhere, as a chat.
-                app.open_oracle_thread(session.clone(), title.clone(), "Oracle".into(), window, cx);
+                // In Oracle's view the subagent opens in its pane; elsewhere, as a chat.
+                let from = app.home_name().to_owned();
+                app.open_oracle_thread(session.clone(), title.clone(), from, window, cx);
             }
         };
         let open_click = opens.clone();
@@ -70,7 +71,7 @@ impl Workspace {
             if manager {
                 "Open thread"
             } else {
-                "Open Thrall"
+                "Open subagent"
             },
             palette,
         )
@@ -163,7 +164,9 @@ impl Workspace {
                         task.state.status()
                     }),
             )
-            .child(
+            .child(crate::agent_avatar_ui::beside(
+                task.agent.as_deref(),
+                18.,
                 div()
                     .w_full()
                     .min_w_0()
@@ -173,8 +176,11 @@ impl Workspace {
                     .line_height(crate::theme::scaled(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.ink)
-                    .child(task.title),
-            )
+                    .child(hermes_desktop_gpui::wire::thread_label(
+                        task.agent.as_deref(),
+                        &task.title,
+                    )),
+            ))
             // The recap: one short sentence (gateway/session_home_dispatch.py `recap`), full width
             // so it wraps on a narrow card. GPUI text sized as a flex item beside a link collapses,
             // so the PR link sits with the actions instead of trailing the recap.

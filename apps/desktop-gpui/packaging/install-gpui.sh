@@ -5,6 +5,8 @@
 # Reads the release feed, verifies the archive's size and SHA-256, unpacks it to
 # <root>/releases/<buildId>, points <root>/current at it and registers the launcher.
 # Later updates are applied by the app itself with the same layout. No root, no Python needed beyond python3 for JSON.
+# When this machine has no Hermes yet, it then runs that release's scripts/install.sh, which installs the
+# agent and gateway and asks for a model provider. PANTHEON_APP_ONLY=1 installs just the app.
 set -Eeuo pipefail
 # publish-release rewrites this default to beta in the copy it publishes on channel-beta.
 channel=${PANTHEON_CHANNEL:-stable} # default-channel
@@ -20,9 +22,23 @@ apps=${PANTHEON_APPLICATIONS_DIR:-$data/applications}
 bin_dir=${PANTHEON_BIN_DIR:-$HOME/.local/bin}
 [[ $root == /* ]] || { echo "PANTHEON_GPUI_ROOT must be absolute" >&2; exit 2; }
 [[ $(uname -sm) == "Linux x86_64" ]] || { echo "Native Pantheon for Linux supports x86_64 only" >&2; exit 1; }
-for tool in curl tar python3 sha256sum flock; do
-  command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
+hermes_home=${HERMES_HOME:-$HOME/.hermes}
+need_hermes=1
+if [[ ${PANTHEON_APP_ONLY:-} == 1 || -x $hermes_home/hermes-agent/.hermes/bin/hermes ]] ||
+  command -v hermes >/dev/null || [[ -x $HOME/.local/bin/hermes ]]; then need_hermes=; fi
+missing=
+for tool in curl tar python3 sha256sum flock ${need_hermes:+git}; do
+  command -v "$tool" >/dev/null || missing+=" $tool"
 done
+if [[ $missing ]]; then
+  echo "Pantheon needs these tools first:$missing" >&2
+  packages=${missing/ sha256sum/ coreutils}; packages=${packages/ flock/ util-linux}
+  if command -v apt-get >/dev/null; then echo "Run: sudo apt-get install -y$packages" >&2
+  elif command -v dnf >/dev/null; then echo "Run: sudo dnf install -y$packages" >&2
+  elif command -v pacman >/dev/null; then echo "Run: sudo pacman -S --needed${packages/ python3/ python}" >&2
+  fi
+  exit 1
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -37,10 +53,10 @@ a = m["assets"]["linux-x64-gpui"]
 assert a["name"] == f"Hermes-gpui-{build}-linux-x64.tar.gz", "bad archive name"
 assert re.fullmatch(r"https://[^\s]+|http://127\.0\.0\.1:\d+/[^\s]*", a["url"]), "bad archive url"
 assert re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) and 0 < a["size"] <= 2 << 30, "bad archive digest or size"
-print(build, a["name"], a["url"], a["sha256"], a["size"], sep="\n")
+print(build, a["name"], a["url"], a["sha256"], a["size"], commit, sep="\n")
 PY
 ) || { echo "Release feed has no valid native Linux archive" >&2; exit 1; }
-build=${meta[0]} name=${meta[1]} url=${meta[2]} sha=${meta[3]} size=${meta[4]}
+build=${meta[0]} name=${meta[1]} url=${meta[2]} sha=${meta[3]} size=${meta[4]} commit=${meta[5]}
 
 mkdir -p "$root/releases"
 # Keep this inode for the native updater and future installs.
@@ -58,7 +74,18 @@ if [[ $(readlink "$root/current" 2>/dev/null || true) == "$root/releases/$build"
   echo "Pantheon $build is already installed."
 else
   echo "Downloading $name"
-  curl -fL --progress-bar --proto '=https,http' --max-filesize "$size" -o "$work/$name" "$url" 8>&-
+  # Some connections to GitHub's CDN crawl. Drop a slow one and resume on a new one; give up
+  # after three in a row that added nothing.
+  have=0 idle=0
+  : >"$work/$name"
+  while (( have < size )); do
+    curl -fL --progress-bar --proto '=https,http' --max-filesize "$size" --connect-timeout 15 \
+      --speed-limit 131072 --speed-time 8 -C - -o "$work/$name" "$url" 8>&- || true
+    now=$(stat -c %s "$work/$name")
+    (( now > have )) && idle=0 || idle=$((idle + 1))
+    have=$now
+    (( idle < 3 )) || { echo "Download failed or stalled; check the connection and try again" >&2; exit 1; }
+  done
   [[ $(stat -c %s "$work/$name") == "$size" ]] || { echo "Archive size mismatch" >&2; exit 1; }
   [[ $(sha256sum "$work/$name" | cut -d' ' -f1) == "$sha" ]] || { echo "Archive SHA-256 mismatch; nothing installed" >&2; exit 1; }
   # Reject absolute/parent paths and link members before anything is unpacked.
@@ -105,3 +132,18 @@ EOF
 mv -f "$apps/.ai.nous.hermes.gpui.desktop.$$" "$apps/ai.nous.hermes.gpui.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps" 2>/dev/null || true
 echo "Launcher: $apps/ai.nous.hermes.gpui.desktop   Command: $bin_dir/pantheon-gpui"
+
+if [[ $need_hermes ]]; then
+  exec 8>&- # the gateway this may start must not hold the app's install lock
+  case $channel in stable) branch=main ;; *) branch=beta ;; esac
+  echo
+  echo "Now installing Hermes, the agent Pantheon runs on (several minutes, about 3 GB)."
+  curl -fsSL --proto '=https' -o "$work/install.sh" \
+    "https://raw.githubusercontent.com/strnadchristopher/Pantheon/$commit/scripts/install.sh"
+  HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash "$work/install.sh" --branch "$branch" </dev/null || {
+    echo "The app is installed, but Hermes is not. Run this command again to retry." >&2
+    exit 1
+  }
+fi
+echo
+echo "Open Pantheon from your application menu, or run: $bin_dir/pantheon-gpui"

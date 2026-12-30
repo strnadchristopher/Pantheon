@@ -30,7 +30,7 @@ def offer_codex_native_compaction(agent: Any) -> None:
     host = "" if agent.platform == "cli" else " on the gateway host"
     agent._emit_startup_warning(
         "This profile has Codex native compaction turned off. To let OpenAI compact long chats, "
-        f"run `hermes config set compression.codex_responses_native auto` for this profile{host}. "
+        f"run `pantheon config set compression.codex_responses_native auto` for this profile{host}. "
         "To keep Hermes summaries, leave the setting off."
     )
 
@@ -56,7 +56,7 @@ def _build_codex_gpt5_autoraise_notice(
         f"ℹ Codex {model} caps context at {cap}, so auto-compaction was raised "
         f"to {to_pct}% (from {from_pct}%) to use more of the window before "
         f"summarizing.\n"
-        f"  Opt back out: hermes config set compression.codex_gpt55_autoraise false"
+        f"  Opt back out: pantheon config set compression.codex_gpt55_autoraise false"
     )
 
 
@@ -119,11 +119,10 @@ def _emit_compression_summary(agent, cs):
         if cs.enabled:
             # The active engine's own threshold — a plugin's differs from cs.threshold.
             _pct = getattr(_cc, "threshold_percent", cs.threshold)
-            _cap = getattr(_cc, "threshold_tokens_cap", None)
             # Name the cap only when it is what set the trigger; on small windows the ratio already sits below it.
             _eff_cap = getattr(_cc, "_effective_threshold_cap", lambda _ctx: None)(_cc.context_length)
             _cap_binds = _eff_cap is not None and _cc.threshold_tokens == _eff_cap
-            _cap_note = f" (capped at {_cap:,} tokens)" if _cap_binds else ""
+            _cap_note = f" (capped at {_eff_cap:,} tokens)" if _cap_binds else ""
             print(f"📊 Context limit: {_cc.context_length:,} tokens (compress at {int(_pct*100)}% = {_cc.threshold_tokens:,}{_cap_note})")
         else:
             print(f"📊 Context limit: {_cc.context_length:,} tokens (auto-compression disabled)")

@@ -72,6 +72,9 @@ impl Overview {
 impl Workspace {
     /// Oracle's hidden pane carries a dot while anything waits on the person.
     pub(crate) fn oracle_needs_you(&self) -> bool {
+        if self.attention_supported() {
+            return self.home.attention.needs_you() > 0;
+        }
         self.home.overview.attention() > 0
     }
 }
@@ -80,24 +83,46 @@ impl Workspace {
     pub(crate) fn overview_supported(&self) -> bool {
         self.home_enabled()
             && !self.classic
-            && self.runtime.as_ref().is_some_and(|runtime| {
-                runtime
+            && match &self.runtime {
+                Some(runtime) => runtime
                     .capabilities
                     .iter()
-                    .any(|cap| cap == model::CAPABILITY)
-            })
+                    .any(|cap| cap == model::CAPABILITY),
+                None => self.home.offered.overview,
+            }
     }
 
-    /// Oracle has the stage to itself (the only tile, or the one in fullscreen), so it has room
-    /// for its pane. Tiled beside other chats, it is a conversation like any other.
+    /// Before the connection's runtime and features are cleared: Oracle's view stays as it is
+    /// until the next gateway answers.
+    pub(super) fn hold_oracle(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            self.home.offered = crate::workspace::home::Offered {
+                conclave: self.home.offered.conclave,
+                overview: runtime
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == model::CAPABILITY),
+                attention: self
+                    .gateway_features
+                    .contains(hermes_desktop_gpui::oracle_attention::FEATURE),
+            };
+        }
+    }
+
+    /// Oracle's own tile, where it covers the chats instead of being tiled among them. Like the
+    /// project view's chats, it is in `tabs` and never in the layout.
+    pub(crate) fn oracle_key(&self) -> Option<u64> {
+        self.home
+            .saved
+            .key
+            .filter(|_| self.overview_supported())
+            .filter(|key| self.tabs.iter().any(|tile| tile.key == *key))
+    }
+
+    /// Oracle covers the stage whenever its chat is the active one. The chats underneath keep
+    /// their tiles, streams and drafts, and show again when another chat is picked.
     pub(crate) fn oracle_view(&self) -> bool {
-        let home = self.home.saved.key;
-        let alone = match self.fullscreen {
-            Some(key) => Some(key) == home,
-            None => self.layout_count() == 1,
-        };
         self.overview_supported()
-            && alone
             && self.opened_chat
             && matches!(self.boot, Boot::Ready | Boot::Reconnecting | Boot::Offline)
             && self.is_home(self.stage_tile())
@@ -119,7 +144,8 @@ impl Workspace {
     // --- reading -----------------------------------------------------------------------------
 
     pub(crate) fn read_overview(&mut self, cx: &mut Context<Self>) {
-        if !self.overview_supported() || self.boot != Boot::Ready {
+        // The attention panel takes the overview's place where the gateway has it.
+        if !self.overview_supported() || self.attention_supported() || self.boot != Boot::Ready {
             return;
         }
         self.home.overview.stale = false;
@@ -175,11 +201,13 @@ impl Workspace {
         if self.oracle_view() {
             self.read_overview(cx);
         }
+        self.attention_connected(cx);
     }
 
-    pub(super) fn oracle_disconnected(&mut self) {
+    pub(super) fn oracle_disconnected(&mut self, cx: &mut Context<Self>) {
         self.home.overview.refresh.reset();
         self.home.overview.stale = true;
+        self.attention_disconnected(cx);
     }
 
     // --- a thread in the pane ------------------------------------------------------------------
@@ -318,7 +346,10 @@ impl Workspace {
                 overview.closing = None;
             }
         }
-        if self.home.overview.stale && self.oracle_view() && self.boot == Boot::Ready {
+        if self.attention_supported() {
+            // The attention panel takes the overview's place: only its feed is read.
+            self.advance_attention(cx);
+        } else if self.home.overview.stale && self.oracle_view() && self.boot == Boot::Ready {
             self.read_overview(cx);
         }
     }
@@ -382,7 +413,7 @@ impl Workspace {
             "reads": overview.reads,
             "error": overview.error,
             "attention": overview.attention(),
-            "dot": !split.wanted() && split.progress == 0. && overview.attention() > 0,
+            "dot": !split.wanted() && split.progress == 0. && self.oracle_needs_you(),
             "needs": needs,
             "working": working,
             "projects": projects,
@@ -391,6 +422,7 @@ impl Workspace {
                 "tile": self.boards.shown,
             })),
             "threadProgress": overview.thread_progress,
+            "panel": self.attention_observation(),
             "stageKey": self.stage_key(),
             "homeKey": self.home.saved.key,
         });

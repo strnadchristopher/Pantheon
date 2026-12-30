@@ -26,7 +26,7 @@ def finite_clarify_reply():
 
 
 def unattended_turn():
-    # `hermes -z`: nobody can answer a prompt, so the classic one-shot contract auto-approves
+    # `pantheon -z`: nobody can answer a prompt, so the classic one-shot contract auto-approves
     # (legacy oneshot.py set HERMES_YOLO_MODE). `-q` stays single-query (approvals.single_query_mode).
     return _unattended_turn.get()
 
@@ -73,7 +73,7 @@ def admit_finite(params, *, submitter=None):
 
 
 def _may_run_unattended(connection, ref):
-    """``hermes -z`` parity: main auto-approved only inside the one-shot's own process. Over the wire that
+    """``pantheon -z`` parity: main auto-approved only inside the one-shot's own process. Over the wire that
     is the private local bootstrap ticket (no dashboard / remote identity), the session's creator (no
     operator attach) and a CLI-surface session (never a Desktop, TUI, ACP or Bot Chat others watch)."""
     from gateway.session_policy import policy_for_source
@@ -85,14 +85,20 @@ def _may_run_unattended(connection, ref):
 
 
 async def execute_finite_admission(authority, ref, row):
+    from gateway.notifications import turn_ended
     from gateway.session_ingress import execute_admission
+    from gateway.conclave import turn_display
     from gateway.session_display import display_turn_scope, submission_turn_scope
+    from gateway.session_restart_resume import submission_id
     from gateway.session_surface import surface_turn_scope
     from gateway.session_cli_turn import cli_turn_scope
     with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
                            row['payload'].get('hermes_launched') is True), \
             surface_turn_scope(row['payload'].get('surface_v1')), \
-            display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
-            submission_turn_scope(row['admission_id'], row.get('request_id')), \
+            display_turn_scope(row['admission_id'], turn_display(row['payload'])), \
+            submission_turn_scope(row['admission_id'], submission_id(row)), \
             cli_turn_scope(row['admission_id'], row['payload'].get('cli_turn_v1')):
-        return await execute_admission(authority, ref, row)
+        try:
+            return await execute_admission(authority, ref, row)
+        finally:
+            turn_ended(authority, ref.session_id)

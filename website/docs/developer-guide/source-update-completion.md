@@ -43,7 +43,7 @@ Verification publishes the final receipt.
 
 ## After the commit point nothing fails the update
 
-Once the tree has moved, `hermes update` exits 0 unless the code itself was rolled back.
+Once the tree has moved, `pantheon update` exits 0 unless the code itself was rolled back.
 Every completion step is independent: a failed launcher publish, product build (each of
 TUI/web/desktop is attempted even when another failed), config migration,
 bytecode sweep, gateway restart/verification, Windows resume or retired-channel adoption
@@ -58,7 +58,7 @@ files the new commit dropped (diffed against the commit the fingerprint recorded
 dropped package's directory while `__pycache__` is in it, and once that is cleared the empty
 directory imports as an empty namespace package that hides the package's new location. Only empty
 directories go; one that still holds any file is kept. The launch-time sweep does the same after a
-manual pull. The next launch or `hermes update` —
+manual pull. The next launch or `pantheon update` —
 including the "Already up to date" path, which runs the same completion — retries it. A host
 stamped "restarted" for this commit whose fleet is still off the checkout restarts again
 instead of dead-ending. Exit 2 (refused / concurrent) and exit 1 (nothing committed, or
@@ -80,7 +80,7 @@ boundary refreshes it, so a killed update leaves its own record. The next update
 `running` record whose processes are gone `interrupted` (naming its last stage) and reports
 it. Receipts and the `update.log` tee resolve to the root home
 (`hermes_constants.get_default_hermes_root()`), never a sticky agent's; so do their readers
-(`hermes logs update`, the debug bundle, the dashboard's update status, pm's sync receipts).
+(`pantheon logs update`, the debug bundle, the dashboard's update status, pm's sync receipts).
 
 The completion bootstrap's dependency preparation (`ensure_tools_for_sync`, `pm.sync_venv`) also
 runs after the tree moved: its failure is a `dependencies` follow-up ("dependencies not installed
@@ -90,7 +90,7 @@ tree's dependency inputs, as a launch's failed sync is (`venv_sync.record_failed
 sync commits nothing, so the previous dependency generation stays selected, and the gateways the
 update paused restart on it instead of waiting for a later launch whose retry may fail the same
 way (`update_pause_record._deps_hold_resume`); the resume says they run on the previous
-dependencies, and to run `hermes update` again and then `hermes gateway restart`. A gateway the
+dependencies, and to run `pantheon update` again and then `pantheon gateway restart`. A gateway the
 update resumes this way boots on that generation without syncing again under the update's claim
 (`venv_sync.prepare_launch`). The record also counts toward the launch retry budget
 (`completion_retry_state`): the next launch still retries at once, and one more failed sync or tail
@@ -193,7 +193,7 @@ All names frozen from the complete reachable shipped updater history stay
 resolvable. Historical dependency hooks retain the stdlib-only takeover bridge:
 the old parent waits, carries receipt/recovery state and never resumes a retired
 installer. Newly retired preparation and module-reload hooks explicitly marked
-incomplete stop nonzero and request `hermes update` again; they cannot manufacture
+incomplete stop nonzero and request `pantheon update` again; they cannot manufacture
 a missing completion request. Current Git/current/ZIP callers use only the
 canonical completion transport, not the historical takeover entrypoint.
 Unfrozen branch-only retry compositions are deleted, not shimmed. ACP convenience
@@ -214,8 +214,8 @@ or user state is touched by this implementation's test runs.
 
 ## Crash-cell matrix
 
-Each cell kills a real `hermes update` at one point
-of the update, then asserts what the user is owed: the next `hermes` launch is
+Each cell kills a real `pantheon update` at one point
+of the update, then asserts what the user is owed: the next `pantheon` launch is
 runnable, right after that launch the checkout is exactly the pre-update commit or
 the target (HEAD plus every tracked byte: `git status` clean and `git diff --quiet
 HEAD`; each target edits modules every launch imports), and nothing the dead update

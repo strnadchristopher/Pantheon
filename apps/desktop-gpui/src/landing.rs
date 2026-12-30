@@ -2,11 +2,7 @@
 pub const LEADING_INSET: f32 = 32.;
 pub const LANDING_GUTTER: f32 = 16.;
 pub const LANDING_WIDTH: f32 = 640.;
-pub const CONVERSATION_WIDTH: f32 = 960.;
 pub const COMPOSER_INSET: f32 = 20.;
-pub const COMPOSER_ROW: f32 = 18.;
-pub const COMPOSER_GAP: f32 = 16.;
-pub const COMPOSER_PADDING: f32 = 16.;
 pub const COMPOSER_CARD_MIN: f32 = 146.;
 pub const COMPOSER_EDGE: f32 = 2.;
 pub const COMPOSER_FLOOR: f32 = 30.;
@@ -35,8 +31,6 @@ pub const WELCOME_SUBTITLE: &str =
 pub const LANDING_SUBTITLE: &str = "What would you like your agent to work on?";
 /// The one quiet line in a blank chat's thread area.
 pub const BLANK_CHAT_HINT: &str = "Ask anything · Enter to send · Shift+Enter for a new line";
-pub const FIRST_PLACEHOLDER: &str = "Give Hermes a task";
-pub const RETURNING_PLACEHOLDER: &str = "Give your agent a task";
 
 pub const RAIL_WIDTH: f32 = 56.;
 pub const COMPACT_WIDTH: f32 = 640.;
@@ -45,8 +39,6 @@ pub const FRAME_BORDER: f32 = 1.;
 pub const CHAT_BAR_HEIGHT: f32 = 48.;
 pub const DROPDOWN_GAP: f32 = 8.;
 pub const DROPDOWN_PADDING: f32 = 8.;
-/// Electron's desktop caption-button fallback before the host reports WCO.
-pub const CAPTION_RESERVE: f32 = 144.;
 const STATUS_FLOOR: f32 = 40.;
 const SHORT_WINDOW: f32 = 480.;
 
@@ -131,7 +123,6 @@ pub struct PlaceCopy {
     pub label: &'static str,
     pub description: &'static str,
     pub icon: &'static str,
-    pub fallback: &'static str,
 }
 
 pub const PLACES: [PlaceCopy; 4] = [
@@ -140,28 +131,24 @@ pub const PLACES: [PlaceCopy; 4] = [
         label: "Chats",
         description: "Don’t just ask, assign. e.g. “research my 5 biggest competitors, compare their pricing, cite sources”",
         icon: "message",
-        fallback: "",
     },
     PlaceCopy {
         place: Place::Agents,
         label: "Agents",
         description: "A team of experts. Each one gets smarter over time. e.g. a research agent that knows your industry",
         icon: "robot",
-        fallback: "",
     },
     PlaceCopy {
         place: Place::Connections,
         label: "Connections",
         description: "Connect your everyday apps. e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”",
         icon: "circle-square",
-        fallback: "",
     },
     PlaceCopy {
         place: Place::Routines,
-        label: "Routines",
+        label: "Jobs",
         description: "Set it once. Hermes keeps checking. e.g. a table for 2 opening up, a sold-out item back in stock",
         icon: "clock",
-        fallback: "",
     },
 ];
 
@@ -265,14 +252,10 @@ impl Paint {
 
 const WHITE: [f32; 3] = [1.; 3];
 const BLACK: [f32; 3] = [0.; 3];
-const BLUE: [f32; 3] = [0., 0., 242. / 255.];
 
 pub fn welcome_card(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.20)
-            .mix(BLACK, 0.60)
-            .mix(WHITE, 0.02)
+        Paint::TRANSPARENT.mix(BLACK, 0.68).mix(WHITE, 0.02)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.85)
     }
@@ -280,10 +263,7 @@ pub fn welcome_card(dark: bool) -> Paint {
 
 pub fn sidebar_veil(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.70)
-            .mix(BLACK, 0.85)
-            .mix(WHITE, 0.02)
+        Paint::TRANSPARENT.mix(BLACK, 0.955).mix(WHITE, 0.02)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.98)
     }
@@ -291,10 +271,7 @@ pub fn sidebar_veil(dark: bool) -> Paint {
 
 pub fn stage_veil(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.40)
-            .mix(BLACK, 0.80)
-            .mix(WHITE, 0.05)
+        Paint::TRANSPARENT.mix(BLACK, 0.88).mix(WHITE, 0.05)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.80)
     }
@@ -302,10 +279,7 @@ pub fn stage_veil(dark: bool) -> Paint {
 
 fn conversation_veil(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.60)
-            .mix(BLACK, 0.85)
-            .mix(WHITE, 0.05)
+        Paint::TRANSPARENT.mix(BLACK, 0.94).mix(WHITE, 0.05)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.96).mix(BLACK, 0.02)
     }
@@ -316,6 +290,8 @@ fn veil(base: [f32; 3], color: [f32; 3], alpha: f32) -> [f32; 3] {
 }
 
 /// Premultiplied CSS color-mix layers evaluated bottom-up over the no-artwork canvas.
+/// Dark is a neutral black: the reference mixes its accent blue into these layers, and
+/// Pantheon keeps their opacity and lightness steps without the hue.
 pub fn surfaces(dark: bool) -> SurfaceColors {
     if !dark {
         // The explicit "none" artwork still uses Portal's light artwork ground.
@@ -328,14 +304,10 @@ pub fn surfaces(dark: bool) -> SurfaceColors {
             composer: WHITE,
         };
     }
-    let canvas = veil(veil(BLUE, BLACK, 0.94), WHITE, 0.05);
+    let canvas = veil(BLACK, WHITE, 0.05);
     let landing = stage_veil(true).over(canvas);
     let conversation = conversation_veil(true).over(canvas);
-    let composer = veil(
-        veil(veil(conversation, BLACK, 0.80), BLUE, 0.10),
-        WHITE,
-        0.08,
-    );
+    let composer = veil(veil(conversation, BLACK, 0.82), WHITE, 0.08);
     SurfaceColors {
         canvas,
         landing,
@@ -498,12 +470,12 @@ mod tests {
             rgb.map(|c| (c * 255.).round() as u8)
         }
         let dark = surfaces(true);
-        assert_eq!(bytes(dark.canvas), [13, 13, 27]);
-        assert_eq!(bytes(dark.landing), [14, 14, 34]);
-        assert_eq!(bytes(dark.conversation), [13, 13, 35]);
-        assert_eq!(bytes(dark.composer), [23, 23, 48]);
-        assert_eq!(bytes(welcome_card(true).over(dark.landing)), [10, 10, 35]);
-        assert_eq!(bytes(sidebar_veil(true).over(dark.canvas)), [6, 6, 31]);
+        assert_eq!(bytes(dark.canvas), [13; 3]);
+        assert_eq!(bytes(dark.landing), [14; 3]);
+        assert_eq!(bytes(dark.conversation), [13; 3]);
+        assert_eq!(bytes(dark.composer), [23; 3]);
+        assert_eq!(bytes(welcome_card(true).over(dark.landing)), [10; 3]);
+        assert_eq!(bytes(sidebar_veil(true).over(dark.canvas)), [6; 3]);
         assert_eq!(bytes(surfaces(false).composer), [255; 3]);
     }
 

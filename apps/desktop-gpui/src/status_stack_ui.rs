@@ -1,7 +1,8 @@
-//! Session-owned plan rows, Home task cards, and Activity evidence controls.
+//! Session-owned plan rows, subagent list rows, and Activity evidence controls.
 use crate::{
     activity_rows::duration,
     probe,
+    scrollbar::Scrolls,
     shell_widgets::tooltip,
     theme::Palette,
     ui::{button, column, muted, row},
@@ -99,12 +100,13 @@ pub(crate) fn goal_actions(tile: &Tile, now: f64) -> (Option<u64>, bool) {
 }
 
 impl Workspace {
+    /// The rows above the text box; None without any, so their gap goes too.
     pub(crate) fn status_stack(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let state = &tile.live_activity;
         let key = tile.key;
         // A clean worktree is not news: "0 files changed" stays hidden.
@@ -113,14 +115,14 @@ impl Workspace {
         // A recovery offer: last, so it never displaces the work rows above it.
         let checkpoint = self.checkpoint_shelf(tile, palette, cx);
         if state.todos.is_empty() && git.is_none() && goal.is_none() && checkpoint.is_none() {
-            return div().into_any_element();
+            return None;
         }
         let observed = tile.key == self.active;
         // Hairlines go between rows, never above the first one.
         let above_todos = goal.is_some();
         let above_git = above_todos || !state.todos.is_empty();
         let above_checkpoint = above_git || git.is_some();
-        column()
+        let stack = column()
             .id(("status-stack", key))
             .w_full()
             .max_h(px(360.))
@@ -250,7 +252,8 @@ impl Workspace {
                                                     })
                                                     .child(todo.content.clone()),
                                             )
-                                    })),
+                                    }))
+                                    .scrollbar(palette),
                             )
                         }),
                 )
@@ -328,10 +331,6 @@ impl Workspace {
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         app.activate_tile(key, cx);
                                         app.toggle_stack(key, "review".into(), cx);
-                                        app.open_right_sidebar(
-                                            crate::workspace::right_sidebar::RightTab::Changes,
-                                            cx,
-                                        );
                                     })),
                             ),
                         )
@@ -403,7 +402,8 @@ impl Workspace {
                                                 )
                                                 .text_size(crate::theme::scaled(12.)),
                                             )
-                                    })),
+                                    }))
+                                    .scrollbar(palette),
                             )
                         }),
                 )
@@ -413,7 +413,8 @@ impl Workspace {
                     row.border_t_1().border_color(palette.hairline)
                 }))
             })
-            .into_any_element()
+            .scrollbar(palette);
+        Some(stack.into_any_element())
     }
 
     /// The session's standing `/goal`: the todo row's geometry, its state as
@@ -576,9 +577,9 @@ impl Workspace {
             })
     }
 
-    /// Oracle's dispatched Thralls: independent sessions, each opened in its
+    /// Oracle's dispatched subagents: independent sessions, each opened in its
     /// own conversation. Empty on every other session.
-    pub(crate) fn home_thralls<'a>(
+    pub(crate) fn home_subagents<'a>(
         &self,
         tile: &'a Tile,
     ) -> Vec<hermes_desktop_gpui::transcript::HomeTask<'a>> {
@@ -586,32 +587,32 @@ impl Workspace {
             return Vec::new();
         }
         hermes_desktop_gpui::transcript::home_roster(
-            tile.live_activity.home_thralls.as_deref(),
+            tile.live_activity.home_subagents.as_deref(),
             &tile.messages,
         )
     }
 
-    /// Every active Thrall on this session: Oracle's dispatched sessions
+    /// Every active subagent on this session: Oracle's dispatched sessions
     /// first, then subagent workers nested under the worker that spawned them.
-    pub(crate) fn thrall_count(&self, tile: &Tile) -> usize {
-        self.home_thralls(tile).len() + tile.live_activity.active_subagents().count()
+    pub(crate) fn subagent_count(&self, tile: &Tile) -> usize {
+        self.home_subagents(tile).len() + tile.live_activity.active_subagents().count()
     }
 
-    pub(crate) fn thrall_rows(
+    pub(crate) fn subagent_rows(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Vec<(SharedString, AnyElement)> {
+    ) -> Vec<AnyElement> {
         let sessions: Vec<SessionCard> = self
-            .home_thralls(tile)
+            .home_subagents(tile)
             .into_iter()
             .map(|task| SessionCard {
                 id: task.session.into(),
                 session: task.session.into(),
                 label: task.title.into(),
                 hint: format!("Open {}", task.title),
-                action: hermes_desktop_gpui::transcript::thrall_status(task.phase).into(),
+                action: hermes_desktop_gpui::transcript::subagent_status(task.phase).into(),
                 color: if matches!(task.phase, "blocked" | "stalled") {
                     palette.brand_ink
                 } else {
@@ -624,17 +625,14 @@ impl Workspace {
             .collect();
         let workers: Vec<SessionCard> = tile
             .live_activity
-            .thrall_tree()
+            .subagent_tree()
             .into_iter()
             .map(|(child, level)| self.worker_card(child, level, palette))
             .collect();
         sessions
             .into_iter()
             .chain(workers)
-            .map(|card| {
-                let id = SharedString::from(card.id.clone());
-                (id, self.session_card(tile, card, palette, cx))
-            })
+            .map(|card| self.session_card(tile, card, palette, cx))
             .collect()
     }
 
@@ -654,7 +652,7 @@ impl Workspace {
         }
         self.rows
             .iter()
-            .chain(&self.history_rows)
+            .chain(&self.history.rows)
             .filter(|row| row.session_id == id || row.resolved_id.as_deref() == Some(id))
             .map(|row| row.title.as_str())
             .find(|title| !title.trim().is_empty())
@@ -679,7 +677,11 @@ impl Workspace {
             session: child.child_session_id.clone(),
             label,
             hint,
-            action: card_action(child),
+            action: if child.stopping {
+                "Stopping…".into()
+            } else {
+                card_action(child)
+            },
             color: palette.online,
             elapsed: child
                 .elapsed()
@@ -721,20 +723,15 @@ impl Workspace {
             .min_w_0()
             .w_full()
             .max_w_full()
-            .h(px(56.))
-            .px(px(12.))
-            .gap(px(10.))
+            .h(px(crate::subagents_ui::SUBAGENT_ROW))
+            // With the list's own padding, the dots line up with the bar's.
+            .px(px(7.))
+            .gap(px(8.))
             .overflow_hidden()
-            .rounded_full()
-            .border_1()
-            .border_color(palette.line)
-            // The roster floats over the transcript with no panel behind it,
-            // so each card carries its own opaque surface.
-            .bg(palette.elevated)
-            .shadow_md()
+            .rounded(px(6.))
             .when(openable, |card| {
                 card.cursor_pointer()
-                    .hover(move |card| card.border_color(palette.muted.opacity(0.6)))
+                    .hover(move |card| card.bg(palette.hover))
             })
             .when(observed, |card| {
                 let probe = self.probe.clone();
@@ -819,15 +816,15 @@ impl Workspace {
                             if stopping {
                                 "Stopping…"
                             } else {
-                                "Stop Thrall"
+                                "Stop subagent"
                             },
                             palette,
                         ))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             cx.stop_propagation();
                             app.stop_stack_work(key, stop_id.clone(), false, cx);
-                            // The card leaves with the worker; keep keys live.
-                            app.focus_draft(window, cx);
+                            // The row leaves with the worker; keep Escape live.
+                            app.subagents_focus.focus(window);
                         })),
                 )
             })
@@ -840,7 +837,7 @@ impl Workspace {
                     app.focus_draft(window, cx);
                 }
             }));
-        // Nested Thralls step in under the worker that spawned them.
+        // Nested subagents step in under the worker that spawned them.
         div()
             .w_full()
             .flex_none()
@@ -903,17 +900,11 @@ impl Workspace {
                             .child(if process.running() {
                                 dot(palette.online)
                             } else {
-                                lead(
-                                    div()
-                                        .text_size(crate::theme::scaled(12.))
-                                        .text_color(palette.muted)
-                                        .when(failed, |view| view.text_color(palette.error))
-                                        .child(crate::icons::icon(
-                                            if failed { "cross" } else { "check" },
-                                            if failed { palette.error } else { palette.muted },
-                                            13.,
-                                        )),
-                                )
+                                lead(crate::icons::icon(
+                                    if failed { "cross" } else { "check" },
+                                    if failed { palette.error } else { palette.muted },
+                                    13.,
+                                ))
                             })
                             .child(
                                 div()

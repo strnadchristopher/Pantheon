@@ -140,7 +140,7 @@ def test_scalar_platform_toolsets_fall_back_to_platform_default():
 
 
 def test_enable_on_string_platform_toolsets_keeps_listed_entries():
-    """#115866: `hermes tools enable` must operate on the selection a list-literal
+    """#115866: `pantheon tools enable` must operate on the selection a list-literal
     string encodes — not re-baseline it on the platform default, which silently
     dropped the user's default-off entries (video, video_gen) on write."""
     config = {"platform_toolsets": {"telegram": '["browser", "terminal", "video", "video_gen"]'}}
@@ -484,7 +484,7 @@ class TestChromiumPostSetup:
             _run_post_setup("chromium")
 
         assert any(str(error) in c.args[0] for c in warn.call_args_list)
-        assert any("hermes tools post-setup chromium" in c.args[0] for c in info.call_args_list)
+        assert any("pantheon tools post-setup chromium" in c.args[0] for c in info.call_args_list)
 
 
 class TestBrowserExecEngineCheckedForEveryBrowserRow:
@@ -501,7 +501,7 @@ class TestBrowserExecEngineCheckedForEveryBrowserRow:
         ensure.assert_called_once()
 
     def test_ensure_helper_missing_harness_is_non_fatal(self):
-        """A missing harness must warn and point at `hermes update`, never raise."""
+        """A missing harness must warn and point at `pantheon update`, never raise."""
         from hermes_cli.tools_config import _ensure_browser_use_cli
 
         with patch("tools.browser_use_cli._find_cli", return_value=None), patch(
@@ -510,7 +510,7 @@ class TestBrowserExecEngineCheckedForEveryBrowserRow:
             _ensure_browser_use_cli()  # must not raise
 
         assert any("browser-harness" in c.args[0] for c in warn.call_args_list)
-        assert any("hermes update" in c.args[0] for c in info.call_args_list)
+        assert any("pantheon update" in c.args[0] for c in info.call_args_list)
 
 
 class TestImagegenBackendRegistry:
@@ -611,7 +611,7 @@ class TestImagegenModelPicker:
 
 def test_get_effective_configurable_toolsets_dedupes_bundled_plugins():
     """A plugin toolset whose key is also a CONFIGURABLE_TOOLSETS entry must not
-    be listed twice — otherwise `hermes tools` → "reconfigure existing" shows
+    be listed twice — otherwise `pantheon tools` → "reconfigure existing" shows
     the same toolset two rows in a row.
     """
     from hermes_cli.tools_config import _get_effective_configurable_toolsets
@@ -643,17 +643,16 @@ def test_kanban_checklist_reports_and_persists_explicit_removal():
 
 
 def test_vision_picker_custom_endpoint(tmp_path, monkeypatch):
-    """Custom endpoint writes base_url+model to config and the key to env."""
+    """Custom endpoint writes base_url+model to config and the key to the vision slot's env variable."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     import hermes_cli.tools_config as tc
     import hermes_cli.tools_config_providers as tcp
-    from hermes_cli.config import load_config
+    from hermes_cli.config import load_config, load_env
 
     seq = iter([2])  # Custom OpenAI-compatible endpoint
     prompts = iter(["https://my.endpoint/v1", "sk-secret", "my-vision-model"])
     with patch.object(tc, "_prompt_choice", side_effect=lambda *a, **k: next(seq)), \
          patch.object(tcp, "_prompt", side_effect=lambda *a, **k: next(prompts)), \
-         patch.object(tcp, "save_env_value") as save_env, \
          patch.object(tc, "_toolset_has_keys", return_value=False):
         tc._configure_vision_backend()
 
@@ -662,7 +661,8 @@ def test_vision_picker_custom_endpoint(tmp_path, monkeypatch):
     assert v.get("model") == "my-vision-model"
     # provider pinned to "custom" so the resolver routes through base_url.
     assert v.get("provider") == "custom"
-    save_env.assert_called_once_with("OPENAI_API_KEY", "sk-secret")
+    assert load_env().get("AUXILIARY_VISION_API_KEY") == "sk-secret"
+    assert "OPENAI_API_KEY" not in load_env()
 
 
 
@@ -796,7 +796,7 @@ def test_pool_only_account_is_offered_fal_models_only(monkeypatch):
     assert catalog and {meta["backend"] for meta in catalog.values()} == {"fal"}
 
 
-# ── Toolsets that shipped after a platform's last `hermes tools` save ────────
+# ── Toolsets that shipped after a platform's last `pantheon tools` save ────────
 #
 # Saving the picker (or one toggle in the desktop Toolsets UI) replaces a
 # platform's composite (``[hermes-cli]``) with a frozen explicit list, and
@@ -879,7 +879,7 @@ def test_agent_disabled_toolsets_still_wins():
 @_requires_recently_shipped
 def test_agent_disabled_toolsets_json_array_string_form_still_wins():
     """#86661: the suppression list may arrive as a JSON-array string (e.g.
-    `hermes config set agent.disabled_toolsets '["memory"]'`). It must be
+    `pantheon config set agent.disabled_toolsets '["memory"]'`). It must be
     parsed, not treated as one dead toolset name that filters nothing."""
     config = _saved_list_from_before()
     import json as _json
@@ -908,7 +908,7 @@ def test_agent_disabled_toolsets_python_literal_string_form_still_wins():
 
 def test_disabled_composite_debugging_prunes_constituent_platform_toolsets():
     """#97015: ``agent.disabled_toolsets: [debugging]`` must hide member
-    toolsets on ``hermes tools --summary``, not only strip them at runtime."""
+    toolsets on ``pantheon tools --summary``, not only strip them at runtime."""
     config = {
         "platform_toolsets": {"cli": ["hermes-cli"]},
         "agent": {"disabled_toolsets": ["debugging"]},

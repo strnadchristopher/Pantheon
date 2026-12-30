@@ -4,7 +4,7 @@ Hermes Agent uses a SQLite database (`~/.hermes/state.db`) to persist session
 metadata, full message history, and model configuration across CLI and gateway
 sessions. This replaces the earlier per-session JSONL file approach.
 
-The agent's gateway is the **only writer of canonical sessions**: `hermes chat`,
+The agent's gateway is the **only writer of canonical sessions**: `pantheon chat`,
 the TUI, Desktop (local), the API server, ACP, cron, Bot Chat and Kanban workers are
 clients that admit input to its session authority over `/api/ws` (see
 [Gateway local sessions](./gateway-local-sessions.md)). Out-of-process managed
@@ -63,7 +63,7 @@ pytest run.
 ### Desktop agent isolation and compaction generations {#desktop-profile-isolation-and-compaction-generations}
 
 Each named agent stores its transcript in its own `$HERMES_HOME/state.db`,
-including when one process (the multiplex gateway, or a `hermes serve`) serves several agents. In-session
+including when one process (the multiplex gateway, or a `pantheon serve`) serves several agents. In-session
 agent rebuilds (Bot Chat capability refresh and `tools.configure`) must retain
 that session's database handle and bind its agent home during construction.
 Releasing the outgoing agent must not close the handle inherited by its replacement.
@@ -153,13 +153,13 @@ holds the agent's `gateway.lock` flock, because a stray bump leaves the running 
 permanently behind the fence: every write on that store then fails with `stale_epoch` until
 it restarts, and `/reset` does not recover it (#142330).
 
-`hermes sessions recover` copies the row-bearing tables above into the
+`pantheon sessions recover` copies the row-bearing tables above into the
 recovered database (FTS indexes and `schema_version` are regenerated), including
 the lazily-created `delivery_obligations` ledger when the source has one — its
 row count is verified like `sessions`/`messages`. The four runtime-ledger tables
 (`runtime_epoch`, `session_admissions`, `worker_executions`, `worker_receipts`) are
 inventoried and reported as excluded, not copied: a partial ledger could replay
-started effects or adopt another owner's workers. A full `hermes backup` restore keeps
+started effects or adopt another owner's workers. A full `pantheon backup` restore keeps
 the complete ledger for startup reconciliation instead.
 
 Key design decisions:
@@ -241,7 +241,7 @@ before the column fall back to the newest assistant row's timestamp (`assumed`, 
 
 `user_id` is the principal on the other end of the session: messaging adapters
 store the platform sender id, and `desktop` / dashboard sessions opened through
-an authenticated `hermes serve` (OAuth or the basic username/password provider)
+an authenticated `pantheon serve` (OAuth or the basic username/password provider)
 store the login as `<provider>:<user id>` (for example `basic:alice`). Sessions
 with nobody behind them — anonymous loopback use, `subagent`, `cron`, `kanban`
 — keep it empty. The value is set when the row is created and never inferred
@@ -367,7 +367,7 @@ Declarative column adds use `ALTER TABLE ADD COLUMN` wrapped in try/except to ha
 ## Write Contention Handling
 
 Several processes still open one `state.db`: the gateway (the canonical session
-writer), read-only browsers (dashboard, `hermes sessions list`), maintenance commands,
+writer), read-only browsers (dashboard, `pantheon sessions list`), maintenance commands,
 and writers of non-session tables. The SQLite backend's store holder (`StoreHolder` in
 `persistence/sqlite/_holder.py`) handles write contention with:
 
@@ -391,7 +391,7 @@ _CHECKPOINT_EVERY_N_WRITES = 50
 When a writer exhausts its budget the turn ends with
 `session_persistence_failed:locked` and, on Linux, `persistence/sqlite/_state/lockowners.py`
 logs a WARNING naming the process that held the lock at that moment
-(`PID 594094 (hermes --worktree --yolo) holds WAL write lock on state.db-shm`),
+(`PID 594094 (pantheon --worktree --yolo) holds WAL write lock on state.db-shm`),
 read from `/proc/locks` — SQLite's byte-range `fcntl` locks encode the lock kind
 in their offset (`state.db-shm` byte 120 = WAL write, 121 = checkpoint,
 123-127 = read slots; the 1 GiB pending-byte page on `state.db` = rollback-journal

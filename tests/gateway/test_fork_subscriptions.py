@@ -70,7 +70,7 @@ def test_auto_threshold_and_unknown(a, b, winner):
     if winner == subscriptions.OPENAI_ROUTE:
         assert pick[1:] == ("gpt-6.2-sol", "high")
     else:
-        assert pick[1:] == ("claude-opus-5-5", "medium")
+        assert pick[1:] == ("claude-opus-5-6", "medium")
 
 
 def test_claude_max_is_the_default_whenever_it_has_headroom():
@@ -111,7 +111,7 @@ def test_one_seat_out_for_the_week_uses_the_other():
 
 def test_spent_openai_prefers_an_unread_claude_seat():
     pick = rank_quota(quota_snapshot(None, 97, openai=100))
-    assert pick == ("claude-1", "claude-opus-5-5", "medium")
+    assert pick == ("claude-1", "claude-opus-5-6", "medium")
 
 
 def test_everything_spent_still_opens_on_openai():
@@ -184,8 +184,8 @@ def test_manual_catalog_uses_verified_seat_and_oauth_discovery(fork_config, monk
     accounts = fork_config["fork_subscriptions"]["accounts"]
     accounts["openai"] = {"identity_sha256": subscriptions.identity_hash("codex:fixture-account:fixture-member")}
     claude_models = {
-        "claude-max": ["claude-opus-5-5"],
-        "claude-1": ["claude-sonnet-5", "claude-opus-5-5[1m]"],
+        "claude-max": ["claude-opus-5-6"],
+        "claude-1": ["claude-sonnet-5", "claude-opus-5-6[1m]"],
         "claude-2": ["claude-sonnet-5", "claude-haiku-4-5"],
     }
 
@@ -262,6 +262,43 @@ def test_catalog_retains_last_good_inventory_and_effort_during_discovery_failure
     cleared = rows()
     assert cleared["claude-max"]["models"] == cleared[subscriptions.OPENAI_ROUTE]["models"] == []
     assert subscriptions.SWITCHBOARD not in cleared
+
+
+def test_deepseek_key_adds_a_manual_route_that_auto_never_picks(fork_config, tmp_path, monkeypatch):
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from providers import get_provider_profile
+
+    monkeypatch.setattr(subscriptions, "_claude_models", lambda seat: [])
+    monkeypatch.setattr(subscriptions, "_local_models", lambda bound: {})
+    monkeypatch.setattr(type(get_provider_profile("deepseek")), "fetch_models",
+                        lambda self, *, api_key, base_url: ["deepseek-flash", "deepseek-v4-pro"])
+
+    def row():
+        providers = subscriptions.catalog(fork_config, refresh=True)["providers"]
+        return next((row for row in providers if row["slug"] == subscriptions.DEEPSEEK_ROUTE), None)
+
+    assert row() is None
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-fixture-deepseek-key")
+    listed = row()
+    assert listed["models"] == ["deepseek-flash", "deepseek-v4-pro"]
+    assert listed["capabilities"]["deepseek-v4-pro"]["reasoning_efforts"] == ["none", "low", "medium", "high", "max"]
+
+    params = {"source": "gui", "cwd": str(tmp_path), "provider": listed["slug"], "model": "deepseek-v4-pro"}
+    policy = stage_desktop_route(build_policy(params, fork_config), fork_config, params)
+    route = worker_route(policy, {"api_key": None})
+    assert (route["provider"], route["api_key"]) == ("deepseek", "sk-fixture-deepseek-key")
+    assert route["base_url"].startswith("https://api.deepseek.com")
+    assert route["fallback_model"] is None
+    assert session_provider_identity(route["provider"], route["requested_provider"], route["base_url"]) == listed["slug"]
+
+    quota = subscriptions.QuotaSummary(quota_snapshot(100, 100), subscriptions.bindings(fork_config))
+    with pytest.raises(subscriptions.AuthorityRefusal, match="model_resolution_failed|No verified"):
+        subscriptions.auto_pick(quota)
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    assert row() is None
+    with pytest.raises(ValueError, match="DEEPSEEK_API_KEY"):
+        subscriptions.pinned_runtime(listed["slug"], fork_config, "deepseek-v4-pro")
 
 
 @pytest.fixture

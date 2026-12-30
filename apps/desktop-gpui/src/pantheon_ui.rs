@@ -1,7 +1,8 @@
-//! Round 5 surfaces: `{Project} / {Title}` labels, the chat row menu,
+//! Round 5 surfaces: project and agent labels, the chat row menu,
 //! inline rename and the Undo row for a deleted chat.
 use super::{button, column, probe, row, row_title};
 use crate::{
+    agent_avatar_ui::{self, agent_ink, avatar},
     shell_widgets::tooltip,
     theme::Palette,
     workspace::{
@@ -39,28 +40,96 @@ pub(crate) fn project_dot(color: &str, palette: Palette) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(fill)
 }
 
-/// `● Project / Title` on one line. The project part takes at most about
-/// 45% of the width; both parts truncate with an ellipsis.
+/// Names longer than this are cut before layout, so one never pushes the other pill out.
+const PILL_CHARS: usize = 24;
+
+/// A capsule over a sidebar row's title.
+fn pill(text: &str, ink: Hsla, fill: Hsla) -> Div {
+    let mut label: String = text.chars().take(PILL_CHARS).collect();
+    if label.len() < text.len() {
+        label = format!("{}…", label.trim_end());
+    }
+    row()
+        .relative()
+        .h(px(17.))
+        .px(px(7.))
+        .gap(px(4.))
+        .rounded_full()
+        .bg(fill)
+        .text_size(crate::theme::scaled(11.))
+        .line_height(px(17.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .child(
+            div()
+                .min_w_0()
+                .line_clamp(1)
+                .text_ellipsis()
+                .child(SharedString::from(label)),
+        )
+}
+
+/// Who a chat belongs to: its project's pill in the project's colour, then its agent's. A long
+/// project name gives way before the agent's.
+pub(crate) fn owner_pills(
+    project: Option<&ProjectRef>,
+    agent: Option<&str>,
+    palette: Palette,
+) -> Div {
+    row()
+        .w_full()
+        .min_w_0()
+        .gap(px(5.))
+        .children(project.map(|project| {
+            let fill = project_fill(Some(project), palette.muted).opacity(0.18);
+            pill(&project.name, project_ink(&project.color, palette), fill)
+                .flex_shrink()
+                .min_w(px(36.))
+        }))
+        .children(agent.map(|agent| {
+            row()
+                .flex_none()
+                .gap(px(4.))
+                .children(avatar(agent, agent_avatar_ui::INLINE))
+                .child(pill(
+                    agent,
+                    agent_ink(agent, palette),
+                    palette.ink.opacity(0.08),
+                ))
+        }))
+}
+
+/// `● Project / Agent / Title` on one line, without the parts a chat does not have. The project
+/// part takes at most about 45% of the width; it and the title truncate with an ellipsis.
 pub(crate) fn chat_name(
     project: Option<&ProjectRef>,
+    agent: Option<&str>,
     title: impl Into<SharedString>,
     ink: Hsla,
     palette: Palette,
 ) -> Div {
     let title = title.into();
-    let Some(project) = project else {
+    if project.is_none() && agent.is_none() {
         return row_title(title).text_color(ink);
+    }
+    let slash = || {
+        div()
+            .flex_none()
+            .px(px(4.))
+            .text_color(palette.muted.opacity(0.8))
+            .child("/")
     };
     row()
         .flex_1()
         .min_w_0()
         .gap(px(6.))
-        .child(project_dot(&project.color, palette))
+        .children(project.map(|project| project_dot(&project.color, palette)))
+        .children(agent.and_then(|agent| avatar(agent, agent_avatar_ui::INLINE)))
         .child(
             row()
                 .flex_1()
                 .min_w_0()
-                .child(
+                .children(project.map(|project| {
                     div()
                         .flex_shrink()
                         .min_w_0()
@@ -68,15 +137,17 @@ pub(crate) fn chat_name(
                         .line_clamp(1)
                         .text_ellipsis()
                         .text_color(project_ink(&project.color, palette))
-                        .child(SharedString::from(project.name.clone())),
-                )
-                .child(
+                        .child(SharedString::from(project.name.clone()))
+                }))
+                .children(project.map(|_| slash()))
+                .children(agent.map(|agent| {
+                    // An agent's name is short and never cut.
                     div()
                         .flex_none()
-                        .px(px(4.))
-                        .text_color(palette.muted.opacity(0.8))
-                        .child("/"),
-                )
+                        .text_color(agent_ink(agent, palette))
+                        .child(SharedString::from(agent.to_owned()))
+                }))
+                .children(agent.map(|_| slash()))
                 .child(row_title(title).text_color(ink)),
         )
 }
@@ -88,43 +159,16 @@ pub(crate) fn project_fill(project: Option<&ProjectRef>, fallback: Hsla) -> Hsla
         .map_or(fallback, |rgb| Hsla::from(gpui::rgb(rgb)))
 }
 
-/// A session-list label. Every row keeps the same leading slot so titles line
-/// up; the slot shows a dot only while the chat has something unseen (in the
-/// project's colour, or the brand ink for a chat without one). Unread titles
-/// are full ink and medium weight; read ones step back.
-pub(crate) fn session_name(
-    project: Option<&ProjectRef>,
-    title: impl Into<SharedString>,
-    unread: bool,
-    selected: bool,
-    palette: Palette,
-) -> Div {
-    let ink = if unread || selected {
-        palette.ink
-    } else {
-        palette.ink.opacity(0.58)
+/// A session-list title. Unread ones are full ink and semibold; read ones step back.
+pub(crate) fn session_name(view: &RowView, selected: bool, palette: Palette) -> Div {
+    let (ink, weight) = match (view.unread, selected) {
+        (true, _) => (palette.ink, FontWeight::SEMIBOLD),
+        (false, true) => (palette.ink, FontWeight::NORMAL),
+        (false, false) => (palette.ink.opacity(0.66), FontWeight::NORMAL),
     };
-    let weight = if unread {
-        FontWeight::SEMIBOLD
-    } else {
-        FontWeight::NORMAL
-    };
-    let slot = div()
-        .flex_none()
-        .size(px(7.))
-        .rounded_full()
-        .when(unread, |dot| {
-            dot.bg(project_fill(project, palette.brand_ink))
-        });
-    let title = row_title(title.into()).text_color(ink).font_weight(weight);
-    row()
-        .flex_1()
-        .min_w_0()
-        .gap(px(8.))
-        .child(slot)
-        // The row's leading bar carries the project colour; the title gets
-        // the whole width rather than sharing it with the project's name.
-        .child(row().flex_1().min_w_0().child(title))
+    row_title(view.title.clone())
+        .text_color(ink)
+        .font_weight(weight)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +180,8 @@ pub(crate) enum MenuAction {
     Delete,
     Back,
     Project(Option<ProjectRef>),
+    ProjectSettings,
+    OpenBoard,
 }
 
 pub(crate) struct MenuItem {
@@ -163,6 +209,14 @@ impl Workspace {
             color: None,
         };
         match menu.page {
+            MenuPage::Project => vec![
+                item(
+                    "menu-project-settings",
+                    "Project settings",
+                    MenuAction::ProjectSettings,
+                ),
+                item("menu-open-board", "Open board", MenuAction::OpenBoard),
+            ],
             MenuPage::Main => {
                 let pinned = view.as_ref().is_some_and(|view| view.pinned);
                 let mut items = vec![item("menu-rename", "Rename", MenuAction::Rename)];
@@ -247,6 +301,14 @@ impl Workspace {
             }
             MenuAction::Delete => self.delete_row(sid, window, cx),
             MenuAction::Project(project) => self.set_row_project(sid, project, window, cx),
+            MenuAction::ProjectSettings => {
+                self.pantheon.menu = None;
+                self.open_project_settings(sid, window, cx);
+            }
+            MenuAction::OpenBoard => {
+                self.pantheon.menu = None;
+                self.open_board(sid, window, cx);
+            }
         }
     }
 
@@ -295,7 +357,11 @@ impl Workspace {
         Some(
             anchored()
                 .position(menu.position)
-                .anchor(Corner::TopRight)
+                .anchor(if menu.page == MenuPage::Project {
+                    Corner::TopLeft
+                } else {
+                    Corner::TopRight
+                })
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     column()
@@ -313,9 +379,8 @@ impl Workspace {
                         .text_size(crate::theme::scaled(13.))
                         .text_color(palette.ink)
                         .children(probe::region(&self.probe, "row-menu", None))
-                        .on_mouse_down_out(cx.listener(|app, _, window, cx| {
+                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                             if app.pantheon.menu.take().is_some() {
-                                let _ = window;
                                 cx.notify();
                             }
                         }))
@@ -338,6 +403,8 @@ impl Workspace {
                                 MenuAction::Delete => Some("cross"),
                                 MenuAction::Back => Some("chevron-left"),
                                 MenuAction::Project(_) => None,
+                                MenuAction::ProjectSettings => Some("settings"),
+                                MenuAction::OpenBoard => Some("layout-columns"),
                             };
                             let lead = match (&item.color, icon) {
                                 (Some(color), _) => div()
@@ -403,11 +470,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let bounds = self.pantheon.row_bounds.borrow().get(&sid).copied();
+        let project = self.pantheon.project(&sid).is_some();
         let position = bounds.map_or_else(
             || point(px(240.), px(120.)),
-            |bounds| point(bounds.right() - px(6.), bounds.bottom() - px(4.)),
+            |bounds| {
+                let side = if project {
+                    bounds.left() + px(36.)
+                } else {
+                    bounds.right() - px(6.)
+                };
+                point(side, bounds.bottom() - px(4.))
+            },
         );
-        self.open_row_menu(sid, position, window, cx);
+        let page = if project {
+            MenuPage::Project
+        } else {
+            MenuPage::Main
+        };
+        self.open_menu(sid, page, position, window, cx);
     }
 
     /// The row a deleted chat leaves behind while Undo is still possible.
@@ -451,7 +531,7 @@ impl Workspace {
         )
     }
 
-    /// The chat row's label: inline rename editor, or `● Project / Title`
+    /// The chat row's label: inline rename editor, or its title
     /// with read chats a little greyer.
     pub(crate) fn row_label(
         &self,
@@ -481,13 +561,6 @@ impl Workspace {
                 .child(renaming.editor.clone())
                 .into_any_element();
         }
-        session_name(
-            view.project.as_ref(),
-            view.title.clone(),
-            view.unread,
-            selected,
-            palette,
-        )
-        .into_any_element()
+        session_name(view, selected, palette).into_any_element()
     }
 }

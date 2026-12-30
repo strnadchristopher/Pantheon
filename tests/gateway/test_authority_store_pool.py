@@ -346,7 +346,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
     class _Admissions:
         def list(self, *, session_id):
             threads.append(("list", threading.current_thread().name))
-            return [{"admission_id": "adm-1", "request_id": "req-1", "status": "queued", "payload": {"text": "x"}}]
+            return [types.SimpleNamespace(admission_id="adm-1", request_id="req-1", status="queued", payload={"text": "x"})]
 
         def claim(self, **kwargs):
             threads.append(("claim", threading.current_thread().name))  # claims nothing: the head moved
@@ -359,7 +359,11 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
         def reopen(self, session_id):
             threads.append(("reopen", threading.current_thread().name))
 
-    store = _store(admissions=_Admissions(), sessions=_Sessions())
+    class _StateMeta:
+        def get(self, key):
+            threads.append(("state_meta", threading.current_thread().name))  # no restart continuation waits
+
+    store = _store(admissions=_Admissions(), sessions=_Sessions(), state_meta=_StateMeta())
 
     async def no_classic_hold(_route):
         return False
@@ -380,13 +384,13 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
 
     try:
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("gateway.session_authority.admission_row", lambda record: record)
+            patch.setattr("gateway.session_authority.admission_row", vars)
             patch.setattr("gateway.session_api_turn.check_api_turn", lambda *a: None)
             patch.setattr("gateway.session_api.authority_persistence", lambda authority: store)
             asyncio.run(scenario())
     finally:
         store.executor.shutdown(wait=True)
-    assert [step for step, _ in threads] == ["list", "get", "reopen", "claim"], threads
+    assert [step for step, _ in threads] == ["list", "state_meta", "get", "reopen", "claim"], threads
     assert _on_store_pool([name for _, name in threads]), threads
 
 

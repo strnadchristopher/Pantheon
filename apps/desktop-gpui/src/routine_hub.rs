@@ -1,12 +1,13 @@
 use super::{Boot, Operation, Workspace};
 use crate::{editor::Editor, pages::Page};
-use gpui::{AppContext, Context, Entity, Window, WindowHandle};
+use gpui::{AppContext, Context, Entity, ScrollHandle, Window, WindowHandle};
 use hermes_desktop_gpui::{
     gateway::Reply,
     routines::{NeedEvent, Presence, Read, ReadShared, Snapshot, Write, WriteShared},
     wire::Event,
     workflow_reads::{CreateRoutine, Routines},
 };
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub(super) enum Request {
     WriteShared,
     Presence,
     Create,
+    /// Open the selected job's chat; the token names the ask.
+    Chat(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,12 +40,22 @@ pub(crate) struct Hub {
     pub(super) input: Option<Input>,
     pub(super) input_error: Option<&'static str>,
     pub(super) editor: Entity<Editor>,
+    /// Where the list was scrolled to, kept while one job is open.
+    pub(super) scroll: ScrollHandle,
     pending: Option<Request>,
+    /// A change asked for while a request was out; it goes when that one is answered.
+    queued: VecDeque<Write>,
+    /// The job the change now out is for.
+    writing: Option<String>,
+    /// Answers on their way, by job: the button's own words.
+    pub(super) answered: HashMap<String, String>,
+    /// Jobs whose answer did not go through, until the next try.
+    pub(super) unsent: HashMap<String, String>,
     next_read: Option<Instant>,
     pub(super) window: Option<WindowHandle<Workspace>>,
     foreground: Option<bool>,
     pub(super) needs_you_count: usize,
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 
 impl Hub {
@@ -66,7 +79,12 @@ impl Hub {
             input: None,
             input_error: None,
             editor,
+            scroll: ScrollHandle::new(),
             pending: None,
+            queued: VecDeque::new(),
+            writing: None,
+            answered: HashMap::new(),
+            unsent: HashMap::new(),
             next_read: None,
             window: None,
             foreground: None,
@@ -88,11 +106,18 @@ impl Hub {
     }
 
     pub(super) fn writable(&self) -> bool {
-        self.online
-            && !self.busy()
-            && !self.unsupported
-            && self.error.is_none()
-            && self.snapshot.is_some()
+        self.manageable() && !self.busy()
+    }
+
+    /// Actions apply here, though a request already out is answered first. Buttons follow this, so
+    /// they don't blink on every refresh.
+    pub(super) fn manageable(&self) -> bool {
+        self.online && !self.unsupported && self.error.is_none() && self.snapshot.is_some()
+    }
+
+    /// The new-job form can open: what it offers depends on the inventory.
+    pub(super) fn can_start(&self) -> bool {
+        self.online && self.loaded()
     }
 
     pub(super) fn can_create(&self) -> bool {
@@ -107,6 +132,9 @@ impl Hub {
         ) {
             self.error = Some("Connection lost. Refresh to check whether the change was saved.");
         }
+        self.queued.clear();
+        self.writing = None;
+        self.unanswered();
         self.next_read = None;
         self.foreground = None;
     }
@@ -120,7 +148,18 @@ impl Hub {
         }
     }
 
+    /// Every answer on its way failed: its buttons come back, saying so.
+    fn unanswered(&mut self) {
+        self.unsent.extend(self.answered.drain());
+    }
+
     fn install(&mut self, snapshot: Snapshot) {
+        self.unsent.retain(|id, _| {
+            snapshot
+                .routines
+                .iter()
+                .any(|job| &job.id == id && job.attention())
+        });
         if self
             .selected
             .as_ref()
@@ -153,6 +192,7 @@ impl Workspace {
         }
     }
 
+    /// Refreshes the Routines view. What notifies is `notification.changed` alone.
     pub(super) fn routine_attention(&mut self, event: Event, cx: &mut Context<Self>) {
         let Ok(need) = serde_json::from_value::<NeedEvent>(event.payload) else {
             return;
@@ -160,52 +200,6 @@ impl Workspace {
         self.routines.needs_you_count = need.needs_you_count;
         self.routines.dirty = true;
         self.refresh_routines(true, cx);
-        #[cfg(target_os = "linux")]
-        if let Some(handle) = self.routines.window {
-            use std::process::Command;
-            let profile = self
-                .identity
-                .as_ref()
-                .map(|identity| identity.profile_id.clone());
-            let id = need.routine_id;
-            let title: String = need.name.chars().take(160).collect();
-            let reason: String = need.reason.chars().take(480).collect();
-            let output = cx.background_executor().spawn(async move {
-                Command::new("notify-send")
-                    .args([
-                        "--app-name=Pantheon",
-                        "--icon=ai.nous.hermes.gpui",
-                        "--expire-time=15000",
-                        "--action=default=Open routine",
-                        "--",
-                    ])
-                    .arg(title)
-                    .arg(reason)
-                    .output()
-            });
-            cx.spawn(async move |_, cx| {
-                if output.await.is_ok_and(|result| {
-                    result.status.success()
-                        && String::from_utf8_lossy(&result.stdout).trim() == "default"
-                }) {
-                    let _ = handle.update(cx, |app, window, cx| {
-                        if app.identity.as_ref().map(|identity| &identity.profile_id)
-                            == profile.as_ref()
-                        {
-                            cx.activate(true);
-                            window.activate_window();
-                            app.routines.select(Some(id));
-                            if app.visible_page() != Some(Page::Routines) {
-                                app.show(super::Overlay::Page(Page::Routines), window, cx);
-                            }
-                            app.refresh_routines(true, cx);
-                            cx.notify();
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
         cx.notify();
     }
 
@@ -263,7 +257,7 @@ impl Workspace {
             self.routines.dirty = false;
             self.routines.pending = Some(request);
         } else {
-            self.routines.error = Some("Could not load routines. Retry when connected.");
+            self.routines.error = Some("Could not load jobs. Retry when connected.");
         }
         cx.notify();
     }
@@ -277,7 +271,36 @@ impl Workspace {
         }
     }
 
+    /// What a job asked for, answered: its buttons give way to the answer at once, and come back
+    /// if it does not go through.
+    pub(super) fn answer_routine(&mut self, request: Write, label: String, cx: &mut Context<Self>) {
+        if self.routines.answered.contains_key(&request.id) {
+            return;
+        }
+        let id = request.id.clone();
+        self.routines.unsent.remove(&id);
+        self.routines.answered.insert(id.clone(), label);
+        self.write_routine(request, cx);
+        if !self.routines.busy() {
+            self.routine_unsent(&id);
+        }
+        cx.notify();
+    }
+
+    /// True when the change that failed was an answer.
+    fn routine_unsent(&mut self, id: &str) -> bool {
+        let Some(label) = self.routines.answered.remove(id) else {
+            return false;
+        };
+        self.routines.unsent.insert(id.to_owned(), label);
+        true
+    }
+
     pub(super) fn write_routine(&mut self, request: Write, cx: &mut Context<Self>) {
+        if self.routines.manageable() && self.routines.busy() {
+            self.routines.queued.push_back(request);
+            return;
+        }
         if !self.routines.writable()
             || !self
                 .routines
@@ -289,6 +312,7 @@ impl Workspace {
         }
         self.routines.input_error = None;
         self.routines.next_read = None;
+        let id = request.id.clone();
         let shared = self.gateway_features.contains("routines_needs_you");
         let kind = if shared {
             Request::WriteShared
@@ -302,6 +326,7 @@ impl Workspace {
         };
         if sent {
             self.routines.pending = Some(kind);
+            self.routines.writing = Some(id);
         } else {
             self.routines.error = Some("Could not reach the gateway. Refresh before retrying.");
         }
@@ -328,6 +353,10 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
+        if let Request::Chat(token) = request {
+            self.finish_job_chat(token, reply, cx);
+            return;
+        }
         if self.routines.pending.take() != Some(request) {
             return;
         }
@@ -349,7 +378,7 @@ impl Workspace {
                             Some("Could not load the cron inventory. Retry when connected.");
                     }
                 }
-                Err(_) => self.routines.error = Some("Could not load routines. Retry to refresh."),
+                Err(_) => self.routines.error = Some("Could not load jobs. Retry to refresh."),
             },
             Request::Legacy => match reply.decode::<Routines>() {
                 Ok(rows) => {
@@ -366,6 +395,9 @@ impl Workspace {
                 reply.decode::<Write>()
             } {
                 Ok(snapshot) => {
+                    if let Some(id) = self.routines.writing.take() {
+                        self.routines.answered.remove(&id);
+                    }
                     self.routines.input = None;
                     self.routines.install(snapshot);
                 }
@@ -377,6 +409,16 @@ impl Workspace {
                         _ => "Enter a whole number of tokens.",
                     });
                 }
+                Err(_)
+                    if self
+                        .routines
+                        .writing
+                        .take()
+                        .is_some_and(|id| self.routine_unsent(&id)) =>
+                {
+                    // The job says so itself; the next read tells whether it arrived after all.
+                    self.routines.dirty = true;
+                }
                 Err(reason) => {
                     self.routines.error = Some(if reason == "routine action rejected" {
                         "The gateway rejected the change. Refresh and check your input."
@@ -385,24 +427,34 @@ impl Workspace {
                     });
                 }
             },
-            Request::Presence => return,
+            Request::Presence | Request::Chat(_) => return,
             Request::Create => match reply.decode::<CreateRoutine>() {
                 Ok(_) => {
                     self.close_routine_form();
                     self.refresh_routines(true, cx);
                 }
                 Err(reason) => {
-                    self.routines.error = Some("Refresh to check whether the routine was created.");
+                    self.routines.error = Some("Refresh to check whether the job was created.");
                     self.management.error = Some(
                         if reason.contains("timed out") || reason.contains("did not answer") {
                             "Creation was not confirmed. Refresh the inventory before trying again."
                                 .into()
                         } else {
-                            "Could not create the routine. Check the schedule and script, then refresh before retrying.".into()
+                            "Could not create the job. Check the schedule and script, then refresh before retrying.".into()
                         },
                     );
                 }
             },
+        }
+        // Checked again there, against what the reply just said.
+        while !self.routines.busy()
+            && let Some(request) = self.routines.queued.pop_front()
+        {
+            let id = request.id.clone();
+            self.write_routine(request, cx);
+            if !self.routines.busy() {
+                self.routine_unsent(&id);
+            }
         }
         if self.routines.dirty {
             self.refresh_routines(true, cx);

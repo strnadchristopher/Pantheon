@@ -27,7 +27,7 @@ def test_non_compact_list_is_the_shape_the_desktop_decodes(tmp_path):
     (project,) = listing["projects"]
     assert set(project) == {
         "id", "slug", "name", "description", "icon", "color", "board_slug", "primary_path", "instructions",
-        "auto_created", "archived", "created_at", "folders"}
+        "auto_created", "archived", "created_at", "folders", "manager_name"}
     assert project["id"] == created["id"]
     assert project["color"] is None  # explicit null on the wire, not an absent key
     assert project["instructions"] == "" and project["auto_created"] is False

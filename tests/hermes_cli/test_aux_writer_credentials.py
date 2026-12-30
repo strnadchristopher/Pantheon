@@ -154,7 +154,26 @@ def test_wizard_custom_endpoint_sends_no_old_key(home, seed):
          patch.object(tcp, "_prompt", side_effect=lambda *a, **k: next(answers)):
         tc._configure_vision_backend()
 
-    assert _resolved_vision() == ("custom", "m", "https://b.example/v1", None, None)
+    assert _resolved_vision() == ("custom", "m", "https://b.example/v1", "new-key", None)
+
+
+@pytest.mark.parametrize("url, openai_key, sent", [
+    ("https://b.example/v1", "real-openai-key", "new-key"), ("", "new-key", None)], ids=["other_host", "openai"])
+def test_wizard_custom_endpoint_key_goes_only_to_its_endpoint(home, monkeypatch, url, openai_key, sent):
+    """A key typed for another host is stored for the vision slot and leaves the OpenAI key alone."""
+    import hermes_cli.tools_config as tc
+    import hermes_cli.tools_config_providers as tcp
+    from hermes_cli.config import load_env
+    monkeypatch.setenv("OPENAI_API_KEY", "real-openai-key")
+    (home / ".env").write_text("OPENAI_API_KEY=real-openai-key\n")
+    answers = iter([url, "new-key", "m"])
+    with patch.object(tc, "_prompt_choice", return_value=2), \
+         patch.object(tcp, "_prompt", side_effect=lambda *a, **k: next(answers)):
+        tc._configure_vision_backend()
+
+    assert load_env()["OPENAI_API_KEY"] == openai_key
+    assert _resolved_vision()[3] == sent
+    assert "new-key" not in (home / "config.yaml").read_text()
 
 
 @pytest.mark.parametrize("new_url, kept", [("https://a.example/v2", True), ("http://a.example/v1", False),

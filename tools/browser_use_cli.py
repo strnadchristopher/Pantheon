@@ -18,18 +18,27 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from agent.memory_provider import spawn_context_thread
+from agent.image_replay import retain_tool_image
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
+from bots.desktop import browser_screen
+from browser import session as browser_session, session_cdp
 from browser.lightpanda import merge_sane_path
 from utils import is_truthy_value
+from approval.gate import check_execute_code_guard
+from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
+from tools.context import clear_current_thread_interrupt
+from tools.registry import tool_error, tool_result
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +87,9 @@ def _hermes_ensure_own_tab():
         return
     try:
         # Force a fresh target: new_tab() would REUSE a blank current tab,
-        # which is exactly the tab a sibling daemon may also hold.
-        _tid = cdp("Target.createTarget", url="about:blank").get("targetId")
+        # which is exactly the tab a sibling daemon may also hold. In the background:
+        # the person may be looking at another tab of this browser.
+        _tid = cdp("Target.createTarget", url="about:blank", background=True).get("targetId")
         if _tid:
             switch_tab(_tid)
     except Exception:
@@ -216,7 +226,7 @@ def _read_browser_cfg() -> dict:
 
 
 def _use_gateway(browser_cfg: dict) -> bool:
-    """True when the browser section selects the Nous Tool Gateway — by the current ``hermes tools``
+    """True when the browser section selects the Nous Tool Gateway — by the current ``pantheon tools``
     picker row (``cloud_provider: nous``) or the pre-picker ``use_gateway: true`` flag. Reading only
     the legacy flag missed every picker-configured gateway, and the direct-API branch it fell into
     holds no credentials in managed mode (#108310)."""
@@ -307,8 +317,11 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
         data_url = _resize_image_for_vision(Path(path), mime_type="image/png",
                                             max_base64_bytes=resolve_embed_target_bytes(),
                                             max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
+        data_url, replay_hint = retain_tool_image(data_url)  # turns rebuilt from the DB re-attach it
         text = json.dumps(result, ensure_ascii=False)
         attached = text + "\n\nThe screenshot from this call is attached — inspect it with your native vision."
+        if replay_hint:
+            attached += f"\n\n{replay_hint}"
         return {"_multimodal": True, "text_summary": text, "meta": {"screenshot_path": path, "native_vision": True},
                 "content": [{"type": "text", "text": attached}, {"type": "image_url", "image_url": {"url": data_url}}]}
     except Exception as e:
@@ -377,10 +390,10 @@ def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = ""
 
     if _quiet(using_lightpanda_engine, False):
         fail = lambda e: (f"Lightpanda could not be started: {e} Set browser.engine to auto "
-                          "to use local Chrome, or switch backends via `hermes tools` → Browser Automation.")
+                          "to use local Chrome, or switch backends via `pantheon tools` → Browser Automation.")
     else:
         fail = lambda e: (f"The local browser could not be started: {e} "
-                          "Run `hermes tools` → Browser Automation to (re)install Chromium, or switch backends.")
+                          "Run `pantheon tools` → Browser Automation to (re)install Chromium, or switch backends.")
     err = _export_session_cdp(env, _session_info, key, fail, "The local browser session returned no CDP endpoint.")
     if err is None:
         _mark_local_browser(env, session, key)
@@ -446,9 +459,9 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     err = _export_session_cdp(
         env, _session_info, key,
         lambda e: (f"Cloud browser provider {provider_name} failed to provide a session: {e}. "
-                   "Fix the provider configuration or switch backends via `hermes tools` → Browser Automation."),
+                   "Fix the provider configuration or switch backends via `pantheon tools` → Browser Automation."),
         f"Cloud browser provider {provider_name} returned no CDP endpoint, so browser_exec "
-        "cannot drive it. Pick a CDP-capable provider via `hermes tools` → Browser Automation.",
+        "cannot drive it. Pick a CDP-capable provider via `pantheon tools` → Browser Automation.",
     )
     if session.get("fallback_from_cloud"):
         # The provider failed (rate limit, quota, outage) and the session layer fell back to a LOCAL
@@ -517,9 +530,11 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
     if not (env.get("BU_CDP_WS") or env.get("BU_CDP_URL")):
         return
     from browser.supervisor import SUPERVISOR_REGISTRY
+    target = harness_current_target(env)
+    browser_screen.remember_tab(task_id, target)
     supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
     if supervisor is not None:
-        supervisor.set_driven_target(harness_current_target(env))
+        supervisor.set_driven_target(target)
 
 
 def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
@@ -658,18 +673,33 @@ def _own_harness_daemon_until_owned(env: dict) -> Optional[bool]:
     return None if _own_harness_daemon(env) is None else False
 
 
+_RELOAD_ALL_BUDGET_S = 5.0  # total for every daemon, inside the gateway's shutdown watchdog grace
+
+
 def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with its own dirs
     cmd = _find_cli() if daemons else None
     if not cmd:
         return
     env = _base_subprocess_env()
-    for daemon in daemons:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            _run_cli_killing_process_group([*cmd, "--reload"], "", daemon_env(env, daemon), 15)
+
+    def _reload(daemon) -> None:
+        # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
+        # code, so it gets an empty workspace instead of the harness's default one (#157913).
+        with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
+            _run_cli_killing_process_group([*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15)
         with _owned_daemon_groups_lock:
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
             release_process_group_once_empty(pgid)  # a daemon --reload failed to stop stays covered
+
+    # Side by side under one deadline: one at a time, a few slow daemons (up to 25s each) outlasted the
+    # gateway's shutdown watchdog. One still stopping at the deadline stays with the owner-death supervisor.
+    workers = [spawn_context_thread(_reload, args=(daemon,), name="browser-harness-reload") for daemon in daemons]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + _RELOAD_ALL_BUDGET_S
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
 
 
 # Daemon identity (``daemon_identity``: its dirs + BU_NAME) -> process group of the harness daemon this
@@ -782,12 +812,45 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
+                  task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+    """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
+    approval), else None; and, for a script a person or the smart approver reviewed, the digests of the workspace
+    files they saw (``WorkspaceSnapshot.digests()``), which the harness and its daemon are held to
+    (``browser/harness_launcher.py``). browser_exec spawns a local Python harness (never sandboxed by
+    terminal.backend, whichever browser it drives) that imports the workspace ``agent_helpers.py`` and loads its
+    ``.env`` before the code, so all of it passes execute_code's whole-script approval guard, under its own approval
+    key so an answer for one tool never covers the other (#157913)."""
+    if verdict.blocked:
+        return tool_error(verdict.blocked), None
+    shown: Optional[WorkspaceSnapshot] = None
+
+    def script() -> str:
+        nonlocal shown
+        shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
+        return code + shown.listing()
+
+    try:
+        guard = check_execute_code_guard(script, "local", tool="browser_exec")
+    except UnshowableWorkspaceFile as exc:
+        return tool_error(f"browser_exec was not run: {exc}, so the approval could not show everything "
+                          "this call would run. Remove or fix that file and retry."), None
+    if not guard.get("approved", False):
+        return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
+                          user_summary=guard.get("user_summary")), None
+    if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
+        clear_current_thread_interrupt()
+    # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
+    # they were: no pin.
+    reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
+    return None, (shown.digests() if reviewed else None)
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
     from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
-    from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
     if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
         return tool_error(refusal)
@@ -795,8 +858,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
     verdict = _code_url_verdict(code)
-    if verdict.blocked:
-        return tool_error(verdict.blocked)
+    refusal, pins = _exec_refusal(code, verdict, task_id)
+    if refusal:
+        return refusal
+
     # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL
     # literal stays on the route the previous call took.
     route_key = _backend_cache_key(task_id, session)
@@ -805,7 +870,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     cmd = _find_cli()
     if not cmd:
         return tool_error("browser-harness is missing from Hermes's Python environment. "
-                          "Run `hermes update` to re-sync it.")
+                          "Run `pantheon update` to re-sync it.")
 
     env = _base_subprocess_env()
     if session:
@@ -830,9 +895,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session and not private_browser:
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
-    # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
+    # renders. A cloud browser's tab is brought to the front; on any other browser the hidden tab is woken where
+    # it is, so nothing the person sees moves (tools/browser_use_shot.py).
     from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
-    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
+    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER, pins=pins)
 
     workspace = _workspace_dir(task_id)
     if workspace:
@@ -869,9 +935,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
-    if bot_desktop_browser:
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
+    if bot_desktop_browser or (not local_sidecar and session_cdp.get_cdp_override_raw()):
+        dispatched = browser_session.run_fenced({"features": {"local" if bot_desktop_browser else "cdp_override": True}}, dispatch)
     else:
         dispatched = dispatch()
     _reload_if_republished(env, generation)
@@ -1003,7 +1068,7 @@ BROWSER_EXEC_SCHEMA: dict[str, Any] = {
     "name": "browser_exec",
     # Static fallback description, used only when the managed CLI is unavailable
     "description": (_HEADER_BASE + _HELPERS_DIGEST
-                    + "\n\n(The browser-use CLI is not installed yet. Install it with `hermes tools` (Browser Automation → Browser Use).)"),
+                    + "\n\n(The browser-use CLI is not installed yet. Install it with `pantheon tools` (Browser Automation → Browser Use).)"),
     "parameters": {
         "type": "object",
         "properties": {

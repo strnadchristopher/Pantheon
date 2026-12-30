@@ -11,6 +11,33 @@ RUNNING = "navigation-running"
 LOADING = "navigation-loading"
 
 
+def check_short_drafts(window, reset, open_stored, shot):
+    """One stray character survives switching chats; closing its chat saves no draft of it."""
+    def parked(frame):
+        return {name for name in frame["anchors"] if name.startswith("parked-draft-")}
+
+    def close_with(text):
+        reset()
+        before = parked(window.read())
+        window.click("draft")
+        window.ids.type_ascii(text)
+        key = window.state(draft=text)["state"]["navigationTabs"][0]["key"]
+        open_stored(HISTORY)
+        window.state(tabs=2)
+        window.ids.key("Left", "Control_L", "Alt_L")
+        window.state(draft=text, session=None, tabs=2)
+        window.ids.key("w", "Control_L")
+        window.wait(lambda f: all(t["key"] != key for t in f["state"]["navigationTabs"]),
+                    f"the chat holding {text!r} did not close")
+        time.sleep(0.4)
+        return parked(window.read()) - before
+
+    require(not close_with("h"), "a one-character draft was listed")
+    shot("short-draft-dropped")
+    require(len(close_with("fix")) == 1, "a three-character draft was not kept")
+    shot("draft-at-threshold")
+
+
 def journey(window, out, log):
     from shell_acceptance import reset_journey_chat
 
@@ -130,6 +157,8 @@ def journey(window, out, log):
             window.wait(lambda f: all(not t["refreshing"] for t in f["state"]["navigationTabs"]),
                         "background request did not finish after the fixture gate released")
 
+    check_short_drafts(window, reset, open_stored, shot)
+
     # New chat on a blank pane keeps that pane instead of stacking another.
     blank = reset()["state"]["navigationTabs"][0]["key"]
     window.click("new-chat")
@@ -229,11 +258,6 @@ def check_narrow_full_layout(window):
     window.state(tabs=8)
     window.runner.contract["viewports"]["layout-full-narrow"] = [400, 620]
     window.resize("layout-full-narrow")
-    window.ids.key("d", "Control_L", "Shift_L")
-    # At this size the right sidebar settles at 280px, leaving 120px for the tiles.
-    window.wait(lambda f: "rightbar-close" in f["anchors"]
-                and apply_rect(f["anchors"]["rightbar-panel"])[0] <= 121,
-                "the right sidebar did not finish opening at the minimum window size")
     window.ids.key("Return", "Control_L", "Alt_L")
     frame = window.wait(lambda f: "layout-full-notice" in f["anchors"],
                         "the narrow layout did not show the full-layout notice")
@@ -244,10 +268,9 @@ def check_narrow_full_layout(window):
     require(close_name in anchors, f"Close did not paint in narrow pane {key}")
     close = apply_rect(anchors[close_name])
     header = apply_rect(anchors[f"chat-header/{key}"])
-    sidebar = apply_rect(anchors["rightbar-panel"])
-    require(header[0] <= close[0] < close[2] <= min(header[2], sidebar[0])
+    require(header[0] <= close[0] < close[2] <= header[2]
             and header[1] <= close[1] < close[3] <= header[3],
-            f"Close {close} is clipped by the narrow pane {header} or sidebar {sidebar}")
+            f"Close {close} is clipped by the narrow pane {header}")
     notice = apply_rect(anchors["layout-full-notice"])
     require(header[0] <= notice[0] < notice[2] <= close[0]
             and header[1] <= notice[1] < notice[3] <= header[3],
@@ -256,8 +279,6 @@ def check_narrow_full_layout(window):
     window.wait(lambda f: f["state"]["tabs"] == 7 and "layout-full-notice" not in f["anchors"]
                 and all(tab["key"] != key for tab in f["state"]["navigationTabs"]),
                 f"clicking Close did not remove pane {key} and clear the full-layout notice")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "the right sidebar did not close")
     window.resize("wide")
 
 

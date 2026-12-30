@@ -2,28 +2,29 @@
 //! project view's pane on its right, showing what needs the person across every project and
 //! Oracle's own threads, what is working, and every project with its counts. A card opens its
 //! thread in the pane in the overview's place; a project row opens the project view. Also the
-//! two rows the conversations gain: Oracle's note about a project, and the label on a message
+//! two rows the conversations gain: what Oracle is working on, and the label on a message
 //! Oracle sent a Project Manager.
+use super::approval_ui::wait_label;
 use super::board_ui::{card_fill, icon_button, secondary, status_tone};
 use super::manager::Pane;
 use super::manager_ui::working_mark;
 use super::{Tile, Workspace};
 use crate::{
     icons, probe,
+    scrollbar::Scrolls,
     shell_widgets::{tooltip, tooltip_with},
     theme::Palette,
     ui::{column, muted, row},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
-    oracle_overview::{self as model, Chip, NeedCard, NeedItem, NoteKind, Origin, ProjectNote},
+    approvals::WaitKind,
+    oracle_overview::{self as model, Chip, NeedCard, NeedItem, Origin},
     project_board::Status,
 };
 
 const PANE_PAD: f32 = 12.;
 const SECTION_GAP: f32 = 22.;
-/// A project note reads as a notice, not a reply: no wider than a task notice.
-const NOTE_MAX_WIDTH: f32 = 460.;
 /// The most room a project's name claims before its chips may take their labels: a longer
 /// name truncates rather than costing the chips their words.
 const PROJECT_NAME_MIN: f32 = 120.;
@@ -37,6 +38,11 @@ fn chip_status(chip: Chip) -> Status {
     }
 }
 
+/// A waiting thread's chip: what it waits on, when the gateway says.
+fn needs_label(kind: Option<WaitKind>) -> SharedString {
+    kind.and_then(WaitKind::label).unwrap_or("Needs you").into()
+}
+
 impl Workspace {
     // --- the split ---------------------------------------------------------------------------
 
@@ -48,6 +54,11 @@ impl Workspace {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        if tile.showing_conclave() {
+            return column()
+                .size_full()
+                .child(self.chat_surface(tile, palette, None, false, cx));
+        }
         let layout = self.split_layout(Pane::Oracle, width);
         let stage = (!layout.covered).then(|| {
             column()
@@ -94,7 +105,11 @@ impl Workspace {
             })
             .children(probe::region(&self.probe, "oracle-pane", None))
             .when(!covered, |pane| {
-                pane.child(self.overview_body(palette, width, cx))
+                pane.child(if self.attention_supported() {
+                    self.attention_body(palette, cx)
+                } else {
+                    self.overview_body(palette, width, cx)
+                })
             })
             .when(thread, |pane| {
                 pane.child(self.oracle_thread_layer(palette, width, cx))
@@ -118,7 +133,6 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&overview.scroll)
             .child(
                 column()
                     .p(px(PANE_PAD))
@@ -168,6 +182,7 @@ impl Workspace {
                     })
                     .child(self.projects_section(read, palette, width, cx)),
             )
+            .scrollbar_on(&overview.scroll, palette)
             .into_any_element()
     }
 
@@ -260,7 +275,13 @@ impl Workspace {
     }
 
     /// One calm line where a section has nothing to show.
-    fn calm_line(&self, name: &'static str, text: &'static str, palette: Palette) -> Div {
+    fn calm_line(
+        &self,
+        name: &'static str,
+        text: impl Into<SharedString>,
+        palette: Palette,
+    ) -> Div {
+        let text: SharedString = text.into();
         div()
             .relative()
             .px(px(4.))
@@ -310,7 +331,7 @@ impl Workspace {
             }))
     }
 
-    /// Where a card comes from, quietly: the project's dot and name, or Oracle's eye.
+    /// Where a card comes from, quietly: the project's dot and name, or the main agent's avatar.
     fn origin_label(&self, origin: &Origin, palette: Palette) -> Div {
         let (mark, name) = match origin {
             Origin::Project { id, name } => (
@@ -318,7 +339,7 @@ impl Workspace {
                 name.clone(),
             ),
             Origin::Oracle => (
-                crate::brand::eye(palette.muted, 12.).into_any_element(),
+                crate::agent_avatar_ui::home_mark(self.home_name(), 14., palette.muted),
                 self.home_name().to_owned(),
             ),
         };
@@ -354,6 +375,8 @@ impl Workspace {
             .as_deref()
             .is_some_and(|sid| open_thread.is_some_and(|thread| thread.session == sid));
         let open = card.clone();
+        let wait = card.waiting_on.and_then(|kind| wait_label(kind, palette));
+        let labelled = wait.is_some();
         let context = match &card.origin {
             Origin::Project { name, .. } => name.clone(),
             Origin::Oracle => self.home_name().to_owned(),
@@ -397,24 +420,32 @@ impl Workspace {
                     .bg(tone.opacity(0.75)),
             )
             .child(self.origin_label(&card.origin, palette))
-            .child(
+            .child(crate::agent_avatar_ui::beside(
+                card.agent.as_deref(),
+                16.,
                 div()
                     .min_w_0()
                     .text_size(crate::theme::scaled(13.5))
                     .line_height(crate::theme::scaled(19.))
                     .line_clamp(2)
                     .text_color(palette.ink)
-                    .child(card.title.clone()),
-            )
+                    .child(hermes_desktop_gpui::wire::thread_label(
+                        card.agent.as_deref(),
+                        &card.title,
+                    )),
+            ))
+            .children(wait)
             .child(
                 row()
                     .items_start()
                     .gap(px(6.))
-                    .child(
-                        icons::icon(if card.stalled { "pending" } else { "bell" }, tone, 12.)
-                            .flex_none()
-                            .mt(px(2.5)),
-                    )
+                    .when(!labelled, |line| {
+                        line.child(
+                            icons::icon(if card.stalled { "pending" } else { "bell" }, tone, 12.)
+                                .flex_none()
+                                .mt(px(2.5)),
+                        )
+                    })
                     .child(
                         div()
                             .relative()
@@ -619,7 +650,6 @@ impl Workspace {
         let project = id.to_owned();
         row()
             .id(SharedString::from(format!("oracle-working-project:{id}")))
-            .group("oracle-working-project")
             .relative()
             .h(px(36.))
             .pl(px(12.))
@@ -692,7 +722,10 @@ impl Workspace {
             .when(read.projects.is_empty(), |section| {
                 section.child(self.calm_line(
                     "oracle-projects-calm",
-                    "No projects yet. Oracle keeps your work here until you start one.",
+                    format!(
+                        "No projects yet. {} keeps your work here until you start one.",
+                        self.home_name()
+                    ),
                     palette,
                 ))
             })
@@ -826,6 +859,11 @@ impl Workspace {
         self.thread_layer("oracle-thread", overview.thread_progress, width, palette)
             .when_some(thread, |layer, thread| {
                 let status = self.oracle_thread_status(&thread.session, palette);
+                let agent = self
+                    .boards
+                    .shown
+                    .and_then(|key| self.tile_ref(key))
+                    .and_then(|tile| self.tile_agent(tile));
                 layer
                     .child(
                         div()
@@ -837,14 +875,22 @@ impl Workspace {
                                     "oracle",
                                     icon_button("oracle-thread-back", "chevron-left", palette)
                                         .tooltip(tooltip_with(
-                                            "Back to the overview",
+                                            if self.attention_supported() {
+                                                "Back to your sessions"
+                                            } else {
+                                                "Back to the overview"
+                                            },
                                             Some("Esc"),
                                             palette,
                                         ))
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             app.close_oracle_thread(window, cx)
                                         })),
-                                    &thread.title,
+                                    agent.as_deref(),
+                                    &hermes_desktop_gpui::wire::thread_label(
+                                        agent.as_deref(),
+                                        &thread.title,
+                                    ),
                                     Some(thread.context.clone()),
                                     status,
                                     palette,
@@ -870,29 +916,34 @@ impl Workspace {
 
     /// The open thread's status chip, as the overview last read it.
     fn oracle_thread_status(&self, session: &str, palette: Palette) -> (SharedString, Hsla) {
+        if self.attention_supported() {
+            return self.attention_status(session, palette);
+        }
         let read = self.home.overview.read.as_ref();
         let loose =
             read.and_then(|read| read.threads.iter().find(|thread| thread.session == session));
         if let Some(thread) = loose {
             return match thread.phase {
                 model::Phase::Started => ("Working".into(), status_tone(Status::Running, palette)),
-                model::Phase::Blocked => {
-                    ("Needs you".into(), status_tone(Status::NeedsYou, palette))
-                }
+                model::Phase::Blocked => (
+                    needs_label(thread.waiting_on),
+                    status_tone(Status::NeedsYou, palette),
+                ),
                 model::Phase::Stalled => ("Stalled".into(), status_tone(Status::NeedsYou, palette)),
                 model::Phase::Unknown => ("Thread".into(), palette.muted),
             };
         }
-        let waiting = read.is_some_and(|read| {
-            read.projects.iter().any(|project| {
-                project
-                    .needs
-                    .iter()
-                    .any(|need| need.session.as_deref() == Some(session))
-            })
+        let need = read.and_then(|read| {
+            read.projects
+                .iter()
+                .flat_map(|project| &project.needs)
+                .find(|need| need.session.as_deref() == Some(session))
         });
-        if waiting {
-            ("Needs you".into(), status_tone(Status::NeedsYou, palette))
+        if let Some(need) = need {
+            (
+                needs_label(need.waiting_on),
+                status_tone(Status::NeedsYou, palette),
+            )
         } else {
             ("Thread".into(), palette.muted)
         }
@@ -900,138 +951,73 @@ impl Workspace {
 
     // --- the conversations -------------------------------------------------------------------
 
-    /// Oracle's note about a project: the project, what kind of news, and its line. The whole
-    /// card opens the project view.
-    pub(crate) fn project_note_card(
-        &self,
-        msg_ix: usize,
-        note: ProjectNote,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (icon, tone) = match note.kind {
-            NoteKind::NeedsYou => ("bell", status_tone(Status::NeedsYou, palette)),
-            NoteKind::Finished => ("circle-check", palette.online),
-            NoteKind::Reply => ("message", palette.muted),
-        };
-        let kind = match note.kind {
-            NoteKind::NeedsYou => "needs_you",
-            NoteKind::Finished => "finished",
-            NoteKind::Reply => "reply",
-        };
-        let key = format!("{}/{kind}", note.project);
-        let asks = note.kind == NoteKind::NeedsYou;
-        let project = note.project.clone();
-        let open = project.clone();
-        let width = self
-            .oracle_view()
-            .then(|| self.home.overview.split.note_width(NOTE_MAX_WIDTH));
-        column()
-            .id(("oracle-note", msg_ix))
-            .relative()
-            // GPUI measures wrapped text before a max width applies, so the note gets a
-            // definite width in Oracle's view; tiled, it takes the conversation's width.
-            .map(|card| match width {
-                Some(width) => card.w(px(width)),
-                None => card.w_full(),
-            })
-            .min_w_0()
-            .px(px(14.))
-            .pt(px(11.))
-            .pb(px(8.))
-            .gap(px(4.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(if asks {
-                palette.brand_ink.opacity(0.4)
-            } else {
-                palette.line
-            })
-            .bg(palette.elevated)
-            .cursor_pointer()
-            .hover(move |style| style.border_color(palette.ink.opacity(0.24)))
-            .children(probe::region(
-                &self.probe,
-                format!("oracle-note/{key}"),
-                None,
-            ))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(self.project_mark(&note.project, palette).size(px(8.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::theme::scaled(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.ink)
-                            .child(note.name.clone()),
-                    )
-                    .child(
-                        row()
-                            .relative()
-                            .flex_none()
-                            .gap(px(5.))
-                            .text_size(crate::theme::scaled(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone)
-                            .children(probe::region(
-                                &self.probe,
-                                format!("oracle-note-kind/{key}"),
-                                None,
-                            ))
-                            .child(icons::icon(icon, tone, 13.))
-                            .child(note.kind.label()),
-                    ),
+    /// The one row that says Oracle is working and on what. It opens the turn's tool calls.
+    pub(crate) fn steps_row(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let key = tile.key;
+        let label = tile.steps.label(tile.generation);
+        let record = self.probe.clone().map(|probe| {
+            let shown = serde_json::json!({
+                "label": label,
+                "calls": tile.steps.of(tile.generation).len(),
+            });
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    probe.record("oracle-working".into(), bounds, None, Some(shown))
+                },
             )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_w_0()
-                    .pt(px(2.))
-                    .line_clamp(4)
-                    .text_ellipsis()
-                    .text_size(crate::theme::scaled(14.))
-                    .line_height(crate::theme::scaled(20.))
-                    .text_color(palette.ink.opacity(0.92))
-                    .children(probe::region(
-                        &self.probe,
-                        format!("oracle-note-line/{key}"),
-                        None,
-                    ))
-                    .child(note.line.clone()),
-            )
-            .child(
-                row().pt(px(5.)).ml(px(-8.)).child(
-                    crate::ui::button(
-                        SharedString::from(format!("oracle-note-open-{msg_ix}")),
-                        "Open project",
-                        palette,
-                    )
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(crate::theme::scaled(13.))
-                    .text_color(palette.ink)
-                    .children(probe::region(
-                        &self.probe,
-                        format!("oracle-note-open/{key}"),
-                        None,
-                    ))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.open_oracle_project(project.clone(), window, cx)
-                    })),
-                ),
-            )
-            .on_click(cx.listener(move |app, _, window, cx| {
-                app.open_oracle_project(open.clone(), window, cx)
-            }))
-            .into_any_element()
+            .absolute()
+            .inset_0()
+        });
+        row().w_full().min_w_0().child(
+            row()
+                .id(("oracle-working", key))
+                .group("oracle-working")
+                .relative()
+                .min_w_0()
+                .max_w_full()
+                .h(px(28.))
+                .ml(px(-8.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.hover))
+                .active(|style| style.opacity(0.8))
+                .children(record)
+                // The mark sits low by its own top margin; this centres it on the line.
+                .child(
+                    div()
+                        .flex_none()
+                        .pb(px(5.5))
+                        .child(working_mark("oracle-step", palette)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(crate::theme::scaled(14.))
+                        .text_color(palette.muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .opacity(0.5)
+                        .group_hover("oracle-working", |style| style.opacity(1.))
+                        .child(crate::activity_rows::disclosure(false, palette)),
+                )
+                // Open, the list is right there; a tip would only sit on it.
+                .when(self.activity_open.is_none(), |row| {
+                    row.tooltip(tooltip("Show tool calls", palette))
+                })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.focus.focus(window);
+                    app.activity_open = Some(crate::activity_ui::ActivityPanel::evidence(key));
+                    cx.notify();
+                })),
+        )
     }
 
     /// A message Oracle sent a Project Manager for the person: the bubble, labelled as Oracle's.
@@ -1040,6 +1026,7 @@ impl Workspace {
         msg_ix: usize,
         text: &str,
         bubble: Div,
+        came: Option<Div>,
         running: bool,
         palette: Palette,
     ) -> AnyElement {
@@ -1068,6 +1055,8 @@ impl Workspace {
         });
         // The bubble's row stretches as every message row does; only the label is set right.
         column()
+            .id(("oracle-handoff", msg_ix))
+            .group("message")
             .w_full()
             .child(
                 row()
@@ -1079,7 +1068,7 @@ impl Workspace {
                     .pt(px(4.))
                     .mb(px(-lift))
                     .children(record)
-                    .child(crate::brand::eye(palette.muted, 13.))
+                    .children(crate::agent_avatar_ui::avatar(self.home_name(), 14.))
                     .child(
                         div()
                             .text_size(crate::theme::scaled(12.))
@@ -1088,6 +1077,14 @@ impl Workspace {
                     ),
             )
             .child(bubble)
+            .children(came.map(|came| {
+                row()
+                    .h(px(28.))
+                    .justify_end()
+                    .opacity(0.)
+                    .group_hover("message", |s| s.opacity(1.))
+                    .child(came)
+            }))
             .into_any_element()
     }
 }

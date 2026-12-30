@@ -757,7 +757,7 @@ export function pairCloseFailure(reason, message = '') {
   if (PAIR_RETRYABLE_CLOSES.has(reason)) return null;
   const detail = `${reason ?? 'no status'} ${message || ''}`.replace(/\s+/g, ' ').trim();
   return `WhatsApp closed the connection before linking (${detail}). `
-    + 'Run pairing again; if it repeats, run `hermes update` (WhatsApp may have refused this WhatsApp Web version).';
+    + 'Run pairing again; if it repeats, run `pantheon update` (WhatsApp may have refused this WhatsApp Web version).';
 }
 
 const WA_VERSION_KEY = 'whatsapp.web_version';

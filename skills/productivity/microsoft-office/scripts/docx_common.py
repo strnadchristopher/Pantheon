@@ -50,43 +50,33 @@ def iter_part_roots(doc):
 def replace_in_paragraph(para, old: str, new: str) -> int:
     """Replace `old` with `new` in a paragraph, preserving run formatting.
 
-    Strategy: first replace occurrences fully contained in a single run
-    (formatting fully preserved). If the needle spans multiple runs, the
-    matched runs are collapsed: the replacement inherits the formatting of
-    the run where the match starts. Returns number of replacements made.
+    Matches come from the original text, so a replacement that contains `old`
+    is never matched again. A match inside one run keeps that run's
+    formatting; a match spanning runs takes the formatting of the run it
+    starts in. Returns number of replacements made.
     """
-    if not old or old not in para.text:
+    runs = para.runs
+    full = "".join(r.text for r in runs)
+    if not old or old not in full:
         return 0
-    count = 0
-    # Pass 1: within-run replacements.
-    for run in para.runs:
-        if old in run.text:
-            count += run.text.count(old)
-            run.text = run.text.replace(old, new)
-    # Pass 2: cross-run occurrences.
-    while old in para.text:
-        runs = para.runs
-        # Map paragraph text offsets to (run_index, offset_in_run).
-        full = "".join(r.text for r in runs)
-        start = full.find(old)
-        if start < 0:
-            break
+    starts = []
+    at = full.find(old)
+    while at >= 0:
+        starts.append(at)
+        at = full.find(old, at + len(old))
+    bounds = []  # (start, end) of each run in the original text
+    pos = 0
+    for r in runs:
+        bounds.append((pos, pos + len(r.text)))
+        pos = bounds[-1][1]
+    # Right to left, so the offsets of the matches still to do stay valid.
+    for start in reversed(starts):
         end = start + len(old)
-        pos = 0
-        spans = []  # (run_idx, cut_start, cut_end) portions inside the match
-        for i, r in enumerate(runs):
-            r_start, r_end = pos, pos + len(r.text)
-            if r_end > start and r_start < end:
-                spans.append((i, max(start, r_start) - r_start,
-                              min(end, r_end) - r_start))
-            pos = r_end
-        first = True
-        for i, cs, ce in spans:
-            t = runs[i].text
-            if first:
-                runs[i].text = t[:cs] + new + t[ce:]
-                first = False
-            else:
-                runs[i].text = t[:cs] + t[ce:]
-        count += 1
-    return count
+        insert = new
+        for run, (r_start, r_end) in zip(runs, bounds):
+            if r_end <= start or r_start >= end:
+                continue
+            t = run.text
+            run.text = t[:max(start - r_start, 0)] + insert + t[min(end, r_end) - r_start:]
+            insert = ""  # the rest of a spanning match is only removed
+    return len(starts)

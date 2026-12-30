@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 # split_command_line, not shlex: shlex eats Windows path backslashes.
+from agent.compression_marker import elide
 from hermes_cli._subprocess_compat import IS_WINDOWS, kill_process_tree, split_command_line, windows_hide_flags
 
 try:
@@ -43,7 +44,7 @@ BLOCK_EXIT_CODE = 2
 # Events whose block directive is honored downstream; exit-2 blocking and fail_closed only apply here.
 _BLOCKING_EVENTS = frozenset({"pre_tool_call"})
 _TOOL_EVENTS = frozenset({"pre_tool_call", "on_tool_start", "post_tool_call"})
-_STDERR_MESSAGE_LIMIT = 400
+_STDERR_LOG_LIMIT = 400  # log lines only; the agent reads a block reason up to the tool-result limit
 _TRUTHY = {"1", "true", "yes", "on"}
 # kwargs promoted to top-level payload keys; everything else lands under ``extra``.
 _TOP_LEVEL_PAYLOAD_KEYS = {"tool_name", "args", "session_id", "parent_session_id"}
@@ -259,7 +260,7 @@ def accept_for_launch(cfg: Optional[dict[str, Any]]) -> None:
     """A launch's ``--accept-hooks`` on the gateway: record every configured hook in the allowlist,
     and keep the consent in memory when that write fails, so it still registers
     the hook at the next ``sync_from_config`` (main registered it in memory). Only an unsaved approval
-    is held, so a later ``hermes hooks revoke`` of a saved one takes effect."""
+    is held, so a later ``pantheon hooks revoke`` of a saved one takes effect."""
     specs = record_consent_from_config(cfg, accept_hooks=True)
     if not specs:
         return
@@ -270,7 +271,7 @@ def accept_for_launch(cfg: Optional[dict[str, Any]]) -> None:
 
 
 def accept_for_process() -> None:
-    """This process's own ``--accept-hooks`` (``hermes gateway run --accept-hooks``): an opt-in in
+    """This process's own ``--accept-hooks`` (``pantheon gateway run --accept-hooks``): an opt-in in
     force for its lifetime, as ``HERMES_ACCEPT_HOOKS`` would be, without exporting that variable to
     every tool subprocess."""
     global _process_accept
@@ -336,7 +337,7 @@ def _consented(spec: ShellHookSpec, accept: bool, allowed: set[tuple[str, str]],
 
 
 def iter_configured_hooks(cfg: Optional[dict[str, Any]]) -> list[ShellHookSpec]:
-    """Parse config hooks without registering (``hermes hooks list`` / doctor)."""
+    """Parse config hooks without registering (``pantheon hooks list`` / doctor)."""
     return _parse_hooks_block(cfg.get("hooks")) if isinstance(cfg, dict) else []
 
 
@@ -586,7 +587,7 @@ def _evaluate_result(
       block instead of silently contributing nothing.
 
     Shared by the live callback path (:func:`_make_callback`) and the CLI
-    test helper (:func:`run_once`) so ``hermes hooks test`` reflects
+    test helper (:func:`run_once`) so ``pantheon hooks test`` reflects
     production behaviour exactly.
     """
     blocking_event = spec.event in _BLOCKING_EVENTS
@@ -599,18 +600,20 @@ def _evaluate_result(
         return _fail_closed_block(spec, r["error"] or f"timed out after {spec.timeout}s") if fail_closed else None
     stderr = r["stderr"].strip()
     if stderr:
-        logger.debug("shell hook stderr (event=%s command=%s): %s", spec.event, spec.command, stderr[:_STDERR_MESSAGE_LIMIT])
+        logger.debug("shell hook stderr (event=%s command=%s): %s", spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     if r["returncode"] == BLOCK_EXIT_CODE and blocking_event:
         parsed = _parse_response(spec.event, r["stdout"])
         if isinstance(parsed, dict) and parsed.get("action") == "block":
             return parsed
-        message = stderr[:_STDERR_MESSAGE_LIMIT] or _DEFAULT_BLOCK_MESSAGE
-        logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message)
+        # health: allow PLC0415 -- the model-metadata stack every hook registration would load
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS
+        message = elide(stderr, DEFAULT_RESULT_SIZE_CHARS) or _DEFAULT_BLOCK_MESSAGE
+        logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message[:_STDERR_LOG_LIMIT])
         return {"action": "block", "message": message}
     # Other non-zero exits: still parse stdout so exit-code failures can carry a block directive.
     if r["returncode"] != 0:
         logger.warning("shell hook exited %d (event=%s command=%s); stderr=%s",
-                       r["returncode"], spec.event, spec.command, stderr[:_STDERR_MESSAGE_LIMIT])
+                       r["returncode"], spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     stdout = (r["stdout"] or "").strip()
     parsed = _parse_response(spec.event, stdout)
     if parsed is None and fail_closed and r["returncode"] != 0:
@@ -833,7 +836,7 @@ def _resolve_effective_accept(cfg: dict[str, Any], accept_hooks_arg: bool) -> bo
     return cfg_val if isinstance(cfg_val, bool) else isinstance(cfg_val, str) and cfg_val.strip().lower() in _TRUTHY
 
 
-# --- Introspection (used by `hermes hooks` CLI) ---
+# --- Introspection (used by `pantheon hooks` CLI) ---
 
 def allowlist_entry_for(event: str, command: str) -> Optional[dict[str, Any]]:
     """Return the allowlist record for this pair, if any."""
@@ -862,7 +865,7 @@ def script_is_executable(command: str) -> bool:
 
 
 def run_once(spec: ShellHookSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Fire one hook with a synthetic payload (``hermes hooks test`` / doctor) through the production path."""
+    """Fire one hook with a synthetic payload (``pantheon hooks test`` / doctor) through the production path."""
     result = _spawn(spec, _serialize_payload(spec.event, kwargs))
     result["parsed"] = _evaluate_result(spec, result)
     return result

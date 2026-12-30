@@ -1175,3 +1175,17 @@ def test_a_single_append_drops_data_use_and_a_batch_folds_it(backend, scope_a):
     rows = store_a.messages.read_conversation(sid)
     # CONTRACT: the single append drops data_use; the batch folds it into display_metadata.
     assert [(m.display_metadata, m.data_use) for m in rows] == [({"m": 1}, ()), ({"m": 1, "data_use": ["d"]}, ("d",))]
+
+
+def test_merge_message_display_metadata_patches_one_active_row_by_id(backend, scope_a):
+    """CONTRACT: addressed by id, so a second row with the same content is untouched, and keys another writer added stay."""
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(NewSession(session_id=W, source="cli"))
+    repo = store_a.messages
+    first = repo.append(W, new("user", "same", 0, display_metadata={"kept": 1}))
+    repo.append(W, new("user", "same", 1))
+
+    assert repo.merge_message_display_metadata(W, first, display_kind=None, display_metadata={"added": "x"}) is True
+    assert [row.display_metadata for row in repo.read_transcript(W)] == [{"kept": 1, "added": "x"}, None]
+    assert repo.merge_message_display_metadata(W, first, display_kind=None) is False
+    assert repo.merge_message_display_metadata(SessionId("elsewhere"), first, display_kind="x") is False

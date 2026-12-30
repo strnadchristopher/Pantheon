@@ -2,25 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import logging
-import threading
-import time
-import urllib.request
-from dataclasses import dataclass, field, fields
-from datetime import datetime, timezone, UTC
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Optional
 
-from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
+from hermes_cli.nous_billing import BillingLookupFailure
 
 
 NousAccountInfoSource = Literal["jwt", "account_api", "inference_key", "none", "error"]
-
-# Free tool-pool coverage categories, byte-aligned with the Portal's TOOL_COVERAGE_CATEGORIES
-# (minted into `tool_access.coverage` on the JWT and /api/oauth/account). `fal-video` is
-# intentionally excluded from the pool.
-TOOL_COVERAGE_CATEGORIES = ("firecrawl", "fal", "fal-video", "openai-audio", "browser-use", "modal")
 
 @dataclass(frozen=True)
 class NousPortalSubscriptionInfo:
@@ -225,17 +214,17 @@ def format_nous_portal_entitlement_message(
     if account_info is None:
         return (
             f"Hermes could not verify your Nous Portal entitlement, so {capability} is unavailable. "
-            f"Run `hermes model` to refresh your login, or check billing at {billing_url}."
+            f"Run `pantheon model` to refresh your login, or check billing at {billing_url}."
         )
     if not account_info.logged_in:
         if account_info.inference_credential_present:
             return (
                 f"Nous inference credentials are configured, but Hermes cannot verify your Nous Portal "
-                f"paid access for {capability}. Log in with `hermes model` to enable Portal-managed "
+                f"paid access for {capability}. Log in with `pantheon model` to enable Portal-managed "
                 f"features. Billing and credits are managed at {billing_url}."
             )
         return (
-            f"Log in to Nous Portal to use {capability}: run `hermes model`. "
+            f"Log in to Nous Portal to use {capability}: run `pantheon model`. "
             f"Billing and credits are managed at {billing_url}."
         )
     if account_info.paid_service_access is None:
@@ -243,19 +232,19 @@ def format_nous_portal_entitlement_message(
         if account_info.error:
             detail += f" Account lookup failed: {account_info.error}."
         if include_refresh_hint:
-            detail += " Run `hermes model` to refresh your session."
+            detail += " Run `pantheon model` to refresh your session."
         return detail + f" Check billing at {billing_url}."
     access = account_info.paid_service_access_info
     reason = access.reason if access else None
     if reason == "account_missing":
         return (
             f"Hermes could not find a Nous Portal account or organisation for this login, so {capability} "
-            f"is unavailable. Run `hermes model` to authenticate again; if the problem persists, contact Nous support."
+            f"is unavailable. Run `pantheon model` to authenticate again; if the problem persists, contact Nous support."
         )
     if reason == "no_usable_credits" or account_info.paid_service_access is False:
         message = _no_paid_access_message(account_info, capability, billing_url, in_chat=in_chat)
         if include_refresh_hint and not account_info.fresh:
-            message += " If you recently bought credits, run `hermes model` to refresh Hermes."
+            message += " If you recently bought credits, run `pantheon model` to refresh Hermes."
         return message
     return (
         f"Your Nous Portal account does not currently have paid service access, "
@@ -285,7 +274,7 @@ def _no_paid_access_message(
         return (
             f"Your Nous Portal access is paused because you've exceeded the per-member spend cap set by "
             f"your organisation.{cap_detail}{credit_detail} Ask your organisation admin to raise the "
-            f"member spend cap at {billing_url}, then run `hermes model` to refresh."
+            f"member spend cap at {billing_url}, then run `pantheon model` to refresh."
         )
     if active and paid:
         return (
@@ -321,41 +310,8 @@ def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPo
     return None
 
 
-def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
-    return None
-
-
-def nous_login_refreshable(category: str) -> bool:
-    return False
-
-
 def stored_token_account_info() -> Optional[NousPortalAccountInfo]:
     return None
-
-
-def nous_token_account(access_token: str) -> Optional[str]:
-    """The account a Nous access token belongs to (its user and org claims, which a refresh keeps),
-    or None for a token that does not say (opaque, or no user claim). Read from the token alone."""
-    from hermes_cli.auth_constants import _decode_jwt_claims
-
-    claims = _decode_jwt_claims(access_token)
-    sub, org = claims.get("sub"), claims.get("org_id")
-    return f"{sub}:{org if _nonblank(org) else ''}" if _nonblank(sub) else None
-
-
-def nous_policy_notice(*, removed: bool) -> str:
-    """One-line notice for a list the org's policy narrowed, else ``""``.
-
-    Blocked models are omitted, which reads as "unsupported"; this says which it is without
-    enumerating them. ``removed`` must reflect whether the filter actually dropped anything — the
-    catalog read fails open, so the claim alone would label a full list as filtered.
-    """
-    if not removed or nous_policy_present() is not True:
-        return ""
-    return (
-        "Your organization restricts which models are available — "
-        "models outside its policy are not listed."
-    )
 
 
 def resolve_nous_portal_base_url() -> str:

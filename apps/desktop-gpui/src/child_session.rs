@@ -4,6 +4,7 @@ use super::{Operation, Tile, Workspace};
 use crate::{
     editor::Editor,
     probe,
+    scrollbar::Scrollbar,
     theme::Palette,
     ui::{button, column, muted, render_message, row},
 };
@@ -96,7 +97,7 @@ impl Workspace {
         if !tile.live_activity.subagents.contains_key(id) {
             return;
         }
-        let draft = cx.new(|cx| Editor::new(cx, "Message Thrall", true));
+        let draft = cx.new(|cx| Editor::new(cx, "Message subagent", true));
         draft.read(cx).focus.focus(window);
         tile.child_session = Some(View {
             owner: parent.session_id.clone(),
@@ -175,7 +176,7 @@ impl Workspace {
         {
             view.reading = accepted;
             if !accepted {
-                view.error = Some("Could not read the Thrall transcript");
+                view.error = Some("Could not read the subagent transcript");
             }
         }
     }
@@ -257,7 +258,7 @@ impl Workspace {
                 }
                 Ok(receipt) if receipt.subagent_id == view.id && receipt.status == "rejected" => {
                     view.blocked = true;
-                    "Thrall stopped accepting messages"
+                    "Subagent stopped accepting messages"
                 }
                 _ => "Steering outcome unknown",
             });
@@ -275,9 +276,9 @@ impl Workspace {
                 view.running = page.running;
                 if !page.available {
                     view.error = Some(if page.running {
-                        "Waiting for the Thrall transcript…"
+                        "Waiting for the subagent transcript…"
                     } else {
-                        "Thrall transcript unavailable"
+                        "Subagent transcript unavailable"
                     });
                     view.caught_up = !page.running;
                 } else {
@@ -303,7 +304,7 @@ impl Workspace {
                 }
             }
             _ => {
-                view.error = Some("Could not read the Thrall transcript");
+                view.error = Some("Could not read the subagent transcript");
                 // A cursor rejected after a reconnect or lineage change can be rebuilt on the next poll.
                 view.cursor = None;
             }
@@ -328,9 +329,9 @@ impl Workspace {
         } else if view.reading && view.session.is_none() {
             "Opening transcript…"
         } else if view.running {
-            "Live Thrall"
+            "Live subagent"
         } else {
-            "Thrall ended"
+            "Subagent ended"
         };
         column()
             .size_full()
@@ -373,7 +374,10 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .children(probe::region(&self.probe, "child-session-transcript", None))
-                    .child(
+                    .child(Scrollbar::list(
+                        "child-session-scroll",
+                        &view.list,
+                        palette,
                         gpui::list(
                             view.list.clone(),
                             cx.processor(move |app, index: usize, _, _| {
@@ -396,7 +400,6 @@ impl Workspace {
                                             palette,
                                             None,
                                             None,
-                                            true,
                                             None,
                                             Default::default(),
                                         )
@@ -405,56 +408,58 @@ impl Workspace {
                             }),
                         )
                         .size_full(),
-                    ),
+                    )),
             )
+            .child(self.child_session_footer(key, view, enabled, palette, cx))
+    }
+
+    /// The steer box under a subagent's transcript.
+    fn child_session_footer(
+        &self,
+        key: u64,
+        view: &View,
+        enabled: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        column()
+            .flex_none()
+            .gap(px(5.))
+            .p(px(10.))
+            .border_t_1()
+            .border_color(palette.line)
+            .when_some(view.feedback, |footer, feedback| {
+                footer.child(muted(feedback, palette).text_size(px(12.)))
+            })
             .child(
-                column()
-                    .flex_none()
-                    .gap(px(5.))
-                    .p(px(10.))
-                    .border_t_1()
-                    .border_color(palette.line)
-                    .when_some(view.feedback, |footer, feedback| {
-                        footer.child(muted(feedback, palette).text_size(px(12.)))
-                    })
+                row()
+                    .gap(px(6.))
                     .child(
-                        row()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px(px(6.))
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(palette.line)
-                                    .children(probe::region(
-                                        &self.probe,
-                                        "child-session-draft",
-                                        None,
-                                    ))
-                                    .child(view.draft.clone()),
-                            )
-                            .child(
-                                button(("child-steer", key), "Send", palette)
-                                    .relative()
-                                    .flex_none()
-                                    .rounded(px(8.))
-                                    .bg(palette.brand)
-                                    .text_color(palette.on_brand)
-                                    .opacity(if enabled { 1. } else { 0.45 })
-                                    .children(probe::region(
-                                        &self.probe,
-                                        "child-session-send",
-                                        None,
-                                    ))
-                                    .when(enabled, |send| {
-                                        send.on_click(cx.listener(move |app, _, _, cx| {
-                                            app.steer_child_session(key, cx)
-                                        }))
-                                    }),
-                            ),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(palette.line)
+                            .children(probe::region(&self.probe, "child-session-draft", None))
+                            .child(view.draft.clone()),
+                    )
+                    .child(
+                        button(("child-steer", key), "Send", palette)
+                            .relative()
+                            .flex_none()
+                            .rounded(px(8.))
+                            .bg(palette.brand)
+                            .text_color(palette.on_brand)
+                            .opacity(if enabled { 1. } else { 0.45 })
+                            .children(probe::region(&self.probe, "child-session-send", None))
+                            .when(enabled, |send| {
+                                send.on_click(cx.listener(move |app, _, _, cx| {
+                                    app.steer_child_session(key, cx)
+                                }))
+                            }),
                     ),
             )
     }

@@ -9,11 +9,14 @@ here="$(cd "$(dirname "$0")/../../.." && pwd)"
 lane="$(basename "$here")"
 cmd="${1:-check}"
 shift || true
-ssh archie "mkdir -p .cache/gpui-mvp/$lane"
-rsync -a --delete --exclude target --exclude .git --exclude node_modules --exclude .venv \
+# One login for all three steps, the same one `lane` uses. A dead connection is dropped after a minute.
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=10 -o BatchMode=yes)
+ssh "${ssh_opts[@]}" archie "mkdir -p .cache/gpui-mvp/$lane"
+rsync -a --delete -e "ssh ${ssh_opts[*]}" --exclude target --exclude .git --exclude node_modules --exclude .venv \
   "$here/" "archie:.cache/gpui-mvp/$lane/"
 
-ssh archie bash -s -- "$lane" "$cmd" "${MVP:-1}" "$@" <<'REMOTE' 2>&1 | grep -v 'gog.bash'
+ssh "${ssh_opts[@]}" archie bash -s -- "$lane" "$cmd" "${MVP:-1}" "$@" <<'REMOTE' 2>&1 | grep -v 'gog.bash'
 set -uo pipefail
 lane="$1"; cmd="$2"; mvp="$3"; shift 3
 source "$HOME/.cargo/env" 2>/dev/null || true
@@ -86,7 +89,8 @@ case "$cmd" in
     if [[ $cmd = perf && ${PARITY_REFRESH:-} =~ ^[1-9][0-9]{1,2}$ ]]; then
       refresh=(-r "$PARITY_REFRESH")
     fi
-    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
+    # private-x: the desktop's own X displays must be out of reach.
+    timeout 600s "$src/apps/desktop-gpui/scripts/private-x" -- dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"

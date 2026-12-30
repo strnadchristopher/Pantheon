@@ -7,9 +7,21 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+/// The shortest text worth saving, in visible characters. One or two are a stray key or a
+/// started word, quicker to retype than to find again; three is the shortest real prompt ("fix").
+pub const MIN_DRAFT_CHARS: usize = 3;
+
+/// Whether unsent composer text is worth saving or listing: the one rule every path asks.
+/// Files make any words worth keeping. Words alone need [`MIN_DRAFT_CHARS`].
+pub fn text_worth_saving(text: &str, attachments: bool) -> bool {
+    let needed = if attachments { 1 } else { MIN_DRAFT_CHARS };
+    text.trim().graphemes(true).take(needed).count() == needed
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TileDraft {
@@ -21,6 +33,8 @@ pub struct TileDraft {
     pub title: String,
     pub text: String,
     pub expanded: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conclave_text: String,
     #[serde(default)]
     pub reasoning: Option<crate::wire::Effort>,
     #[serde(default)]
@@ -36,6 +50,50 @@ pub struct TileDraft {
     /// Parked by a project board's panel: kept for that chat, never listed in the sidebar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub board: bool,
+    /// The composer held files when this was saved, so its text is kept however short.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attachments: bool,
+}
+
+impl TileDraft {
+    /// Text worth saving, or a send that has not settled.
+    pub fn worth_saving(&self) -> bool {
+        text_worth_saving(&self.text, self.attachments)
+            || text_worth_saving(&self.conclave_text, false)
+            || self.unsettled.is_some()
+            || self.optimistic.is_some()
+            || !self.outbox.is_empty()
+    }
+
+    /// Files that were still uploading died with the window: their messages go back to the composer
+    /// instead of being sent without them. Whether there were any.
+    pub fn reclaim_unuploaded(&mut self) -> bool {
+        let (lost, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.outbox)
+            .into_iter()
+            .partition(|entry| !entry.files.is_empty());
+        self.outbox = kept;
+        let found = !lost.is_empty();
+        for (view, draft) in [
+            (crate::conclave::View::Main, &mut self.text),
+            (crate::conclave::View::Conclave, &mut self.conclave_text),
+        ] {
+            let mut texts: Vec<_> = lost
+                .iter()
+                .filter(|entry| entry.audience == view)
+                .map(|entry| entry.text.as_str())
+                .collect();
+            if !draft.is_empty() {
+                texts.push(draft);
+            }
+            *draft = texts.join("\n\n");
+        }
+        found
+    }
+
+    /// Shown under Drafts in the sidebar.
+    pub fn listed(&self) -> bool {
+        !self.board && self.worth_saving()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +107,21 @@ pub struct OutboxPrompt {
     // process exited after admission was committed.
     #[serde(skip)]
     pub delivery: OutboxDelivery,
+    /// Sent while a turn ran, so it does not wait for that turn to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<BusySend>,
+    #[serde(default, skip_serializing_if = "crate::conclave::View::is_main")]
+    pub audience: crate::conclave::View,
+    /// Composer files (`PastedImage::id`) this message waits for; it goes once they are uploaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusySend {
+    Steer,
+    Queue,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +212,9 @@ pub struct Home {
     /// The person hid Oracle's overview pane.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pane_hidden: bool,
+    /// The main agent's name as the gateway last gave it, shown until it answers again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
 }
 
 impl Home {
@@ -160,6 +236,7 @@ impl Default for Home {
             seen: Vec::new(),
             pane_permille: None,
             pane_hidden: false,
+            agent_name: None,
         }
     }
 }
@@ -203,6 +280,20 @@ pub struct State {
         skip_serializing_if = "crate::project_board::Memory::is_empty"
     )]
     pub board: crate::project_board::Memory,
+}
+
+impl State {
+    /// What reaches the disk and what comes back from it. An open tile keeps its place in the
+    /// layout and any send; only its trivial text is left out.
+    fn without_trivial_drafts(mut self) -> Self {
+        self.parked.retain(TileDraft::worth_saving);
+        for tile in &mut self.tiles {
+            if !text_worth_saving(&tile.text, tile.attachments) {
+                tile.text.clear();
+            }
+        }
+        self
+    }
 }
 
 fn ratio() -> f32 {
@@ -255,10 +346,12 @@ impl Store {
             return Err(io::Error::other("native workspace scope mismatch"));
         }
         self.last = Some(document.state.clone());
-        Ok(Some(document.state))
+        // `last` stays as read, so the next save rewrites a file that still held trivial drafts.
+        Ok(Some(document.state.without_trivial_drafts()))
     }
 
     pub fn save(&mut self, state: State) -> io::Result<()> {
+        let state = state.without_trivial_drafts();
         if self.last.as_ref() == Some(&state) {
             return Ok(());
         }
@@ -358,12 +451,39 @@ mod tests {
     }
 
     #[test]
+    fn a_message_whose_files_never_uploaded_returns_to_the_composer() {
+        let entry = |id: &str, files: Vec<u64>| OutboxPrompt {
+            id: id.into(),
+            text: id.into(),
+            typed: false,
+            attachments: Vec::new(),
+            busy: Some(BusySend::Steer),
+            audience: Default::default(),
+            files,
+            delivery: OutboxDelivery::Queued,
+        };
+        let mut draft = TileDraft {
+            text: "next".into(),
+            outbox: vec![entry("with file", vec![1]), entry("plain", Vec::new())],
+            ..TileDraft::default()
+        };
+        assert!(draft.reclaim_unuploaded());
+        assert_eq!(draft.text, "with file\n\nnext");
+        assert_eq!(draft.outbox, [entry("plain", Vec::new())]);
+        assert!(!draft.reclaim_unuploaded());
+        assert_eq!(draft.text, "with file\n\nnext");
+    }
+
+    #[test]
     fn offline_outbox_reloads_the_in_flight_prompt_with_its_original_input_id() {
         let prompt = OutboxPrompt {
             id: "reliable-input".into(),
             text: "queued while disconnected".into(),
             typed: true,
             attachments: Vec::new(),
+            busy: None,
+            audience: Default::default(),
+            files: Vec::new(),
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),
@@ -384,6 +504,126 @@ mod tests {
             OutboxDelivery::Sent.transition(OutboxDelivery::Sending),
             None
         );
+    }
+
+    fn scratch_store() -> Store {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "hermes-gpui-short-drafts-{}-{}",
+                std::process::id(),
+                TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+        Store::new(&dir, "short-drafts")
+    }
+
+    fn draft(key: u64, text: &str, attachments: bool) -> serde_json::Value {
+        serde_json::json!({
+            "key": key, "create_id": "", "title": "New chat", "text": text, "expanded": false,
+            "attachments": attachments,
+        })
+    }
+
+    fn state_with(tiles: Vec<serde_json::Value>, parked: Vec<serde_json::Value>) -> State {
+        serde_json::from_value(serde_json::json!({
+            "active": 1, "tiles": tiles, "parked": parked,
+            "layout": "grid", "flipped": false, "sidebar_width": 300.0,
+        }))
+        .unwrap()
+    }
+
+    /// The file itself, past any filtering `load` does.
+    fn on_disk(store: &Store) -> State {
+        let document: Document = serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
+        document.state
+    }
+
+    fn texts(drafts: &[TileDraft]) -> Vec<&str> {
+        drafts.iter().map(|draft| draft.text.as_str()).collect()
+    }
+
+    #[test]
+    fn text_under_the_threshold_is_not_saved() {
+        let mut store = scratch_store();
+        // Trimmed, and counted as seen: each flag is one character but eight bytes.
+        let short = ["h", " hi \n", "   ", "🇺🇸🇫🇷"];
+        let parked = (2..).zip(short).map(|(key, text)| draft(key, text, false));
+        store
+            .save(state_with(vec![draft(1, "h", false)], parked.collect()))
+            .unwrap();
+        let saved = on_disk(&store);
+        assert_eq!(texts(&saved.parked), Vec::<&str>::new());
+        assert_eq!(
+            texts(&saved.tiles),
+            [""],
+            "the open tile stays, without its text"
+        );
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn text_at_the_threshold_is_saved() {
+        let mut store = scratch_store();
+        store
+            .save(state_with(
+                vec![draft(1, "why", false)],
+                vec![
+                    draft(2, "hi", false),
+                    draft(3, " fix ", false),
+                    draft(4, "🇺🇸🇫🇷🇯🇵", false),
+                ],
+            ))
+            .unwrap();
+        let saved = on_disk(&store);
+        assert_eq!(texts(&saved.parked), [" fix ", "🇺🇸🇫🇷🇯🇵"]);
+        assert_eq!(texts(&saved.tiles), ["why"]);
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_short_draft_with_an_attachment_is_kept() {
+        let mut store = scratch_store();
+        store
+            .save(state_with(
+                vec![draft(1, "h", true)],
+                vec![draft(2, "x", false), draft(3, "x", true)],
+            ))
+            .unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.parked.iter().map(|d| d.key).collect::<Vec<_>>(), [3]);
+        assert_eq!(texts(&loaded.tiles), ["h"]);
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_short_draft_already_on_disk_is_not_listed_and_the_next_save_removes_it() {
+        let mut store = scratch_store();
+        let mut unsent = draft(4, "", false);
+        unsent["unsettled"] = "ok".into();
+        let old = Document {
+            version: 1,
+            profile: store.profile.clone(),
+            state: state_with(
+                vec![draft(1, "", false)],
+                vec![
+                    draft(2, "h", false),
+                    draft(3, "a real draft", false),
+                    unsent,
+                ],
+            ),
+        };
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(&store.path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        let keys = |state: &State| state.parked.iter().map(|d| d.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(&loaded),
+            [3, 4],
+            "a short send that never settled is not a draft"
+        );
+        store.save(loaded).unwrap();
+        assert_eq!(keys(&on_disk(&store)), [3, 4]);
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
     }
 
     #[test]

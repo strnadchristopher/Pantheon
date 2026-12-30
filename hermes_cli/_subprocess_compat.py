@@ -23,6 +23,7 @@ __all__ = [
     "IS_WINDOWS",
     "NO_DRIVER_DIFF_FLAGS",
     "NO_LAZY_FETCH_ENV",
+    "agent_job_prefix",
     "bounded_git_probe",
     "bounded_probe_run",
     "expose_pm_git",
@@ -222,6 +223,36 @@ def windows_hide_flags() -> int:
     Stdio is inherited, so ``capture_output=True`` works.
     """
     return _CREATE_NO_WINDOW if IS_WINDOWS else 0
+
+
+_AGENT_JOB_NICE = 10
+
+
+def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
+    """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
+    CPU priority than the Hermes process that started it, so a busy build cannot keep that process
+    from answering chats. It is a share, not a cap: an idle core is still used in full.
+
+    ``nice`` execs in place (same pid, exit code, stdio) and the whole process tree inherits it.
+    Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the
+    state.db write lock would then be descheduled for long. Hermes's own processes are never
+    lowered, nor is a shell ``command`` that starts a Hermes server: it serves every chat, and an
+    unprivileged process can never raise its own priority again. Empty on Windows, without
+    ``nice``, and for a missing ``program``, so that the spawn itself fails and names it.
+    """
+    if IS_WINDOWS:
+        return []
+    from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+    if program and not locate_command(program).command:
+        return []
+    if command:
+        from hermes_cli.server_commands import starts_hermes_server  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+        if starts_hermes_server(command):
+            return []
+    nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command
+    return [*nice, "-n", str(_AGENT_JOB_NICE)] if nice else []
 
 
 
@@ -488,7 +519,7 @@ def expose_pm_git(project_root: Path) -> None:
 
     install.ps1 stages the pinned Git for Windows into PM's store for its own
     process only, and PM's facts never record it, so every later bare ``git``
-    (``hermes update``, the source-completion stamp, plugin installs, doctor)
+    (``pantheon update``, the source-completion stamp, plugin installs, doctor)
     died with ``[WinError 2]``. A git found under PM's store is that unrecorded
     copy inherited from the installer, so it is recorded too. Callers are
     explicit user actions (like ``ensure_tools_for_sync``), so acquire PM's git
@@ -794,7 +825,7 @@ def _text_names_hermes(text: str) -> bool:
     A bare ``"hermes" in text`` substring test would also match unrelated processes whose paths
     merely contain the letters (``...\shermesa\...``) — the false-positive class this prevents.
     """
-    return any(token.startswith(("hermes", ".hermes"))
+    return any(token.startswith(("hermes", ".hermes")) or token in ("pantheon", "pantheon.exe")
                for token in re.split(r"[\\/\s=,;\"']+", text.lower()))
 
 
@@ -949,7 +980,7 @@ def bounded_probe_run(
     ``communicate()`` after killing the direct child. Killing it can leave a descendant (``git.exe`` under a
     launcher shim, ``conhost.exe`` under wmic/powershell) holding duplicates of the captured stdout/stderr
     handles, so the pipes never reach EOF and the reader-thread join blocks forever. The wmic /
-    ``Get-CimInstance Win32_Process`` gateway scan hit exactly this during ``hermes update`` on slow-WMI
+    ``Get-CimInstance Win32_Process`` gateway scan hit exactly this during ``pantheon update`` on slow-WMI
     machines (#87134); the git probes hit it first (#68609 / #66037).
     """
     if _git_argv0_unusable(argv, env, cwd=cwd):

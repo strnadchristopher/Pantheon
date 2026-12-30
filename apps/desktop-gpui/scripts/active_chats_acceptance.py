@@ -63,6 +63,26 @@ def journey(window, out, log):
 
     window.click(row)
     window.wait(lambda f: f["state"]["session"] == sid, "the Active row did not open its chat")
+
+    # Work the gateway archived leaves Active, but the person may be reading it: the tile stays.
+    send_marker(log, "active-archived", sid)
+    window.wait(lambda f: sid not in active(f)["group"], "an archived chat stayed Active")
+    time.sleep(3.5)
+    require(window.state()["state"]["session"] == sid, "archiving a chat closed the tile someone was reading")
+    send_marker(log, "active-remote-open", sid)
+    window.wait(lambda f: sid in active(f)["group"], "the chat did not return to Active")
+
+    # Closed on another client while it is open here: its tile closes too.
+    send_marker(log, "active-remote-close", sid)
+    window.wait(lambda f: sid not in active(f)["group"] and f["state"]["session"] != sid,
+                "closing on another client left the chat's tile open")
+    window.png(out / "active-remote-close-tile.png")
+    send_marker(log, "active-remote-open", sid)
+    window.wait(lambda f: sid in active(f)["group"], "the closed chat did not return to Active")
+    window.click(row)
+    window.wait(lambda f: f["state"]["session"] == sid, "a chat closed elsewhere did not open again")
+    time.sleep(3.5)
+    require(window.state()["state"]["session"] == sid, "a chat opened again was closed by its earlier close")
     window.ids.key("w", "Control_L")
     window.wait(lambda f: sid not in active(f)["group"], "closing the desktop tile left the chat Active")
     print("Shared Active and stable live previews passed", flush=True)

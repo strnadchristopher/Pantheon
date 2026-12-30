@@ -1,12 +1,12 @@
 //! Native archive selection and transactional pointers. Electron owns a sibling install.
 //!
 //! UI-facing API (same on Linux and Windows):
-//! * [`check_latest`] -> `Result<Option<Release>>`: is a newer native build published?
+//! * [`check_channel`] -> `Result<Option<Release>>`: is a newer native build published?
 //! * [`apply`] -> `Result<PreparedUpdate>`: download, verify size + SHA-256, unpack into
 //!   `releases/<buildId>` and switch `current`/`previous` pointers. Any failure leaves the
 //!   running install and the previous release untouched.
-//! * [`restart`]: launch the new `current` build; if it cannot be spawned the pointers are
-//!   rolled back. The caller quits the old process once this returns `Ok`.
+//! * [`install_and_restart`]: activate a prepared update and launch it; if it cannot be spawned
+//!   the pointers are rolled back. The caller quits the old process once this returns `Ok`.
 //!
 //! Layout under the install root (`~/.local/share/pantheon-gpui` on Linux with symlinks,
 //! `%LOCALAPPDATA%\Pantheon\gpui` on Windows with junctions):
@@ -24,7 +24,6 @@ use std::{
 
 pub const RELEASE_FEED: &str =
     "https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json";
-pub const RELEASE_PAGE: &str = "https://github.com/strnadchristopher/Pantheon/releases/latest";
 /// Rolling beta feed: CI rebuilds and republishes it on every push to `beta`.
 pub const BETA_FEED: &str =
     "https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json";
@@ -59,6 +58,8 @@ impl Channel {
 type Result<T> = std::result::Result<T, String>;
 #[path = "native_update_beta.rs"]
 mod beta;
+#[path = "native_update_download.rs"]
+mod download;
 #[path = "native_update_lock.rs"]
 mod lock;
 use lock::UpdateLock;
@@ -239,15 +240,15 @@ impl Release {
     }
 }
 
-fn agent(seconds: u64) -> ureq::Agent {
+fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(seconds)))
+        .timeout_global(Some(timeout))
         .build()
         .into()
 }
 
 fn fetch_manifest(feed: &str) -> Result<Vec<u8>> {
-    agent(20)
+    agent(Duration::from_secs(20))
         .get(feed)
         .header("Cache-Control", "no-cache")
         .call()
@@ -308,14 +309,14 @@ pub fn read_identity(directory: &Path) -> Option<BuildIdentity> {
     (identity.is_beta() || valid_build(&identity.build_id, &identity.commit)).then_some(identity)
 }
 
+fn exe_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.parent().map(Path::to_path_buf)
+}
+
 fn installed_identity() -> Option<&'static BuildIdentity> {
     static IDENTITY: OnceLock<Option<BuildIdentity>> = OnceLock::new();
-    IDENTITY
-        .get_or_init(|| {
-            let exe = std::env::current_exe().ok()?;
-            read_identity(exe.parent()?)
-        })
-        .as_ref()
+    IDENTITY.get_or_init(|| read_identity(&exe_dir()?)).as_ref()
 }
 
 /// The commit this app runs. None for development builds, which have no identity file.
@@ -345,12 +346,7 @@ pub fn read_installed_channel(exe_dir: Option<&Path>) -> Channel {
 /// Settings says otherwise, so a build installed from the beta installer keeps getting beta.
 pub fn installed_channel() -> Channel {
     static CHANNEL: OnceLock<Channel> = OnceLock::new();
-    *CHANNEL.get_or_init(|| {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(Path::to_path_buf));
-        read_installed_channel(exe_dir.as_deref())
-    })
+    *CHANNEL.get_or_init(|| read_installed_channel(exe_dir().as_deref()))
 }
 
 /// Cached build identity of the running Pantheon GPUI binary.
@@ -358,21 +354,10 @@ pub fn installed_build_id() -> Option<&'static str> {
     static BUILD_ID: OnceLock<Option<String>> = OnceLock::new();
     BUILD_ID
         .get_or_init(|| {
-            let exe_dir = std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf));
             let env_override = std::env::var("HERMES_FORK_BUILD_ID").ok();
-            read_installed_build_id(exe_dir.as_deref(), env_override.as_deref())
+            read_installed_build_id(exe_dir().as_deref(), env_override.as_deref())
         })
         .as_deref()
-}
-
-/// Check the running build's channel feed (`HERMES_FORK_UPDATE_FEED` overrides Stable) for
-/// this platform, relative to the selected install when available.
-pub fn check_latest() -> Result<Option<Release>> {
-    let platform =
-        Platform::current().ok_or("Native updates are not available on this platform")?;
-    check_channel(installed_channel(), platform, None)
 }
 
 pub fn check_channel(
@@ -786,7 +771,7 @@ pub fn redirect_stale_launch() -> bool {
 
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare_staged_with(root, platform, release, |r, p, s, u, release| {
-        prepare_payload(r, p, s, u, release, &|_| {})
+        prepare_payload(r, p, s, u, release, &|_| {}, &|_| {})
     })?;
     prepared.publish()?;
     Ok(prepared)
@@ -864,9 +849,10 @@ fn prepare_payload(
     unpacked: &Path,
     release: &Release,
     phase: &(dyn Fn(Phase) + Sync),
+    received: &(dyn Fn(u64) + Sync),
 ) -> Result<()> {
     match &release.asset {
-        Some(asset) => prepare_archive(platform, stage, unpacked, asset, phase),
+        Some(asset) => prepare_archive(platform, stage, unpacked, asset, phase, received),
         None => beta::build(root, platform, stage, unpacked, &release.identity, &|| {
             phase(Phase::Installing)
         }),
@@ -879,16 +865,10 @@ fn prepare_archive(
     unpacked: &Path,
     asset: &Asset,
     phase: &(dyn Fn(Phase) + Sync),
+    received: &(dyn Fn(u64) + Sync),
 ) -> Result<()> {
     let archive = stage.join("download.archive");
-    let mut output = fs::File::create(&archive).map_err(|e| e.to_string())?;
-    let mut response = agent(600)
-        .get(&asset.url)
-        .call()
-        .map_err(|_| "Native archive download failed")?;
-    verify_download(response.body_mut().as_reader(), &mut output, asset)?;
-    output.sync_all().map_err(|e| e.to_string())?;
-    drop(output);
+    download::fetch(asset, &archive, received)?;
     phase(Phase::Installing);
     match platform {
         Platform::Windows => extract_zip(&archive, unpacked),
@@ -913,22 +893,19 @@ fn verify_tree(platform: Platform, directory: &Path, expected: &BuildIdentity) -
 }
 
 /// Download, verify and install `release` into the default root, switching the pointers.
-/// Nothing is launched; call [`restart`] when the app is ready to relaunch.
+/// Nothing is launched.
 pub fn apply(release: &Release) -> Result<PreparedUpdate> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
     apply_in(&root(platform)?, platform, release)
 }
 
-/// Download and verify a release for the native UI before it is ready to restart.
-pub fn prepare_update(release: &Release) -> Result<PreparedUpdate> {
-    prepare_update_with(release, &|_| {})
-}
-
-/// [`prepare_update`], reporting each real stage as it starts.
+/// Download and verify a release before it is ready to restart, reporting each real stage as it
+/// starts and the archive bytes received so far.
 pub fn prepare_update_with(
     release: &Release,
     phase: &(dyn Fn(Phase) + Sync),
+    received: &(dyn Fn(u64) + Sync),
 ) -> Result<PreparedUpdate> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
@@ -937,7 +914,7 @@ pub fn prepare_update_with(
         &root(platform)?,
         platform,
         release,
-        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase),
+        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase, received),
     )?;
     prepared.release_preparation_lock()?;
     Ok(prepared)
@@ -1009,11 +986,6 @@ fn swap_pointers(io: &mut impl Pointers) -> Result<()> {
 
 /// Launch the newly activated build. When it cannot be started the pointers are rolled
 /// back so the previous release stays the default. The caller quits afterwards.
-pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
-    let lock = prepared.reacquire()?;
-    restart_locked(prepared, lock.as_ref())
-}
-
 fn restart_locked(prepared: &PreparedUpdate, reacquired: Option<&UpdateLock>) -> Result<()> {
     let root = &prepared.root;
     let platform = prepared.platform;

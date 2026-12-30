@@ -1,5 +1,5 @@
 /**
- * The System page's "move to a single Hermes" card: `/api/gateway/migrate/backends/*` (hermes gateway
+ * The System page's "move to a single Hermes" card: `/api/gateway/migrate/backends/*` (pantheon gateway
  * migrate --backends). The backend owns every fact; this module turns its JSON into plain words for a
  * non-technical reader and reads one status poll into one of the card's phases.
  *
@@ -35,13 +35,13 @@ export interface BackendMigrationStatus {
   reason?: string | null;
   log_tail?: string[];
   served_by?: string;
-  /** The profile the answer is about (the name `hermes -p` takes), when the home is a profile's. */
+  /** The profile the answer is about (the name `pantheon -p` takes), when the home is a profile's. */
   profile?: string | null;
   /** The engine's own spelling of the commands the card shows (with its root pin). */
   commands?: MigrateCommands;
 }
 
-/** `hermes [-p NAME] gateway migrate --backends --status|--restore` and `hermes [-p NAME] webapp`, as the
+/** `pantheon [-p NAME] gateway migrate --backends --status|--restore` and `pantheon [-p NAME] webapp`, as the
  *  server spells them for this home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned,
  *  which only the engine knows. */
 export interface MigrateCommands {
@@ -144,15 +144,15 @@ export function cardVisible(plan: BackendMigrationPlanResponse | null): boolean 
   return foundBackend(plan.plan) || REPORTED_RUNS.includes(plan.run.state);
 }
 
-/** Every `hermes …` command in *text* with `-p <profile>`: a manual step for this home must never act on
+/** Every `pantheon …` command in *text* with `-p <profile>`: a manual step for this home must never act on
  *  another one. Commands that already name a profile, paths and unit names are left alone. */
 export function qualifyCommands(text: string, profile: string | null | undefined): string {
   if (!profile) return text;
-  return text.replace(/(^|[^\w./-])hermes (?!-p |--profile)/g, `$1hermes -p ${profile} `);
+  return text.replace(/(^|[^\w./-])(?:pantheon|hermes) (?!-p |--profile)/g, `$1pantheon -p ${profile} `);
 }
 
-/** `hermes -p <profile> gateway migrate --backends <flag>`. `-p` is given whenever the profile is known:
- *  without it a sticky `hermes profile use` choice would pick another home. */
+/** `pantheon -p <profile> gateway migrate --backends <flag>`. `-p` is given whenever the profile is known:
+ *  without it a sticky `pantheon profile use` choice would pick another home. */
 export function migrateCommand(
   profile: string | null | undefined,
   flag: "--restore" | "--status",
@@ -160,7 +160,7 @@ export function migrateCommand(
 ): string {
   const given = commands?.[flag === "--status" ? "status" : "restore"];
   if (given) return given;
-  return `hermes ${profile ? `-p ${profile} ` : ""}gateway migrate --backends ${flag}`;
+  return `pantheon ${profile ? `-p ${profile} ` : ""}gateway migrate --backends ${flag}`;
 }
 
 /** The finding, in plain words. */
@@ -175,16 +175,16 @@ export function findingSentence(plan: BackendMigrationPlan): string {
 export const DASHBOARD_PAGES = "Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, System";
 const PAGES = `this dashboard's pages (${DASHBOARD_PAGES} and its other pages)`;
 
-/** The server's own spelling of `hermes webapp` (a profile outside the standard root keeps its
+/** The server's own spelling of `pantheon webapp` (a profile outside the standard root keeps its
  *  `HERMES_HOME` pin). A server from before it sent one, such as an old backend not restarted since the
  *  update, sends only the migrate commands: its spelling cannot change any more, so the same prefix is read
- *  off its restore command. With no commands at all: `hermes -p <profile> webapp`. */
+ *  off its restore command. With no commands at all: `pantheon -p <profile> webapp`. */
 export function webappCommand(profile: string | null | undefined, commands?: MigrateCommands | null): string {
   if (commands?.webapp) return commands.webapp;
   const tail = " gateway migrate --backends --restore";
   const older = commands?.restore;
   if (older?.endsWith(tail)) return `${older.slice(0, -tail.length)} webapp`;
-  return `hermes ${profile ? `-p ${profile} ` : ""}webapp`;
+  return `pantheon ${profile ? `-p ${profile} ` : ""}webapp`;
 }
 
 // The binds the gateway's sign-in gate leaves open as local-only.
@@ -202,7 +202,7 @@ function publicHost(url: string | null): string | null {
 /** How a browser gets in afterwards, decided from the address the web app will serve and never from the
  *  older server's sign-in state: `stays` when the web app keeps its own address (it opens there the way it
  *  does today), `launch` when it takes a local-only address (it then opens only through the one-use link
- *  `hermes webapp` gives), `signIn` when that address asks for sign-in, `unknown` for a plan with no address. */
+ *  `pantheon webapp` gives), `signIn` when that address asks for sign-in, `unknown` for a plan with no address. */
 export function accessAfterMove(
   plan: BackendMigrationPlan | null | undefined,
 ): "launch" | "signIn" | "stays" | "unknown" {
@@ -346,7 +346,7 @@ export function isFileNote(step: string): boolean {
 
 /** An engine step to read, not to run: the planners' prose lines (they start with `#`), the rollback's
  *  per-file notes, and its "start the old backend again the way you started it before …". Every other
- *  step the engine emits starts with the program to run (or the HERMES_HOME pin in front of `hermes`). */
+ *  step the engine emits starts with the program to run (or the HERMES_HOME pin in front of `pantheon`). */
 export function isProseStep(step: string): boolean {
   return step.startsWith("#") || isFileNote(step)
     || step.startsWith("start the old backend again the way you started it before");

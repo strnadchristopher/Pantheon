@@ -1,4 +1,4 @@
-"""Every `hermes update` exit before the apply step names its closed reason (hermes.update.run
+"""Every `pantheon update` exit before the apply step names its closed reason (hermes.update.run
 ``failure_class``), in-process and through the parked copy alike; exits that fire before the
 receipt opens still count once; a run that committed and owes work never reads ``failed``."""
 
@@ -132,7 +132,7 @@ def _marker(home, *lines: str) -> None:
 def test_an_exit_before_the_receipt_reads_desktop_only_under_its_own_hand_off(rows, monkeypatch):
     """Invariant: a pre-receipt exit carries the initiator its receipt would: ``desktop`` when the
     marker names this process as the hand-off's delegate or names its hand-off partner, ``cli`` when
-    the marker belongs to some other update (a terminal `hermes update` refused by a Desktop run)."""
+    the marker belongs to some other update (a terminal `pantheon update` refused by a Desktop run)."""
     import os
 
     from hermes_cli.update_cmd_common import _record_stop
@@ -265,7 +265,6 @@ def test_an_exception_before_the_apply_names_its_exit_through_the_command_bounda
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", boom if site == "pause" else lambda: None)
     monkeypatch.setattr(main, "_desktop_packaged_executable", lambda d: None)
     monkeypatch.setattr(main, "_desktop_dist_exists", lambda d: False)
-    monkeypatch.setattr(main, "_installed_desktop_apps", list)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     monkeypatch.setattr(update_cmd, "_source_completion_request", lambda *a: {"home": str(rows.home)})
     monkeypatch.setattr(main, "_resolve_update_branch", lambda args: "main")
@@ -396,7 +395,6 @@ def test_a_failed_fetch_stays_the_stop_reason_when_the_paused_gateways_do_not_co
     monkeypatch.setattr(main, "_resume_windows_gateways_after_update", relaunch_fails)
     monkeypatch.setattr(main, "_desktop_packaged_executable", lambda d: None)
     monkeypatch.setattr(main, "_desktop_dist_exists", lambda d: False)
-    monkeypatch.setattr(main, "_installed_desktop_apps", list)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     monkeypatch.setattr(update_cmd, "_source_completion_request", lambda *a: {
         "home": str(rows.home), "receipt": {"update_id": update_receipt._current.get().data["update_id"]}})
@@ -413,4 +411,4 @@ def test_a_failed_fetch_stays_the_stop_reason_when_the_paused_gateways_do_not_co
     assert receipt["stop_class"] == "fetch_failed"
     assert [f["step"] for f in receipt["followups"]] == ["windows_resume"]
     out = capsys.readouterr().out
-    assert "Failed to fetch updates" in out and "hermes gateway restart" in out
+    assert "Failed to fetch updates" in out and "pantheon gateway restart" in out

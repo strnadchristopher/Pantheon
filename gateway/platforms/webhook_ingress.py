@@ -66,8 +66,9 @@ def parked_profile_refusal(runner, profile, route_config, admission_source):
     ``admission_source`` returns the ``SessionSource`` admission builds for this delivery
     (``WebhookAdapter._admission_source``), so ``profile_routes`` match here exactly as there. Answered
     before the delivery id is recorded: coalesced, ``deliver_only`` and ``cron_job`` routes act before
-    (or without) an admission, so the in-memory id is their only replay guard, and a recorded id would
-    answer the provider's retry as a duplicate once the profile is served again."""
+    (or without) an admission, so the recorded id (in memory plus its replay receipt) is their only
+    replay guard, and a recorded id would answer the provider's retry as a duplicate once the profile
+    is served again."""
     from aiohttp import web
     if _prefix_not_served(runner, profile):
         error = f'Profile {profile} is not being served; retry this delivery'
@@ -226,7 +227,7 @@ async def _delivery_turn(key):
     if not key[2]:  # no provider id: admission mints one, nothing can overlap
         yield
         return
-    from gateway.session_authority import keyed_turn
+    from gateway.session_keyed_turn import keyed_turn
     async with keyed_turn(_deliveries, key):
         yield
 

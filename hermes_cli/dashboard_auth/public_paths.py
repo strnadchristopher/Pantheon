@@ -13,6 +13,9 @@ PUBLIC_API_PATHS: frozenset[str] = frozenset({
     # Portal wildcard liveness probe (``docs/agent-dashboard-public-url-contract.md``,
     # NAS side): version, gateway state, session count, auth-gate shape. No secrets.
     "/api/status",
+    # Backend update progress (``docs/backend-update-status.md``): step, release ids, times. Read by
+    # clients whose session cannot be checked while the gateway restarts.
+    "/api/backend-update",
     # Read-only config-defaults / schema feeds for the SPA's Config page.
     "/api/config/defaults",
     "/api/config/schema",

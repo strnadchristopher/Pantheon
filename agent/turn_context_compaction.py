@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.compaction_config import compact_trigger, prompt_cap_reached, should_compact
+from agent.compaction_config import cap_overrides_deferral, compact_trigger, should_compact
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
@@ -36,6 +36,8 @@ class CompactionOutcome:
     compressed: bool = False
     # Preflight proved an immediate retry ineffective (no progress / insufficient).
     blocked: bool = False
+    # A cold send could not be compacted: the message is held, no model call (agent/cold_compaction.py).
+    held: Any = None
 
 
 # ── Helpers shared by every compression-attempt site ──
@@ -119,7 +121,9 @@ def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
     api_content stamp, injection site and persist-override row hit the same dict."""
     from agent.turn_context import reanchor_current_turn_user_idx
 
-    idx = reanchor_current_turn_user_idx(messages, user_message)
+    # The staged uid is immutable: a projection without it (a context engine that rebuilt the rows) leaves the
+    # turn unproven (-1), so no override lands; build_api_messages still sends the turn's context on the wire.
+    idx = reanchor_current_turn_user_idx(messages, user_message, agent._current_turn_message_uid)
     agent._persist_user_message_idx = idx
     return idx
 
@@ -137,6 +141,10 @@ def run_turn_start_compaction(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
     )
+    from agent import cold_compaction
+    cold_compaction.run(agent, out, system_message, user_message, effective_task_id)
+    if out.held is not None:
+        return out
     _idle_compaction(agent, out, system_message, user_message, effective_task_id)
     _preflight_compression(agent, out, system_message, user_message, effective_task_id)
     from agent.turn_proactive_prune import turn_start_cold_prune
@@ -233,6 +241,9 @@ def _idle_compaction(
     admitted = idle_compaction_admission(agent, messages, out.active_system_prompt or "", _idle_gap)
     if admitted is None:
         return
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, messages, out.conversation_history):
+        return
     _compressor = agent.context_compressor
     _idle_tokens = admitted.tokens
     logger.info(
@@ -317,7 +328,7 @@ def _preflight_compression(
             agent._turn_preflight_display_snapshot = _snapshot_val
     # An anchored figure is real usage + delta: never deferred.
     _preflight_deferred = (
-        not prompt_cap_reached(agent, _preflight_tokens)
+        not cap_overrides_deferral(agent, _compressor, _preflight_tokens)
         and not getattr(agent, "_request_pressure_anchored", False)
         and getattr(_compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False)(_preflight_tokens)
     )
@@ -410,6 +421,8 @@ def _run_preflight_passes(
     the loop's sites, default 3)."""
     from agent import turn_context as _tc
 
+    if not _tc.save_input_before_compaction(agent, out.messages, out.conversation_history):
+        return  # a deferral, like a held compression lock: later passes this turn stay available
     out.compressed = True
     # Compression is actually running — reset the dedup so a future blocked turn can
     # warn again.
@@ -515,6 +528,9 @@ def _engine_preflight_maintenance(
         f"{_preflight_tokens:,}", f"{getattr(_compressor, 'threshold_tokens', 0):,}",
     )
     _engine_input = out.messages
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, _engine_input, out.conversation_history):
+        return
     out.messages, out.active_system_prompt = agent._compress_context(
         _engine_input, system_message, approx_tokens=_preflight_tokens, task_id=effective_task_id,
         trigger="engine_preflight",

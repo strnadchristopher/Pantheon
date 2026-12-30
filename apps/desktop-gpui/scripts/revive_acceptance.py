@@ -137,8 +137,8 @@ def screen_journey(window, out, log, need, shot, inside):
              and screen(f)["frames"] > screen(current)["frames"],
              "an incremental RFB update did not paint")
 
-    def take_over():
-        window.click("screen-take-over")
+    def take_over(control="screen-take-over"):
+        window.click(control)
         return need(lambda f: ready(f) and screen(f)["driving"], "Take over did not enable RFB input")
 
     def hand_back():
@@ -150,22 +150,22 @@ def screen_journey(window, out, log, need, shot, inside):
     window.click("screen-toggle")
     need(lambda f: "screen-layer" in f["anchors"] and "screen-chat" in f["anchors"],
          "the screen view did not open beside the chat")
-    window.click("screen-start")
     frame = need(ready, "the started screen showed no frame")
     require(screen(frame)["size"] == [SCREEN_WIDTH, SCREEN_HEIGHT], "native framebuffer lost source pixels")
     sample("screen-agent", 0)
 
     # Watching sends neither buttons nor keys. The next painted update fences
     # the check without an arbitrary delay.
-    window.click("screen-image")
+    window.click("draft")
     window.ids.key("a")
     change_frame(1)
     require(not input_rows(), "watching sent input")
-    window.click("draft")
-    window.ids.key("a", "Control_L")
     window.ids.key("BackSpace")
+    need(lambda f: not f["state"].get("draft"), "the draft did not clear before taking control")
 
-    frame = take_over()
+    # Clicking the picture asks for control; that click itself never reaches the screen.
+    frame = take_over("screen-image")
+    require(not any(row.get("buttons") for row in input_rows()), "the click that took control was sent on")
     change_frame(2)
     sample("screen-human", 2)
     acquire = calls(log, "display.lease.acquire")[-1]["params"]
@@ -173,10 +173,8 @@ def screen_journey(window, out, log, need, shot, inside):
     left, top, right, bottom = apply_rect(frame["anchors"]["screen-image"])
     window.ids.move_in_client(window.window, round(left + (right - left) * .25),
                               round(top + (bottom - top) * .75))
-    window.ids.key_edge("F8", True)  # Not pressed in the viewer: don't forward its release.
     window.ids.button(True)
     window.ids.button(False)
-    window.ids.key_edge("F8", False)
     # GPUI 0.2.2's X11 event coalescer drops all but the last consecutive
     # KeyRelease in one batch. Observe A's release *while Control is held*.
     def key_events():
@@ -190,7 +188,7 @@ def screen_journey(window, out, log, need, shot, inside):
         need(lambda _: (97, False) in key_events(),
              "the focused viewer did not forward A's release while Control was held")
         require(key_events() == [(0xffe3, True), (97, True), (97, False)],
-                "the viewer changed the Ctrl+A chord or released Control early")
+                f"the viewer changed the Ctrl+A chord or released Control early: {key_events()}")
     finally:
         window.ids.key_edge("Control_L", False)
     rows = input_rows()
@@ -204,9 +202,18 @@ def screen_journey(window, out, log, need, shot, inside):
     require(any(row.get("key") == 0xffe3 and row["down"] for row in input_rows()),
             "Control down was not forwarded")
 
+    # A key pressed in the draft and let go in the viewer is not the screen's to release.
+    window.click("draft")
+    window.ids.key_edge("F8", True)
+    window.click("screen-image")
+    window.ids.key_edge("F8", False)
+    window.ids.key("b")
+    need(lambda _: (98, False) in key_events(), "the refocused viewer did not take keys")
+    require((0xffc5, False) not in key_events(), "a key the viewer never saw pressed was released")
+
     # Escape from the focused screen releases pressed inputs but keeps the lease.
     window.ids.button(True)
-    need(lambda _: sum(row.get("buttons") == 1 for row in input_rows()) == 2, "second pointer down missing")
+    need(lambda _: sum(row.get("buttons") == 1 for row in input_rows()) == 3, "second pointer down missing")
     window.ids.key("Escape")
     need(lambda f: not screen(f)["open"] and f["state"]["draftFocused"], "Escape did not restore chat focus")
     window.ids.button(False)
@@ -222,6 +229,19 @@ def screen_journey(window, out, log, need, shot, inside):
     change_frame(3)
     sample("screen-reconnected", 3)
     hand_back()
+
+    # The dock's other screen is a new stream of that screen, and the choice sticks.
+    window.click("screen-choice-desktop")
+    need(lambda f: ready(f) and screen(f)["current"] == "desktop", "the dock did not switch screens")
+    observes = [row["params"] for row in calls(log, "display.observe")]
+    require(observes[0].get("screen") == "browser" and observes[0].get("session_id"),
+            f"opening did not ask for the agent's browser and this chat's tab: {observes[0]}")
+    # Opened twice so far (Escape closed it once): only an open brings the chat's tab forward.
+    require(sum("session_id" in row for row in observes) == 2 < len(observes),
+            f"something other than opening the pane switched browser tabs: {observes}")
+    require(observes[-1].get("screen") == "desktop", "the desktop was not asked for")
+    window.click("screen-choice-browser")
+    need(lambda f: ready(f) and screen(f)["current"] == "browser", "the dock did not switch back")
 
     take_over()
     window.click("screen-image")
@@ -302,6 +322,8 @@ def journey(window, out, log):
         time.sleep(settle)
 
     # ── 1. Pin from the row's hover buttons ───────────────────────────────────────────────────
+    from shell_acceptance import reveal_row
+    reveal_row(window, f"stored:{CHAT}")
     window.click(f"stored:{CHAT}")
     need(lambda f: f["state"].get("session") == CHAT, "the synthetic chat did not open")
     hover(f"stored:{CHAT}")
@@ -309,7 +331,8 @@ def journey(window, out, log):
     inside(frame, f"pin:{CHAT}", f"stored:{CHAT}")
     shot("pin-hover", settle=0, park=False)
     window.click(f"pin:{CHAT}")
-    need(lambda f: pinned(f, CHAT) is True and "group-Pinned" in f["anchors"], "Pin did not pin the chat")
+    frame = need(lambda f: pinned(f, CHAT) is True and not f["state"]["motion"]["sidebarRows"], "Pin did not pin the chat")
+    require("group-Pinned" not in frame["anchors"], "pinning a chat took it out of its group")
     shot("pinned")
     hover(f"stored:{CHAT}")
     window.click(f"pin:{CHAT}")

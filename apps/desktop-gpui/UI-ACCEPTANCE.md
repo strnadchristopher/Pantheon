@@ -97,14 +97,21 @@ apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_AGENT_TRACKER_ONLY=1
 
 The same selector works with the standalone Xvfb `shell_acceptance.py` runner.
 The fixture seeds a stalled parent session, two exited processes, 18 live
-children, one completed child, and one queued spawn. The journey opens Activity
-evidence, dismisses the tracker with Escape and an outside click, verifies the
-roster stays within a narrow parent pane beside an unrelated session, scrolls
+children, one completed child, and one queued spawn. The journey checks that one
+bar on the text box's top edge counts the live children and that its list opens
+upward without moving the messages, in dark, light and glass, and closes with the
+bar, Escape and an outside click. It opens Activity evidence below the tracker at
+the pane's top right, which lists no subagents. It verifies that the list stays
+within a narrow parent pane beside an unrelated session that has no bar, scrolls
 to the last child, and sends it a synthetic message. It checks paged transcript
 reads and the steering receipt on the parent-scoped routes. It then verifies
-the child's final transcript, preserved parent draft, and tracker with no active
-children. The runner captures `session-agent-tracker-*.png` with matching JSON
+the child's final transcript, preserved parent draft, and that the open list and
+its bar leave with the last child. The runner captures `subagent-*.png` and
+`session-agent-tracker-*.png` with matching JSON
 observations in its private output directory.
+
+Oracle's bar and list run alone, with nothing typed, under
+`PARITY_HOME_ONLY=1 PARITY_HOME_STEP=subagents` (`shared-home-*.png`).
 
 ## Project boards
 
@@ -128,20 +135,17 @@ slides with `PANTHEON_REDUCE_MOTION=1`, and check Light and Walglass by hand.
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_FIVE_ONLY=1` after the
 native build. The synthetic lane (`scripts/five_fixture.py`) answers
-`projects.decisions.*`, `session.context_breakdown` and `upstream.*`, and turns
-`fixture proof`, `fixture interrupt` and `fixture stall` into recorded tool rows,
-an interruption nobody asked for and a stalled turn. Flag files beside the
-private quota log make the next decision correction lose a race
-(`decision-conflict`) or report a model with no known window (`context-unknown`).
+`session.context_breakdown` and `upstream.*`, and turns `fixture usage`,
+`fixture interrupt` and `fixture stall` into a turn that reports its context use,
+an interruption nobody asked for and a stalled turn. Files beside the private
+quota log report a model with no known window (`context-unknown`) or pick the
+quota reply (`fork-quota-stage`).
 
-The journey checks, through real controls: the Artifacts tab's **Proof of work**
-(a passing check that ran before later edits is flagged, a check with no exit
-code never reads as passed, a check opens its own output); the project's
-**Decisions** (record, correct at its revision, a lost race that explains itself
-and reloads without dropping the typed text, dismiss and restore, a long decision
-that wraps); the opt-in **Context use** chip (off until chosen from the status
-bar's menu or Settings, a turn updates the total and marks the split older, an
-unknown window stays unknown); **recovery checkpoints** (a chat whose last
+The journey checks, through real controls: the composer's **context ring** popup
+(a bar of used / total, then Provider Usage: a 5h and a weekly ring per subscription, each
+the share left; a failed quota read keeps the last figures and says so in one line, a
+missing window is an empty ring, 0% and 100% fit theirs) and the opt-in
+status-bar chip that opens the same popup; **recovery checkpoints** (a chat whose last
 message has no reply, a draft hides the offer, Resume sends one visible message,
 an interruption and a stall offer Resume or Stop and Leave, and the person's own
 Stop raises nothing); and the **Updates** briefing's recorded facts (scan time,

@@ -44,7 +44,7 @@ impl Checkpoint {
         match self.kind {
             Kind::Interrupted => "Stopped before it finished",
             Kind::Stalled(_) => "No progress",
-            Kind::Unanswered => "Your last message has no reply",
+            Kind::Unanswered => "The last message has no reply",
         }
     }
 
@@ -235,7 +235,7 @@ mod tests {
                                {"role": "tool", "tool_call_id": "t", "content": "{}", "row_id": 3}]));
         let checkpoint = Checkpoint::unanswered("s", &open).unwrap();
         assert!(checkpoint.marker.starts_with("unanswered:s:"));
-        assert_eq!(checkpoint.title(), "Your last message has no reply");
+        assert_eq!(checkpoint.title(), "The last message has no reply");
         // The same tail before and after it gets a durable row id is the same checkpoint.
         let local = rows(json!([{"role": "user", "content": "still there?"}]));
         let stored = rows(json!([{"role": "user", "content": "still there?", "row_id": 41}]));

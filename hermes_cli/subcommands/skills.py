@@ -1,4 +1,4 @@
-"""``hermes skills`` subcommand parser."""
+"""``pantheon skills`` subcommand parser."""
 
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ def _flag(parser, *names, help, **kw):
     parser.add_argument(*names, action="store_true", help=help, **kw)
 
 
-# Registry sources, then provider filters (GitHub taps stored under source="github").
+# Registry sources, then provider filters (GitHub taps stored under source="github"). skills-sh
+# (skills.sh) and clawhub are no longer searched; they stay so a script gets that answer, not a usage error.
 _SOURCE_CHOICES = [
-    "all", "official", "skills-sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
+    "all", "official", "skills-sh", "skills.sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
     "nvidia", "openai", "anthropic", "huggingface", "voltagent", "gstack", "minimax"]
 
 
@@ -21,7 +22,8 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     """Attach the ``skills`` subcommand to ``subparsers``."""
     skills_parser = subparsers.add_parser(
         "skills", help="Search, install, configure, and manage skills",
-        description="Search, install, inspect, audit, configure, and manage skills from skills.sh, well-known agent skill endpoints, GitHub, ClawHub, and other registries.",
+        description="Search, install, inspect, audit, configure, and manage skills from the Hermes index, well-known agent skill endpoints, GitHub, and other registries. "
+            "Hermes no longer sources skills from skills.sh or ClawHub.",
     )
     skills_subparsers = skills_parser.add_subparsers(dest="skills_action")
 
@@ -41,12 +43,13 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_browse.add_argument(
         "--size", type=int, default=20, help="Results per page (default: 20)")
     skills_browse.add_argument("--source", default="all", choices=_SOURCE_CHOICES,
-        help="Filter by source or provider (e.g. nvidia, openai) (default: all)")
+        help="Filter by source or provider (e.g. nvidia, openai) (default: all). "
+            "skills-sh and clawhub are no longer searched")
 
     skills_search = skills_subparsers.add_parser("search", help="Search skill registries")
     skills_search.add_argument("query", help="Search query")
     skills_search.add_argument("--source", default="all", choices=_SOURCE_CHOICES,
-        help="Filter by source or provider (e.g. nvidia, openai)")
+        help="Filter by source or provider (e.g. nvidia, openai). skills-sh and clawhub are no longer searched")
     skills_search.add_argument("--limit", type=int, default=25, help="Max results")
     add_json_flag(
         skills_search, "Output JSON instead of a table (full identifiers, scripting-friendly)")
@@ -94,7 +97,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_reset = skills_subparsers.add_parser("reset",
         help="Reset a bundled skill — clears 'user-modified' tracking so updates work again",
         description="Clear a bundled skill's entry from the sync manifest (~/.hermes/skills/.bundled_manifest) "
-            "so future 'hermes update' runs stop marking it as user-modified. Pass --restore to also "
+            "so future 'pantheon update' runs stop marking it as user-modified. Pass --restore to also "
             "replace the current copy with the bundled version.")
     skills_reset.add_argument("name", help="Skill name to reset (e.g. google-workspace)")
     _flag(skills_reset, "--restore",
@@ -102,10 +105,10 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     add_yes_flag(skills_reset, "Skip confirmation prompt when using --restore")
 
     skills_list_modified = skills_subparsers.add_parser(
-        "list-modified", help="List bundled skills you've edited (which `hermes update` keeps)",
+        "list-modified", help="List bundled skills you've edited (which `pantheon update` keeps)",
         description="Show the bundled skills whose local copy differs from the version last "
-            "synced, i.e. the ones `hermes update` reports as user-modified and skips. "
-            "Use `hermes skills diff <name>` to see changes and `hermes skills reset "
+            "synced, i.e. the ones `pantheon update` reports as user-modified and skips. "
+            "Use `pantheon skills diff <name>` to see changes and `pantheon skills reset "
             "<name>` to resume updates.")
     add_json_flag(skills_list_modified, "Output the list as JSON")
 
@@ -113,13 +116,13 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
         "diff", help="Show how your copy of a bundled skill differs from the stock version",
         description="Print a unified diff between your local copy of a bundled skill and the "
             "current bundled (stock) version, so you can confirm what changed before "
-            "running `hermes skills reset`.")
+            "running `pantheon skills reset`.")
     skills_diff.add_argument("name", help="Skill name to diff (e.g. google-workspace)")
 
     skills_opt_out = skills_subparsers.add_parser(
         "opt-out", help="Stop bundled skills from being seeded into this profile",
         description="Write the .no-bundled-skills marker so the installer, "
-            "`hermes update`, and any direct sync stop seeding bundled skills "
+            "`pantheon update`, and any direct sync stop seeding bundled skills "
             "into the active profile. By default nothing already on disk is "
             "touched. Pass --remove to ALSO delete bundled skills that are "
             "unmodified (user-edited and hub/local skills are never removed).")
@@ -129,7 +132,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_opt_in = skills_subparsers.add_parser(
         "opt-in", help="Re-enable bundled-skill seeding (undo opt-out)",
         description="Remove the .no-bundled-skills marker so bundled skills are seeded "
-            "again on the next `hermes update`. Pass --sync to re-seed now.")
+            "again on the next `pantheon update`. Pass --sync to re-seed now.")
     _flag(skills_opt_in, "--sync",
         help="Re-seed bundled skills immediately instead of waiting for update")
 

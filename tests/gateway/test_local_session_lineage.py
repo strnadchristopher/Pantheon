@@ -21,6 +21,8 @@ async def test_local_lineage_transitions_preserve_owner_or_roll_back(tmp_path, m
     from persistence.core.errors import AuthorityRefusal
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     def runner():
         store = SessionStore(tmp_path / 'sessions', GatewayConfig())
         return SimpleNamespace(session_store=store, _session_db=store.persistence,

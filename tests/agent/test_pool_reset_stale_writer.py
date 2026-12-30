@@ -1,5 +1,5 @@
 # Copyright 2025 Nous Research (Licensed under the Apache License, Version 2.0)
-"""A `hermes auth reset` run while a long-lived session holds the pool stays reset (#148937).
+"""A `pantheon auth reset` run while a long-lived session holds the pool stays reset (#148937).
 
 The session's pool snapshot predates the reset, so its model cooldowns are the ones the user just
 cleared: neither its next ordinary save nor a new cooldown it records may write them back. A cooldown
@@ -38,7 +38,7 @@ def test_reset_survives_a_stale_session_save_and_its_next_cooldown():
     _seed({_MODEL: old_bench})
     session = cp.load_pool("anthropic")  # long-lived gateway session, loaded before the reset
 
-    assert cp.load_pool("anthropic").reset_statuses() == 1  # `hermes auth reset anthropic` elsewhere
+    assert cp.load_pool("anthropic").reset_statuses() == 1  # `pantheon auth reset anthropic` elsewhere
     assert _disk_cooldowns() == {}
 
     session._persist()  # the session's next ordinary save
@@ -69,7 +69,7 @@ def test_a_reset_elsewhere_lifts_a_credential_wide_bench_and_its_model_cooldowns
     session = cp.load_pool("anthropic")  # live session: benched everywhere, and on _MODEL for six days
     assert session.reclaim("key00000", model=_MODEL) is None
 
-    assert cp.load_pool("anthropic").reset_statuses() == 1  # `hermes auth reset anthropic` in another terminal
+    assert cp.load_pool("anthropic").reset_statuses() == 1  # `pantheon auth reset anthropic` in another terminal
 
     back = session.reclaim("key00000", model=_MODEL)
     assert back is not None and not back.model_cooldowns

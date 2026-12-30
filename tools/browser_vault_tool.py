@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Generator, Optional
 
 from agent.vault_store import normalize_origin
+from browser import session as browser_session
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 logger = logging.getLogger(__name__)
@@ -331,7 +332,7 @@ def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
         return None
     from bots.desktop import lease as _bd_lease
     try:
-        _bd_lease.assert_agent_may_act()
+        browser_session.admit_agent(browser_session.fenced_session(task_id))
     except _bd_lease.HumanHasControl as exc:
         return {"success": False, "error_type": "human_has_control", "error": str(exc)}
     return None
@@ -583,13 +584,13 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
     if prompt is None or not can_prompt_here():
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
                            "error": (f"This session cannot ask the user for a login (headless/cron/API). Tell them to run "
-                                     f"`hermes vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
+                                     f"`pantheon vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
     host = origin.split("://", 1)[-1]
     site = label.strip() or host
     try:
         answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
     except VaultPromptUnavailable:
-        return _prompt_unavailable("save-login", "run `hermes vault add` or use Desktop → Settings → "
+        return _prompt_unavailable("save-login", "run `pantheon vault add` or use Desktop → Settings → "
                                                  f"Passwords & Logins for {origin}")
     if not answer or not answer.get("password") or not answer.get("identifier"):
         return json.dumps({"success": False, "error_type": "save_declined",
@@ -762,7 +763,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
                 "success": False,
                 "error": (
                     f"No vault item with handle {handle!r}. Use browser_vault action=list. "
-                    "To save a credential: run `hermes vault add` in a terminal, or "
+                    "To save a credential: run `pantheon vault add` in a terminal, or "
                     "in the desktop app open Settings → Credential Vault."
                 ),
             }
@@ -1325,8 +1326,7 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
 
 
 def _bot_desktop_browser_session(task_id: Optional[str]) -> bool:
-    from browser.session import session_for_task, shares_bot_desktop_browser
-    return shares_bot_desktop_browser(session_for_task(task_id))
+    return browser_session.shares_bot_desktop_browser(browser_session.fenced_session(task_id))
 
 
 def _fenced_page_op(task_id: Optional[str], fn) -> str:
@@ -1337,9 +1337,7 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     One exception: removing an operation's own stamps (``_stamps_removed``) still runs after a
     takeover. It reads and writes no value, moves no focus and fires no event, and the stamps carry
     a per-operation name that nothing else would ever remove."""
-    from browser.session import run_fenced, session_for_task
-
-    res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()})
+    res = browser_session.run_fenced(browser_session.fenced_session(task_id), lambda: {"raw": fn()})
     return res["raw"] if "raw" in res else json.dumps(res)
 
 

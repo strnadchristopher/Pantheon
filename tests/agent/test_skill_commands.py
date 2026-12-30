@@ -14,6 +14,11 @@ from agent.skill_commands import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_plugin_skills(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.PluginManager.list_plugin_skill_metadata", lambda self, *a, **k: [])
+
+
 def _make_skill(
     skills_dir, name, frontmatter_extra="", body="Do the thing.", category=None
 ):

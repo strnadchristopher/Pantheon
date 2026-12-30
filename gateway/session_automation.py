@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -58,14 +59,19 @@ def completion_admission(runner, event):
     entry = route_entry(authority, str(event.get('session_key') or ''))
     if entry is None:
         return None
-    identity = producer_identity(runner, event)
-    rows = authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry), pending_only=False)
-    for row in rows:
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in descriptor.get('identities', [descriptor.get('identity')]):
-            from gateway.session_authority import admission_row
-            return admission_row(row)
-    return None
+    row = authority_persistence(authority).admissions.admitting(
+        session_id=_route_owner(authority, entry), identity=producer_identity(runner, event))
+    if row is None:
+        return None
+    from gateway.session_authority import admission_row
+    return admission_row(row)
+
+
+async def committed_completion(runner, event, **route):
+    """``completion_admission`` on a worker thread: it resolves the route through the store and searches the
+    owner's producer admissions, which on a cold disk takes as long as the disk does. The profile scope is
+    context-local and rides the hop, as for the tick's own lookup (``_process_completed``)."""
+    return await asyncio.to_thread(completion_admission, runner, event, **route)
 
 
 async def deliver_heartbeat(runner, event):
@@ -306,13 +312,8 @@ def _process_completed(runner, authority, owner, event):
         return False
     identity = json.dumps(completion, separators=(',', ':'))
     store = authority_persistence(authority)
-    if store.admissions.match(session_id=owner, request_id=identity):
-        return True
-    for row in store.admissions.list(session_id=owner, pending_only=False):
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in (descriptor.get('identities') or ()):
-            return True
-    return False
+    return bool(store.admissions.match(session_id=owner, request_id=identity)
+                or store.admissions.admitting(session_id=owner, identity=identity))
 
 
 def _identities(raws):
@@ -335,6 +336,21 @@ def _queued_tick(row, process, route):
         return False
     return any(len(identity) == 3 and identity[:2] == ['heartbeat', process]
                for identity in _identities([row.request_id]))
+
+
+async def withdraw_read_completions(authority, rows):
+    """Cancel each queued completion whose every process the agent has read since the watcher queued its
+    exit: its turn could only repeat them. True when one was withdrawn, so the caller re-reads the queue."""
+    from terminal_backends.process_registry import process_registry
+    withdrawn = False
+    for row in rows:
+        descriptor = _descriptor(row.payload) if row.status == 'queued' else None
+        raws = descriptor and (descriptor.get('identities') or [descriptor['identity']])
+        if raws and sum(len(identity) > 1 and identity[0] == 'completion'
+                        and process_registry.is_completion_consumed(identity[1])
+                        for identity in _identities(raws)) == len(raws):
+            withdrawn |= await _withdraw(authority, row)
+    return withdrawn
 
 
 async def _withdraw(authority, row):
@@ -450,22 +466,31 @@ def admission_display(payload):
     return card
 
 
+def start_card(store, session_id, row):
+    """What a claimed admission *row* adds to its ``message.start``: an automation's card, else the person's
+    prompt, whose bubble every subscriber paints before the reply (user-echo-v1), and Home's view of it."""
+    from gateway.conclave import start_fields
+    from tui_gateway.user_echo import admission_user_echo
+    payload = row.get('payload') or {}
+    card = admission_display(payload)
+    if not card and (echo := admission_user_echo(row)):
+        card = {'user_message': echo}
+    return {**card, **start_fields(store, session_id, payload)}
+
+
 def committed_route_envelope(authority, entry, *, human_only=False, user_id=None):
     """The route's last committed native envelope with connector provenance (what a producer turn
     borrows), or ``None`` while no matching message was admitted there. ``human_only`` skips an
     automation wake's own envelope, so a reused route cannot launder a sender through it;
     ``user_id`` keeps a shared route's wake on the producer's own authenticated sender."""
     # Admissions belong to the logical root; ``entry.session_id`` is only the transcript tip.
-    prior = authority_persistence(authority).admissions.list(session_id=authority.logical_owner(entry.session_id),
-                                                             pending_only=False)
-    for row in reversed(prior):
-        envelope = row.payload.get('native_text_v1')
-        if not envelope or (human_only and 'automation' in envelope):
-            continue
-        if user_id is not None and str((envelope.get('source') or {}).get('user_id') or '') != str(user_id):
-            continue
-        return envelope if 'provenance' in envelope else None
-    return None
+    def lends(payload):
+        envelope = payload['native_text_v1']
+        return bool(envelope) and not (human_only and 'automation' in envelope) and (
+            user_id is None or str((envelope.get('source') or {}).get('user_id') or '') == str(user_id))
+    row = authority_persistence(authority).admissions.latest_admission(
+        session_id=authority.logical_owner(entry.session_id), payload_marker='native_text_v1', accept=lends)
+    return row.payload['native_text_v1'] if row is not None and 'provenance' in row.payload['native_text_v1'] else None
 
 
 _MAX_RESET_ANCESTORS = 64
@@ -671,13 +696,15 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         descriptor['home_result'] = True
         if identity.startswith(f'["{PROJECT_NOTE_PRODUCER}",'):
             from tui_gateway.contracts.project_board import HomeProjectNote
-            descriptor['home_project'] = HomeProjectNote.model_validate(event.metadata.get('home_project')).model_dump()
+            descriptor['home_project'] = HomeProjectNote.model_validate(
+                event.metadata.get('home_project')).model_dump(exclude_none=True)
         if isinstance(task := event.metadata.get('home_task'), dict):
             descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase', 'outcome',
                                                                   'recap', 'pr')
                                        if isinstance(task.get(key), str)}
             if identity.startswith(f'["{NOTE_PRODUCER}",'):
-                descriptor['home_task'].update({key: task[key] for key in ('card', 'question', 'pr') if key in task})
+                descriptor['home_task'].update({key: task[key] for key in ('card', 'question', 'pr', 'agent_name')
+                                                if key in task})
         reference = event.metadata.get('home_routine')
         if isinstance(reference, dict):
             descriptor['home_routine'] = {key: reference[key] for key in ('job', 'session')
@@ -871,7 +898,7 @@ def _local_owner(authority, session_key):
 
 
 async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner):
-    """A LOCAL route (the Bot Chat ``hermes peer dm`` lands in) keeps its FIFO owner across the
+    """A LOCAL route (the Bot Chat ``pantheon peer dm`` lands in) keeps its FIFO owner across the
     reset, so nothing moves between FIFOs. Its queued automation rows (a DM that arrived while the
     exhausted turn ran) still name the pre-reset transcript and are retargeted at the fresh one,
     in the same ordered worker step as the rotation; left stale, the drain refuses them

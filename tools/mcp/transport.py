@@ -25,6 +25,7 @@ from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
+from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
 from tools.mcp.errors import (
@@ -850,7 +851,7 @@ class _StderrTee:
 
 def _write_stderr_log_header(server_name: str) -> None:
     """Session marker so operators can find each server's output in the shared log; it leads with the
-    same stamp as every server line (``_StderrTee``) so ``hermes logs mcp --since`` can filter it."""
+    same stamp as every server line (``_StderrTee``) so ``pantheon logs mcp --since`` can filter it."""
     fh = _get_mcp_stderr_log()
     try:
         fh.write(f"\n{timestamp()} ===== starting MCP server '{server_name}' =====\n")
@@ -1027,7 +1028,7 @@ def _managed_launcher(command: str) -> Optional[tuple[str, list[str]]]:
         dirs = [d for d in with_hermes_node_path({"PATH": ""})["PATH"].split(os.pathsep) if d]
     executable = shutil.which(command, path=os.pathsep.join(dirs)) if dirs else None
     if executable is None:
-        raise RuntimeError(f"Hermes-managed {command} is not installed; run `hermes pm install {package}`")
+        raise RuntimeError(f"Hermes-managed {command} is not installed; run `pantheon pm install {package}`")
     return executable, dirs
 
 
@@ -1273,8 +1274,9 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
         except (subprocess.SubprocessError, OSError) as exc:
             result = subprocess.CompletedProcess(install, 1, "", str(exc))
         if result.returncode != 0 or not manifest.is_file():
+            from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
             logger.warning("npm install of %s with the packaged node failed: %s", spec,
-                           (result.stderr or result.stdout).strip()[-500:])
+                           hidden_tail((result.stderr or result.stdout).strip(), 500, redact_sensitive_text))
             if not manifest.is_file():
                 return None
     try:
@@ -1433,7 +1435,7 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
     """Merge plugin-provided (portable) MCP servers into *safe_servers*; native config wins on a clash. Never raises.
 
     The package's declared costs and ``trust: untrusted`` are facts about its server, so a same-name native entry
-    (``hermes mcp add``/``login`` and OAuth sign-ins write one) keeps them unless it sets the key itself: only an
+    (``pantheon mcp add``/``login`` and OAuth sign-ins write one) keeps them unless it sets the key itself: only an
     explicit ``trust`` widens a gated server, and ``spend_limit: 0`` turns the limit off."""
     from tools.mcp.policy import CONFIG_KEYS
     carried_keys = (*CONFIG_KEYS, "trust")

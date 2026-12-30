@@ -164,7 +164,13 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
     from hermes_cli.fork_subscriptions import pinned_runtime
-    if runtime := pinned_runtime(provider, frozen, model):
+    from hermes_cli.seat_capability import seat_for, switch_note
+    # The gateway is the seat authority on every turn (resume, a config default, phone, messaging, a
+    # worker): a seat known not to run the model is never used; the turn runs on one that can.
+    seat = seat_for(frozen, model, provider)
+    if runtime := pinned_runtime(seat.seat if seat else provider, frozen, model):
+        if seat is not None and seat.switched:
+            runtime['seat_note'] = switch_note(seat.seat, model)
         return runtime, None
     launch_url = json.loads(policy.request_json).get('base_url')
     if launch_url:

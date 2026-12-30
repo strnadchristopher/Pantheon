@@ -7,12 +7,20 @@ pub struct OptimisticSend {
     pub id: String,
     pub text: String,
     pub typed: bool,
+    #[serde(default, skip_serializing_if = "crate::conclave::View::is_main")]
+    pub audience: crate::conclave::View,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub attachment_names: Vec<String>,
     pub message_floor: usize,
+    /// The newest stored row when it was sent, for a transcript later held only in part.
+    #[serde(default)]
+    pub after_row: Option<u64>,
     pub phase: Phase,
+    /// `Failed`, but only for now: it is sent again under the same id without the person.
+    #[serde(default)]
+    pub held: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -27,10 +35,13 @@ impl OptimisticSend {
             id,
             text,
             typed,
+            audience: Default::default(),
             message_floor,
+            after_row: None,
             attachments: Vec::new(),
             attachment_names: Vec::new(),
             phase: Phase::Preparing,
+            held: false,
         }
     }
     pub fn in_flight(&self) -> bool {
@@ -42,15 +53,53 @@ impl OptimisticSend {
     pub fn fail(&mut self, uncertain: bool) {
         if self.visible() {
             self.phase = Phase::Failed { uncertain };
+            self.held = false;
+        }
+    }
+    /// The connection dropped or the gateway stayed silent. The message waits and goes again.
+    pub fn hold(&mut self) {
+        if self.in_flight() {
+            self.fail(true);
+            self.held = true;
+        }
+    }
+    pub fn waiting(&self) -> bool {
+        self.held && matches!(self.phase, Phase::Failed { .. })
+    }
+    /// Failed for good: only the person can retry or edit it.
+    pub fn needs_person(&self) -> bool {
+        !self.held && matches!(self.phase, Phase::Failed { .. })
+    }
+    /// A send read back from disk. Files that were never uploaded died with the process.
+    pub fn restore(&mut self) {
+        if self.phase == Phase::Preparing
+            && !self.attachment_names.is_empty()
+            && self.attachments.is_empty()
+        {
+            self.fail(true);
+        } else {
+            self.hold();
         }
     }
     pub fn retry(&mut self) -> bool {
         if matches!(self.phase, Phase::Failed { .. }) {
             self.phase = Phase::Preparing;
+            self.held = false;
             true
         } else {
             false
         }
+    }
+    /// The held rows now start elsewhere in the chat: find the floor among them again.
+    pub fn rebase(&mut self, rows: impl ExactSizeIterator<Item = Option<u64>>) {
+        let count = rows.len();
+        self.message_floor = match self.after_row {
+            Some(after) => rows
+                .enumerate()
+                .find(|(_, row)| row.is_some_and(|row| row > after))
+                .map_or(count, |(index, _)| index),
+            None => self.message_floor.min(count),
+        };
     }
     pub fn acknowledge(&mut self) {
         self.phase = Phase::Acknowledged;
@@ -77,6 +126,17 @@ mod tests {
     use super::*;
     fn send() -> OptimisticSend {
         OptimisticSend::new("stable-key".into(), "hello".into(), true, 2)
+    }
+    #[test]
+    fn a_partly_held_transcript_still_acknowledges_the_send_and_not_an_older_twin() {
+        let mut draft = send();
+        draft.message_floor = 500;
+        draft.after_row = Some(40);
+        draft.phase = Phase::Sending;
+        draft.rebase([Some(39), Some(40), Some(41)].into_iter());
+        assert_eq!(draft.message_floor, 2);
+        assert!(!draft.reconcile([(0, "user", "hello".into())].into_iter()));
+        assert!(draft.reconcile([(2, "user", "hello".into())].into_iter()));
     }
     #[test]
     fn new_chat_is_visible_before_a_session_exists() {
@@ -123,6 +183,34 @@ mod tests {
         );
         assert!(draft.reconcile([(2, "user", "hello".into())].into_iter()));
         assert!(!draft.visible());
+    }
+    #[test]
+    fn a_dropped_send_waits_and_goes_again_but_a_refused_one_needs_the_person() {
+        let mut dropped = send();
+        dropped.phase = Phase::Sending;
+        dropped.hold();
+        assert!(dropped.waiting() && !dropped.needs_person() && dropped.visible());
+        assert!(dropped.retry() && !dropped.waiting());
+        assert_eq!(dropped.id, "stable-key");
+
+        let mut refused = send();
+        refused.fail(false);
+        refused.hold();
+        assert!(
+            refused.needs_person(),
+            "a later drop must not resend a refused message"
+        );
+    }
+    #[test]
+    fn a_restored_send_goes_again_unless_its_files_never_uploaded() {
+        let mut sent = send();
+        sent.phase = Phase::Sending;
+        sent.restore();
+        assert!(sent.waiting());
+        let mut lost_files = send();
+        lost_files.attachment_names.push("photo.png".into());
+        lost_files.restore();
+        assert!(lost_files.needs_person());
     }
     #[test]
     fn persisted_delivery_can_retry_after_reconnect() {

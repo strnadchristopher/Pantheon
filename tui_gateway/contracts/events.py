@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import MessageHeader, MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_control import SessionControlSnapshot
 from .registry import event
 
@@ -147,6 +147,18 @@ class UserEchoAttachment(Payload):
     ref: str
 
 
+class AgentSender(Payload):
+    """The project agent that wrote a message, and its thread (``gateway/session_agent_message.py``).
+    The stored user row carries the same object as ``display_metadata.agent_message``."""
+
+    agent_name: str
+    session_id: str
+    role: str | None = None  # main | manager | thread | subagent (session_id is then its parent's chat)
+    project: str | None = None
+    subagent_id: str | None = None
+    subagent_task: str | None = None
+
+
 class UserEcho(Payload):
     """``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``).
     ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as
@@ -161,6 +173,8 @@ class UserEcho(Payload):
     attachments: list[UserEchoAttachment] = Field(default_factory=list)
     #: ``@session:`` references in ``text``, in order of first appearance.
     session_refs: list[str] = Field(default_factory=list)
+    #: Set when another project agent, not the person, wrote ``text``.
+    agent_sender: AgentSender | None = None
 
 
 class MessageStartPayload(Payload):
@@ -178,6 +192,9 @@ class MessageStartPayload(Payload):
     #: looking at a re-sent frame of the turn it already has, not a new turn.
     turn_id: str | None = None
     user_message: UserEcho | None = None
+    #: Home only (``conclave-v1``): the view this turn belongs to (absent: main) and the agent that opened it.
+    audience: str | None = None
+    header: MessageHeader | None = None
 
 
 event("message.start", MessageStartPayload,
@@ -296,6 +313,8 @@ class ErrorSurface(Payload):
     billing_url: str | None = None
     org_id: str | None = None
     usage_limit: UsageLimit | None = None
+    #: The usage hold this failure opened on the chat (``usage_hold.changed``).
+    usage_hold_id: str | None = None
     model_config = Payload.model_config | {"extra": "allow"}
 
 
@@ -500,6 +519,18 @@ class ToolStartPayload(Payload):
 event("tool.start", ToolStartPayload, doc="A tool call began (stable id + full args).")
 
 
+class AgentMessageSent(Payload):
+    """An agent message this call delivered (``agent.message_metadata.agent_messages_sent``). The stored tool
+    row carries the same list as ``display_metadata.agent_messages_sent``."""
+
+    call: int
+    agent_name: str
+    session_id: str
+    status: str
+    role: str | None = None
+    project: str | None = None
+
+
 class ToolCompletePayload(Payload):
     """``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools."""
 
@@ -515,6 +546,7 @@ class ToolCompletePayload(Payload):
     revision: int | None = None
     labels: list[ToolLabel] | None = None
     image_path: str | None = None  # local image the call produced or looked at (agent.terminal_image.tool_image_path)
+    agent_messages_sent: list[AgentMessageSent] | None = None
 
 
 event("tool.complete", ToolCompletePayload, doc="A tool call finished: parsed result, summary, optional diff / todo snapshot.")

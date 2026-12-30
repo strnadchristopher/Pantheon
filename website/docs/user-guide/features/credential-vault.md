@@ -63,7 +63,7 @@ Sites that ask for a code after the password are handled the same way:
   link a site shows when you enable 2FA; 1Password and Bitwarden items that
   hold a TOTP seed count too): Hermes generates the current code and enters
   it. Nobody is asked. Add the key in **Settings → Passwords & Logins → Add**
-  or `hermes vault add`; the item shows a *2FA auto* badge. Like the
+  or `pantheon vault add`; the item shows a *2FA auto* badge. Like the
   password, the code is only generated for a page on the login's saved site.
 - **Code sent to your phone or email**: a small prompt appears in your
   surface ("Verification code for github.com"), you type the code, Hermes
@@ -86,7 +86,7 @@ A manager item that lists several websites (say `amazon.co.uk`,
 `www.amazon.co.uk` and `eu.account.amazon.com`) fills on each of those exact
 origins; nothing is inferred beyond the URLs saved on the item.
 
-Prefer not to use a detected manager? `hermes vault sources --disable bitwarden`,
+Prefer not to use a detected manager? `pantheon vault sources --disable bitwarden`,
 or the switch in **Settings → Passwords & Logins**.
 
 ## Logins saved in your real browser
@@ -111,7 +111,7 @@ already carries.
 ## Paying and filling addresses
 
 Cards and addresses work the same way as logins: saved once (**Settings →
-Passwords & Logins → Add**, or `hermes vault add`), bound to the checkout site,
+Passwords & Logins → Add**, or `pantheon vault add`), bound to the checkout site,
 and filled by the agent on that site only. **Every card fill asks you first**,
 with the same approval prompt as a dangerous command; declining writes nothing.
 Headless sessions (cron, webhooks, the API server) cannot confirm and are
@@ -124,8 +124,8 @@ is ever typed as browser input.
 
 - **Desktop → Settings → Passwords & Logins**: everything saved, the detected
   password managers with Unlock/Lock, Add, Remove.
-- **CLI**: `hermes vault list`, `hermes vault add`, `hermes vault rm <handle>`,
-  `hermes vault sources`, `hermes vault key`.
+- **CLI**: `pantheon vault list`, `pantheon vault add`, `pantheon vault rm <handle>`,
+  `pantheon vault sources`, `pantheon vault key`.
 
 Items live encrypted under `~/.hermes/vault/`, scoped to the agent. Labels,
 site origins and login identifiers are visible metadata; passwords and card
@@ -139,9 +139,9 @@ system's keychain instead (macOS Keychain, Windows Credential Manager, the
 Secret Service / KWallet on Linux):
 
 ```bash
-hermes vault key                          # where the key is now, and whether a keychain is reachable
-hermes vault key migrate --to keychain    # move it (installs the small `keychain` feature if needed)
-hermes vault key migrate --to file        # move it back
+pantheon vault key                          # where the key is now, and whether a keychain is reachable
+pantheon vault key migrate --to keychain    # move it (installs the small `keychain` feature if needed)
+pantheon vault key migrate --to file        # move it back
 ```
 
 The move writes the key to the keychain, checks that the keychain copy decrypts
@@ -158,7 +158,7 @@ With `keychain` and no reachable keychain (a headless Linux server, an SSH
 session without a desktop keyring), a new vault's key goes to `vault.key` as
 before, with a warning in the log. Each agent gets its own keychain entry,
 named in `~/.hermes/vault/vault.keyref` (which holds no secret). An agent
-made with `hermes profile create --clone-all` gets an entry of its own while it
+made with `pantheon profile create --clone-all` gets an entry of its own while it
 is being created, so the original moving its key back to a file later cannot
 leave the copy without a key; if the keychain cannot be reached at that moment,
 the clone is refused with a message instead of sharing the original's entry. A
@@ -167,10 +167,10 @@ vault, and never deletes the entry it came from.
 
 What changes in keychain mode:
 
-- **Backups and copies hold the vault without its key.** `hermes backup`, a
+- **Backups and copies hold the vault without its key.** `pantheon backup`, a
   synced or copied `~/.hermes`, or a disk image no longer carries everything
   needed to open the vault. Before moving an agent to another machine, run
-  `hermes vault key migrate --to file`.
+  `pantheon vault key migrate --to file`.
 - **The keychain may ask.** macOS can ask whether Hermes may use the entry
   (for example after an update replaces Hermes' Python), and a locked Linux
   keyring asks to be unlocked. Cron jobs that run while you are logged out
@@ -184,7 +184,7 @@ That is why keychain storage is opt-in rather than the default.
 
 ## Headless sessions
 
-Cron jobs, webhooks, the API server and `hermes chat -q` have nobody to answer a
+Cron jobs, webhooks, the API server and `pantheon chat -q` have nobody to answer a
 prompt. Saved local logins keep working there; a locked password manager reports
 `unavailable_in_this_session` and a missing login reports `prompt_unavailable`.
 Unlock or save from an interactive session first, or give 1Password a service

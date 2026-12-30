@@ -1,4 +1,4 @@
-"""``hermes plugins config``: a plugin's manifest alone gives it a terminal settings editor.
+"""``pantheon plugins config``: a plugin's manifest alone gives it a terminal settings editor.
 
 Drives the real discovery, config writer and ``.env`` credential route against a temp HERMES_HOME.
 """
@@ -112,4 +112,4 @@ def test_install_offer_never_reads_input_without_a_person(plugin_home, monkeypat
     monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: tty)
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("a non-interactive install must not prompt"))
     cli.offer_settings_after_install(Console(), "demo-plugin", plugin_home / "plugins" / "demo-plugin", brief=brief)
-    assert "hermes plugins config demo-plugin" in capsys.readouterr().out
+    assert "pantheon plugins config demo-plugin" in capsys.readouterr().out

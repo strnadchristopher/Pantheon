@@ -249,7 +249,7 @@ def _rebase_record(base: dict, theirs: dict, mine: dict) -> dict:
 
 
 def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str]) -> Optional[str]:
-    """Mirror ``apps/shared/src/ui-preferences-merge.ts::rebaseWrite`` under the store lock."""
+    """Rebase ``mine``, written against ``base``, onto the stored ``theirs``. Runs under the store lock."""
     if theirs == base:
         return mine
     sides = (_parse_json_container(base), _parse_json_container(theirs), _parse_json_container(mine))

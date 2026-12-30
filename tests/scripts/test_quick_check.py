@@ -140,3 +140,11 @@ def test_a_failure_prints_repository_relative_locations_and_exits_one(repo: Path
     assert "  apps/desktop-gpui/src/project_board.rs:3:5: error[E0425]: cannot find value `x` in this scope" in out
     assert "SHORTCUT_MARKER" not in out
     assert "Checking" not in out
+
+
+def test_a_changed_file_that_calls_the_command_hermes_fails_quick_check(repo: Path) -> None:
+    (repo / "README.md").write_text("Run `hermes doctor`.\n", encoding="utf-8")
+    [check], _notes = _plan(repo, ["README.md"])
+    code, output = qc.run(check)
+    assert code == 1
+    assert "README.md:1" in output

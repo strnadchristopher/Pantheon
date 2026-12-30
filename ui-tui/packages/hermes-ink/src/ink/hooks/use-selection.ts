@@ -2,7 +2,7 @@ import { useContext, useMemo, useSyncExternalStore } from 'react'
 
 import StdinContext from '../components/StdinContext.js'
 import instances from '../instances.js'
-import { type FocusMove, type SelectionState, shiftAnchor } from '../selection.js'
+import { type SelectionState, shiftAnchor } from '../selection.js'
 
 /**
  * Access to text selection operations on the Ink instance (fullscreen only).
@@ -25,9 +25,6 @@ export function useSelection(): {
    *  since their content was captured by captureScrolledRows. Reads
    *  screen.width from the ink instance for the col-reset boundary. */
   shiftSelection: (dRow: number, minRow: number, maxRow: number) => void
-  /** Keyboard selection extension (shift+arrow): move focus, anchor fixed.
-   *  Left/right wrap across rows; up/down clamp at viewport edges. */
-  moveFocus: (move: FocusMove) => void
   /** Capture text from rows about to scroll out of the viewport (call
    *  BEFORE scrollBy so the screen buffer still has the outgoing rows). */
   captureScrolledRows: (firstRow: number, lastRow: number, side: 'above' | 'below') => void
@@ -58,7 +55,6 @@ export function useSelection(): {
         subscribe: () => () => {},
         shiftAnchor: () => {},
         shiftSelection: () => {},
-        moveFocus: () => {},
         captureScrolledRows: () => {},
         setSelectionBgColor: () => {},
         version: () => 0
@@ -74,7 +70,6 @@ export function useSelection(): {
       subscribe: (cb: () => void) => ink.subscribeToSelectionChange(cb),
       shiftAnchor: (dRow: number, minRow: number, maxRow: number) => shiftAnchor(ink.selection, dRow, minRow, maxRow),
       shiftSelection: (dRow, minRow, maxRow) => ink.shiftSelectionForScroll(dRow, minRow, maxRow),
-      moveFocus: (move: FocusMove) => ink.moveSelectionFocus(move),
       captureScrolledRows: (firstRow, lastRow, side) => ink.captureScrolledRows(firstRow, lastRow, side),
       setSelectionBgColor: (color: string) => ink.setSelectionBgColor(color),
       version: () => ink.getSelectionVersion()

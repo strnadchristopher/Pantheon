@@ -131,7 +131,6 @@ def main(context: Path, result: Path) -> int:
                     return code
                 resume = _resume_windows_gateways_after_update
                 # A request's "desktop" flag (historical hooks) is ignored: Pantheon builds no desktop app.
-                desktop = False
                 # The tail is owed from here until it finishes: a failure or a kill leaves the
                 # pending marker, so the next launch finishes it (same as the current completion).
                 try:
@@ -140,7 +139,7 @@ def main(context: Path, result: Path) -> int:
                     print(f"  ⚠ Could not record the owed source-update tail: {exc}")
                 owed: list[tuple[str, str]] = []
                 try:
-                    build_update_products(root, desktop=desktop)
+                    build_update_products(root, desktop=False)
                 except (Exception, SystemExit) as exc:  # health: allow BLE001 -- committed code: owed, not failed
                     reason = str(exc) or type(exc).__name__
                     update_receipt.record_followup("build", reason)
@@ -148,7 +147,7 @@ def main(context: Path, result: Path) -> int:
                 finish_update(
                     root=root, assume_yes=request["assume_yes"], gateway_mode=request["gateway_mode"],
                     pre_update_snapshot_id=request.get("pre_update_snapshot_id"),
-                    had_desktop_app_before_update=desktop,
+                    had_desktop_app_before_update=False,
                     pre_update_version=request.get("pre_update_version"),
                     plan=plan, windows_resume=token, followups=owed,
                 )

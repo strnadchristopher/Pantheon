@@ -63,6 +63,7 @@ def policy_if_managed(policy):
 def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.session_ingress import row_turn_author
     from gateway.session_policy import route_launch_key
+    from gateway.conclave import turn_display
     from gateway.session_policy_credentials import recover_config_secrets
     terminal = json.loads(policy.terminal_json)
     if policy.config_secret_ref:
@@ -81,12 +82,14 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         'yolo': _session_yolo(authority, live.route, policy),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
-        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
+        **({'display_v1': display} if (display := turn_display(row['payload'])) else {})})
     from gateway.session_worker_construct import construct_inputs
     request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
+    # This owner stores the worker's tool.dispatch receipts; the worker records one before each handler.
+    request['tool_dispatch_v1'] = {'before_handler': True}
     config = _worker_config(authority, policy)
     hydrated = replace(policy, config_json=json.dumps(config), request_json=json.dumps(request),
                        terminal_json=json.dumps(terminal), credential_ref=None, config_secret_ref=None)
@@ -387,20 +390,22 @@ def _prompt_frame(authority, ref, row, worker, frame):
     live = authority.sessions[ref.session_id]
     controls = live.controls
     kind = frame.get('type')
-    if kind == 'prompt_settled' and set(frame) == {'type', 'prompt_id'}:
-        prompt_id = frame['prompt_id']
-        controls.remote_responders.pop(prompt_id, None)
-        saved = controls.pending.pop(prompt_id, None)
-        if saved:
-            live.event_stream.publish(ref.session_id, {'prompt_id': prompt_id,
-                'execution_generation': row['generation']}, event_type=saved[1]['kind'] + '.settled')
+    if kind == 'prompt_settled' and set(frame) - {'timed_out'} == {'type', 'prompt_id'}:
+        saved = controls.pending.get(frame['prompt_id'])
+        if saved and frame.get('timed_out') is True and saved[1]['kind'] == 'approval':
+            from gateway.session_waiting import timed_out
+            timed_out(authority, ref.session_id, saved[1])
+        elif saved:
+            with live.event_stream.lock:
+                controls.settle(ref.session_id, frame['prompt_id'])
         return True
     if kind not in {'approval', 'clarify'}:
         return False
     if len(controls.remote_responders) >= 16:
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
+                  'targets', 'why', 'timeout_s'}
         data = frame.get('data')
         if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
             raise AuthorityRefusal('invalid_worker_frame')
@@ -415,7 +420,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
         raise AuthorityRefusal('invalid_worker_frame')
     controls.remote_responders[prompt_id] = worker.respond
     if kind == 'approval':
-        authority.register_approval(ref.session_id, row['generation'], live.route, data)
+        authority.register_approval(ref.session_id, row['generation'], live.route, data,
+                                    timeout_s=data.get('timeout_s'))
     else:
         entry = SimpleNamespace(clarify_id=prompt_id, question=frame['question'], choices=frame['choices'],
                                 multi_select=frame['multi_select'], event=threading.Event())
@@ -686,6 +692,12 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
     later message (the "stuck session" report; #149708 review). No cached owner agent to evict (the
     subprocess is gone), so session_key is None. Best-effort: a refusal must never crash settlement.
     """
+    if accepted.get('turn_exit_reason') == 'context_compression_timeout':
+        # Refused before any request: its input was saved only to survive a crash during the summary (#7100).
+        if row_id := accepted.pop('refused_turn_boundary_row_id', None):
+            with suppress(Exception):
+                await asyncio.to_thread(authority.persistence.messages.deactivate_message, session_id, row_id)
+        return
     if accepted.get('failure_reason') != 'content_policy_blocked':
         return
     with suppress(Exception):

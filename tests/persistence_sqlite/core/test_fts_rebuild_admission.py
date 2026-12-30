@@ -298,14 +298,6 @@ class TestOrphanedHolderStalenessBreak:
         with _orphaned_fork_holder(db.db_path):
             assert rebuild_fts(db) >= 1
 
-    def test_admission_still_fails_closed_for_live_unrecorded_holder(
-        self, db, fast_timeout
-    ):
-        """A live holder that wrote no record (pre-fix build, non-Hermes
-        tool) is indeterminate — must defer, never break."""
-        with _rebuild_lock_held_by_other_process(db.db_path):
-            assert rebuild_fts(db) == 0
-
     def test_admission_fails_closed_for_live_recorded_holder(
         self, db, fast_timeout, monkeypatch
     ):

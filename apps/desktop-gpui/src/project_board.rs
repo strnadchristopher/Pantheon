@@ -2,6 +2,7 @@
 //! model the window draws. A board is a lens over the project's own chats: a
 //! card's chat is the real session, never a copy, and To Do is the person's
 //! own list that no agent reads.
+use crate::approvals::WaitKind;
 use crate::wire::Method;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -207,6 +208,9 @@ pub struct Card {
     pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     #[serde(default)]
     pub body: String,
     pub status: Status,
@@ -218,6 +222,9 @@ pub struct Card {
     /// In Progress only: the chat's latest step, projected at read time (never stored).
     #[serde(default)]
     pub activity: Option<String>,
+    /// Needs You only: what kind of wait it is (projected like `activity`).
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
     #[serde(default)]
     pub pr: Option<PullRequest>,
     /// Epoch seconds; `None` on cards made before the board kept time.
@@ -583,6 +590,27 @@ pub struct CardView {
     pub note: Option<String>,
 }
 
+impl CardView {
+    /// `Agent / Title`: the board it is on names the project.
+    pub fn label(&self) -> String {
+        crate::wire::thread_label(self.card.agent_name.as_deref(), &self.title)
+    }
+
+    /// What a card in Needs You waits on; nothing once it is acted on.
+    pub fn waits_on(&self) -> Option<WaitKind> {
+        self.card
+            .waiting_on
+            .filter(|_| self.status == Status::NeedsYou && self.pending.is_none())
+    }
+
+    /// Its status in words: in Needs You, what it waits on when the gateway says.
+    pub fn status_label(&self) -> &'static str {
+        self.waits_on()
+            .and_then(WaitKind::label)
+            .unwrap_or(self.status.label())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Begin {
     /// Send now, fenced on this revision.
@@ -778,7 +806,6 @@ impl Board {
             return None;
         }
         draft.in_flight = Some(draft.body.clone());
-        draft.failed = None;
         Some(Save {
             id: id.to_owned(),
             body: draft.body.clone(),
@@ -1035,10 +1062,6 @@ impl Board {
         self.notes.insert(id.to_owned(), text.into());
     }
 
-    pub fn clear_note(&mut self, id: &str) {
-        self.notes.remove(id);
-    }
-
     /// Mark the start of a `projects.board.list` read.
     pub fn begin_list(&self) -> u64 {
         self.epoch
@@ -1169,6 +1192,10 @@ impl Board {
     }
 
     /// Every card, as shown: new local items first, then the gateway's order.
+    pub fn cards(&self) -> &[Card] {
+        &self.cards
+    }
+
     pub fn views(&self, project_id: &str) -> Vec<CardView> {
         let local = self.created.iter().filter_map(|id| {
             let draft = self.drafts.get(id)?;
@@ -1177,12 +1204,14 @@ impl Board {
                 project_id: project_id.to_owned(),
                 session_id: None,
                 title: title_from_body(&draft.body),
+                agent_name: None,
                 body: draft.body.clone(),
                 status: Status::Todo,
                 revision: 0,
                 detail: None,
                 model: None,
                 activity: None,
+                waiting_on: None,
                 pr: None,
                 created_at: None,
                 moved_at: None,
@@ -1389,12 +1418,14 @@ mod tests {
             project_id: "p".into(),
             session_id: None,
             title: title_from_body(body),
+            agent_name: None,
             body: body.into(),
             status,
             revision,
             detail: None,
             model: None,
             activity: None,
+            waiting_on: None,
             pr: None,
             created_at: None,
             moved_at: None,
@@ -2053,6 +2084,8 @@ mod tests {
             menu_open: true,
             project: Some("p".into()),
             drafts: saved.clone(),
+            // Where the person left the project view's divider survives a restart.
+            pane_permille: Some(312),
             ..Memory::default()
         };
         let again: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();

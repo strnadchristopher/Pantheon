@@ -433,7 +433,7 @@ export interface SharedMetricsStartupLatencyParams {
 export interface SharedMetricsStartupLatencyResult {
   ok: boolean
 }
-/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known. */
+/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``pantheon update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known. */
 export interface SharedMetricsUpdateRunParams {
   profile?: string | null
   outcome: string
@@ -1188,6 +1188,7 @@ export interface DisplayStatus {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
 }
@@ -1197,6 +1198,12 @@ export interface DisplayImageSwitch {
   target_image: string
   containers: number
 }
+/** One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. */
+export interface DisplayScreen {
+  id: string
+  display?: string | null
+  missing?: string | null
+}
 /** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
 export interface DisplayLease {
   holder: LeaseHolder
@@ -1205,6 +1212,7 @@ export interface DisplayLease {
   since: number
   epoch: number
   reason?: string
+  screen?: string
 }
 export type LeaseHolder = 'agent' | 'human'
 /** ``data_url`` is null while the screen is stopped or while a human holds the lease (``suppressed``): the frame may show what they are typing. */
@@ -1233,6 +1241,7 @@ export interface DisplayStopResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
   stopped: boolean
@@ -1240,6 +1249,8 @@ export interface DisplayStopResult {
 export interface DisplayObserveParams {
   profile?: string | null
   viewer_id?: string | null
+  screen?: string | null
+  session_id?: string | null
 }
 export interface DisplayObserveResult {
   profile: string
@@ -1258,11 +1269,13 @@ export interface DisplayObserveResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
   ticket: string
   path: string
   viewer_id: string
+  screen: string
 }
 export interface DisplaySwitchSandboxImageParams {
   profile?: string | null
@@ -1285,6 +1298,7 @@ export interface DisplaySwitchSandboxImageResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
   docker_image: string
@@ -2045,7 +2059,7 @@ export interface ProfileMirrored {
   model_inherited?: boolean
   voice?: boolean
 }
-/** What ``hermes profile create`` prints about a new profile, read on the machine (and in the profile scope) that made it: built after a local create, or sent by the gateway that made it (``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a local create never loads pydantic. A client treats a receipt missing a field, or with a wrong type, as an unknown outcome. */
+/** What ``pantheon profile create`` prints about a new profile, read on the machine (and in the profile scope) that made it: built after a local create, or sent by the gateway that made it (``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a local create never loads pydantic. A client treats a receipt missing a field, or with a wrong type, as an unknown outcome. */
 export interface ProfileCreateReceipt {
   path: string
   display_path: string
@@ -2448,6 +2462,7 @@ export interface ProjectInfo {
   folders?: ProjectFolder[]
   instructions?: string
   auto_created?: boolean
+  manager_name?: string | null
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */
 export interface ProjectFolder {
@@ -2491,6 +2506,16 @@ export interface ProjectsUpdateParams {
   color?: string | null
   board_slug?: string | null
   instructions?: string | null
+}
+/** ``data`` is a base64 PNG, already cropped small (256 KB at most); ``null`` removes the logo. */
+export interface ProjectsSetLogoParams {
+  profile?: string | null
+  id: string
+  data?: string | null
+}
+/** ``data`` is null when the project has no stored logo. */
+export interface ProjectsGetLogoResult {
+  data?: string | null
 }
 export interface ProjectsPaletteResult {
   colors: string[]
@@ -3200,6 +3225,9 @@ export interface TranscriptMessage {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  audience?: 'main' | 'conclave' | null
+  header?: MessageHeader | null
+  recipients?: MessageHeader[] | null
   [key: string]: unknown
 }
 /** ``tools.tool_labels.ToolLabel`` — what one call executed through the tool_search bridge is, in words. Clients render ``text`` (or ``app``/``action`` in their own columns) and never parse the tool name themselves. */
@@ -3214,6 +3242,15 @@ export interface ToolLabel {
 }
 /** Which surface one inner call of a bridged ``tool_call`` runs on. */
 export type ToolLabelKind = 'connector' | 'mcp' | 'tool'
+/** Who wrote a Home row, for the linked header above it (``conclave-v1``, ``gateway/conclave.py``). ``session_id`` opens that agent's thread. */
+export interface MessageHeader {
+  role: string
+  agent_name: string
+  project?: string | null
+  thread_title?: string | null
+  session_id: string
+  [key: string]: unknown
+}
 export interface SessionBranchStoredParams {
   profile?: string | null
   parent_session_id: string
@@ -3425,6 +3462,9 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
+  latest?: string | null
+  latest_kind?: string | null
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface SessionActivitySummary {
   state: 'working' | 'waiting_on_background' | 'idle' | 'stalled'
@@ -4850,6 +4890,233 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface ApprovalSettingsResult {
+  mode: 'manual' | 'smart' | 'off'
+  timeout_s: number
+  always_allowed: string[]
+  protected_files: boolean
+  protected_extra: string[]
+  started_with_yolo: boolean
+  managed: string[]
+}
+export interface ApprovalSettingsUpdateParams {
+  profile?: string | null
+  timeout_s?: number | null
+  revoke?: string | null
+}
+export interface ArtifactsListParams {
+  profile?: string | null
+  kind?: 'image' | 'web_app' | 'report' | 'file' | null
+  session_id?: string | null
+  query?: string | null
+  before?: string | null
+}
+export interface ArtifactsListResult {
+  artifacts: Artifact[]
+  counts: Record<string, number>
+  next?: string | null
+  indexing: boolean
+}
+export interface Artifact {
+  id: string
+  kind: 'image' | 'web_app' | 'report' | 'file'
+  title: string
+  session_id: string
+  thread: string
+  path: string
+  size?: number | null
+  created_at: number
+}
+export interface ResultsDaysParams {
+  profile?: string | null
+  before?: string | null
+}
+export interface ResultsDaysResult {
+  days: DailyResultDay[]
+  next?: string | null
+}
+export interface DailyResultDay {
+  day: string
+  label: string
+  summary: string
+  pending: boolean
+  projects: DailyResultProject[]
+}
+export interface DailyResultProject {
+  id?: string | null
+  name: string
+  results: DailyResult[]
+}
+export interface DailyResult {
+  session_id: string
+  title: string
+  agent_name?: string | null
+  outcome: string
+  pr?: number | null
+}
+export interface AttentionParams {
+  profile?: string | null
+  if_none_match?: string
+}
+export interface AttentionResult {
+  revision: string
+  groups: AttentionGroup[]
+  not_modified?: boolean
+}
+export interface AttentionGroup {
+  key: 'needs_you' | 'running' | 'done'
+  label: string
+  count: number
+  collapsed: boolean
+  projects: AttentionProject[]
+}
+export interface AttentionProject {
+  key: string
+  project_id: string | null
+  name: string
+  count: number
+  collapsed: boolean
+  rows: AttentionRow[]
+}
+export interface AttentionRow {
+  key: string
+  session_id: string | null
+  title: string
+  agent_name?: string | null
+  kind: 'task' | 'manager' | 'thread' | 'chat'
+  state: 'needs_you' | 'running' | 'done'
+  project_id: string | null
+  line: string
+  line_kind: 'status' | 'ask' | 'action' | 'thinking' | 'stalled' | 'summary'
+  since: number
+  ask: AttentionAsk | null
+  review: AttentionReview | null
+  card: AttentionCard | null
+  dismissible: boolean
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
+}
+export interface AttentionAsk {
+  kind: 'approval' | 'clarify' | 'merge' | 'review' | 'answer'
+  session_id: string | null
+  choices: AttentionChoice[]
+  prompt_id?: string
+  execution_generation?: number | null
+  command?: string
+  multi_select?: boolean
+  free_text?: boolean
+  pr?: AttentionPullRequest | null
+}
+export interface AttentionChoice {
+  id: string
+  label: string
+}
+export interface AttentionPullRequest {
+  number: number | null
+  url: string
+  repo: string
+  base: string
+  head_sha: string
+  mergeable: boolean
+  checks: 'passing' | 'failing' | 'pending' | 'none' | 'unknown'
+  detail: string
+}
+export interface AttentionReview {
+  kind: 'artifact' | 'pr'
+  target: string
+  label: string
+}
+export interface AttentionCard {
+  project_id: string
+  id: string
+  revision: number
+  status: string
+}
+export interface AttentionDismissParams {
+  profile?: string | null
+  rows: AttentionDismissRow[]
+}
+export interface AttentionDismissRow {
+  key: string
+  since: number
+}
+export interface AttentionDismissResult {
+  dismissed: number
+}
+export interface AttentionFoldParams {
+  profile?: string | null
+  key: string
+  collapsed: boolean
+}
+export interface AttentionFoldResult {
+  key: string
+  collapsed: boolean
+}
+export interface AttentionAnswerParams {
+  profile?: string | null
+  session_id: string
+  execution_generation: number
+  prompt_id: string
+  kind: 'approval' | 'clarify'
+  choice?: string
+  answer?: string
+}
+export interface AttentionAnswerResult {
+  status: 'resolved' | 'already_resolved'
+  prompt_id: string | null
+}
+export interface ApprovalMissedParams {
+  profile?: string | null
+  session_id: string
+  prompt_id: string
+  action: 'ask_again' | 'dismiss'
+}
+export interface ApprovalMissedResult {
+  status: 'asked' | 'dismissed' | 'already_handled'
+}
+export interface NotificationListParams {
+  profile?: string | null
+}
+export interface NotificationListResult {
+  notifications: Notification[]
+}
+export interface Notification {
+  id: string
+  kind: 'needs_you' | 'done'
+  session_id: string | null
+  routine_id: string | null
+  session_name: string
+  project_name?: string | null
+  agent_name?: string | null
+  title: string
+  body: string
+  answers: NotificationAnswer[]
+  created_at: number
+  state: 'open' | 'cleared'
+  cleared_reason: 'answered' | 'opened' | 'dismissed' | 'resolved' | 'expired' | 'superseded' | null
+}
+export interface NotificationAnswer {
+  id: 'yes' | 'no'
+  label: string
+}
+export interface NotificationAnswerParams {
+  profile?: string | null
+  id: string
+  answer: 'yes' | 'no'
+  request_id: string
+}
+export interface NotificationAnswerResult {
+  outcome: 'accepted' | 'already_answered' | 'expired'
+  message: string
+  notification: Notification | null
+}
+export interface NotificationClearParams {
+  profile?: string | null
+  ids: string[]
+  reason: 'opened' | 'dismissed'
+}
+export interface NotificationClearResult {
+  cleared: number
+}
 export interface BoardProjectParams {
   profile?: string | null
   project_id: string
@@ -4862,6 +5129,7 @@ export interface ProjectCard {
   project_id: string
   session_id: string | null
   title: string
+  agent_name?: string | null
   body: string
   status: 'todo' | 'triage' | 'running' | 'needs_you' | 'pr_open' | 'done'
   revision: number
@@ -4869,6 +5137,7 @@ export interface ProjectCard {
   model?: string | null
   activity?: string | null
   pr?: BoardPullRequest | null
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
   created_at?: number | null
   moved_at?: number | null
   dismissed_at?: number | null
@@ -4957,6 +5226,7 @@ export interface ManagerResolveParams {
 }
 export interface ManagerResolveResult {
   session_id: string
+  manager_name?: string | null
   created: boolean
 }
 export type HomeOverviewParams = Record<string, never>
@@ -4968,6 +5238,7 @@ export interface HomeProjectOverview {
   id: string
   name: string
   manager_session: string | null
+  manager_name?: string | null
   counts: HomeProjectCounts
   needs: HomeProjectNeed[]
 }
@@ -4981,14 +5252,18 @@ export interface HomeProjectNeed {
   card: string
   session: string | null
   title: string
+  agent_name?: string | null
   detail: string
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface HomeOverviewThread {
   session: string
   title: string
+  agent_name?: string | null
   phase: 'started' | 'blocked' | 'stalled'
   activity?: string
   detail?: string
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface DecisionsListParams {
   profile?: string | null
@@ -5063,6 +5338,76 @@ export interface UpstreamAction {
 export interface UpdatesSession {
   session_id: string
 }
+export interface UsageHoldGetParams {
+  profile?: string | null
+  session_id: string
+}
+export interface UsageHoldGetResult {
+  hold?: UsageHold | null
+}
+/** The whole hold, never a patch. Replace a local one only with a higher ``revision``. */
+export interface UsageHold {
+  hold_id: string
+  session_id: string
+  revision: number
+  state: 'offered' | 'waiting' | 'switching' | 'resolved'
+  reason: 'usage_limit'
+  sentence: string
+  exhausted: UsageHoldExhausted
+  resets_at?: number | null
+  opened_at: number
+  options: UsageHoldOption[]
+  selection?: UsageHoldSelection | null
+  phase?: 'compacting' | 'starting' | 'new_chat' | null
+  error?: string | null
+  resolution?: UsageHoldResolution | null
+}
+export interface UsageHoldExhausted {
+  route: string
+  label: string
+  model: string
+  model_label: string
+}
+export interface UsageHoldOption {
+  id: string
+  kind: 'switch' | 'wait'
+  label: string
+  route?: string | null
+  model?: string | null
+  model_label?: string | null
+  remaining_pct?: number | null
+  resets_at?: number | null
+}
+export interface UsageHoldSelection {
+  option_id: string
+  kind: 'switch' | 'wait'
+  route?: string | null
+  label: string
+  model?: string | null
+  model_label?: string | null
+  chosen_at: number
+}
+export interface UsageHoldResolution {
+  outcome: 'continued' | 'continued_in_new_chat' | 'superseded' | 'dismissed'
+  resolved_by: 'choice' | 'reset' | 'new_message' | 'model_change' | 'dismiss'
+  resolved_at: number
+  route?: string | null
+  model?: string | null
+  model_label?: string | null
+  continued_session_id?: string | null
+}
+export interface UsageHoldChooseParams {
+  profile?: string | null
+  session_id: string
+  hold_id: string
+  option_id: string
+  expected_state: 'offered' | 'waiting'
+  request_id: string
+}
+export interface UsageHoldChooseResult {
+  outcome: 'accepted' | 'already_chosen' | 'already_resolved' | 'option_unavailable'
+  hold: UsageHold
+}
 export interface PromptReceiptParams {
   session_id: string
   admission_id: string
@@ -5119,7 +5464,7 @@ export interface SessionMutateResult {
   revision?: number | null
   [key: string]: unknown
 }
-/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's delete-empty sweep). */
+/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``pantheon sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's delete-empty sweep). */
 export interface SessionPruneParams {
   filters?: Record<string, unknown> | null
   never_active_days?: number | null
@@ -5408,6 +5753,7 @@ export interface CronStatusResult {
   result: unknown[] | null
   job_flags?: Record<string, unknown> | null
   job?: Record<string, unknown> | null
+  consumes_prepared?: string | null
   [key: string]: unknown
 }
 export interface CronAdmissionParams {
@@ -5505,6 +5851,19 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``. */
+export interface WorkerAdoption {
+  execution_id: string
+  session_id: string
+  kind: string
+  owner_epoch: number
+  generation: number
+  status: string
+  last_sequence: number
+  dispatch_receipts: boolean
+  publish_excluded_tail_ids?: boolean
+  [key: string]: unknown
+}
 export interface WorkerPersistParams {
   profile_id: string
   session_id: string
@@ -5593,8 +5952,10 @@ export interface CanonicalSnapshot {
   execution_generation: number
   pending: CanonicalPendingAdmission[]
   queue_held?: boolean | null
+  usage_hold?: UsageHold | null
   prompts: CanonicalPendingPrompt[]
   info: CanonicalSnapshotInfo
+  missed_approval?: CanonicalMissedApproval | null
   pending_connection?: ConnectionRequestPayload | null
   todo_state?: TodoState | null
   open_requests?: OpenRequestEntry[] | null
@@ -5619,7 +5980,8 @@ export interface CanonicalPendingAdmission {
   steering?: boolean | null
   client?: CanonicalClientLabel | null
   automation?: boolean | null
-  display_kind?: 'hidden' | 'oracle_handoff' | null
+  display_kind?: 'hidden' | 'oracle_handoff' | 'agent_message' | null
+  audience?: 'main' | 'conclave' | null
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
@@ -5632,6 +5994,9 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  remaining_s?: number | null
+  targets?: string[] | null
+  why?: string | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -5681,12 +6046,24 @@ export interface CanonicalSnapshotInfo {
   route_tier?: 'quick' | 'everyday' | 'visual' | 'design' | 'hard' | 'frontier' | null
   route_reason?: string | null
   session_project?: SessionProjectBadge | null
+  agent_name?: string | null
+  manager_name?: string | null
 }
 /** The project a session belongs to, as a session row or info shows it. */
 export interface SessionProjectBadge {
   id: string
   name: string
   color: string
+}
+/** An approval that ran out with nobody answering; settle it with ``approval.missed``. */
+export interface CanonicalMissedApproval {
+  prompt_id: string
+  at: number
+  command?: string | null
+  description?: string | null
+  targets?: string[] | null
+  why?: string | null
+  timeout_s?: number | null
 }
 export interface CanonicalResumeParams {
   profile?: string | null
@@ -5753,6 +6130,7 @@ export interface CanonicalSessionListRow {
   pinned?: boolean | null
   project?: SessionProjectBadge | null
   project_manager?: string | null
+  agent_name?: string | null
   unread?: boolean | null
   latest?: string | null
   latest_kind?: 'action' | 'assistant' | 'user' | null
@@ -5772,7 +6150,7 @@ export interface CanonicalSessionHandle {
   execution_generation: number
   execution_state: 'idle' | 'running' | 'waiting' | 'unknown' | 'terminal'
 }
-/** ``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer reaches the running agent as text only, so when the turn takes the text the owner also admits that text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer the turn does not take queues nothing: the client keeps its attachments. */
+/** ``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer reaches the running agent as text only, so when the turn takes the text the owner also admits that text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer the turn does not take queues nothing: the client keeps its attachments. ``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries ``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md). */
 export interface CanonicalSteerParams {
   profile?: string | null
   session_id: string
@@ -5796,6 +6174,7 @@ export interface CanonicalCorrectionAck {
   delivered?: false | null
   attachments_queued?: boolean | null
   admission_id?: string | null
+  disposition?: 'steered' | 'next_turn' | null
 }
 /** A bare stop phrase typed while the session's voice chat is on: the chat ended, nothing was admitted (TUI-26). */
 export interface CanonicalVoiceStopped {
@@ -5854,6 +6233,7 @@ export interface CanonicalSubmitParams {
   voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  audience?: 'main' | 'conclave' | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
@@ -5977,6 +6357,7 @@ export interface ActiveChatsParams {
 export interface ActiveChatsResult {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
 }
 export interface ActiveChatParams {
   profile?: string | null
@@ -5985,11 +6366,13 @@ export interface ActiveChatParams {
 export interface ActiveChatAddResult {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
   added: boolean
 }
 export interface ActiveChatRemoveResult {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
   removed: boolean
   deleted: boolean
   turn: 'continues' | 'none'
@@ -6000,6 +6383,7 @@ export interface RetryWithParams {
   route: string
   model?: string | null
   request_id: string
+  cold_compaction?: 'send' | 'compact' | null
 }
 export interface RetryWithResult {
   session_id: string
@@ -6013,7 +6397,7 @@ export interface RetryWithResult {
 export interface RoutinesSnapshotParams {
   profile?: string | null
 }
-/** ``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``, ``last_result``, ``why``, ``history``, …). */
+/** ``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and ``needs_you: {kind: failed|review|approval|question|ask, reason, at, session_id?} | null``), ``items`` and ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``, ``last_result``, ``why``, ``history``, …). With ``routine_repair``: ``name`` is the plain title, ``slug`` the internal name, ``about`` one line, ``repair`` the self-repair card, and an ``ask`` need carries ``subject``, ``body``, ``key``, ``actions`` and ``note``. */
 export interface RoutinesSnapshotResult {
   routines: Record<string, unknown>[]
   items: Record<string, unknown>[]
@@ -6026,12 +6410,32 @@ export interface RoutinesActionParams {
   id: string
   value?: string | null
 }
+export interface RoutineChatParams {
+  profile?: string | null
+  id: string
+}
+export interface RoutineChatResult {
+  session_id: string
+  created: boolean
+}
 export interface ClientPresenceParams {
   profile?: string | null
   foreground: boolean
 }
 export interface ClientPresenceResult {
   foreground: boolean
+}
+export interface PushRegisterParams {
+  profile?: string | null
+  token: string
+  environment: 'sandbox' | 'production'
+}
+export interface PushRegisterResult {
+  registered: boolean
+}
+export interface PushUnregisterParams {
+  profile?: string | null
+  token: string
 }
 export interface VoiceLiveDefaultParams {
   profile?: string | null
@@ -6198,6 +6602,7 @@ export interface StoredTranscriptParams {
   limit?: number
   order?: 'oldest' | 'latest'
   inline_images?: boolean
+  view?: 'main' | 'conclave' | null
 }
 export interface StoredTranscriptResult {
   session_id: string
@@ -6224,6 +6629,9 @@ export interface StoredTranscriptRow {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  audience?: 'main' | 'conclave' | null
+  header?: MessageHeader | null
+  recipients?: MessageHeader[] | null
   row_kind: 'message' | 'compaction'
   compacted_messages?: number | null
   truncated?: boolean | null
@@ -6541,6 +6949,7 @@ export interface DisplayStatusPayload {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
 }
@@ -6602,6 +7011,7 @@ export interface ErrorSurface {
   billing_url?: string | null
   org_id?: string | null
   usage_limit?: UsageLimit | null
+  usage_hold_id?: string | null
   [key: string]: unknown
 }
 /** A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``). */
@@ -6645,6 +7055,8 @@ export interface MessageStartPayload {
   text?: string | null
   turn_id?: string | null
   user_message?: UserEcho | null
+  audience?: string | null
+  header?: MessageHeader | null
 }
 /** ``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``). ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as ``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the admission's request id (the ``submission_id``/``input_id`` the sender used; null on the standalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user row's uid when it is already written (null when the turn writes it later). */
 export interface UserEcho {
@@ -6653,6 +7065,7 @@ export interface UserEcho {
   message_uid?: string | null
   attachments?: UserEchoAttachment[]
   session_refs?: string[]
+  agent_sender?: AgentSender | null
 }
 /** One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored user image row with (``@image:<path>``, quoted like ``format_reference_value``). */
 export interface UserEchoAttachment {
@@ -6661,6 +7074,15 @@ export interface UserEchoAttachment {
   kind: 'image' | 'file'
   path: string
   ref: string
+}
+/** The project agent that wrote a message, and its thread (``gateway/session_agent_message.py``). The stored user row carries the same object as ``display_metadata.agent_message``. */
+export interface AgentSender {
+  agent_name: string
+  session_id: string
+  role?: string | null
+  project?: string | null
+  subagent_id?: string | null
+  subagent_task?: string | null
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {
@@ -6818,6 +7240,16 @@ export interface ToolCompletePayload {
   revision?: number | null
   labels?: ToolLabel[] | null
   image_path?: string | null
+  agent_messages_sent?: AgentMessageSent[] | null
+}
+/** An agent message this call delivered (``agent.message_metadata.agent_messages_sent``). The stored tool row carries the same list as ``display_metadata.agent_messages_sent``. */
+export interface AgentMessageSent {
+  call: number
+  agent_name: string
+  session_id: string
+  status: string
+  role?: string | null
+  project?: string | null
 }
 /** ``agent_callbacks`` tool_gen_callback. */
 export interface ToolGeneratingPayload {
@@ -7072,10 +7504,21 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
+export interface AttentionChangedPayload {
+  profile_id: string
+  at: number
+}
+export interface NotificationChangedPayload {
+  notification: Notification
+}
+export interface UsageHoldChangedPayload {
+  hold: UsageHold
+}
 /** The whole Active list after a change, pushed to every client of the profile within the change. */
 export interface ActiveChatsChangedPayload {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
   profile_id: string
   profile?: string | null
 }
@@ -7090,11 +7533,16 @@ export interface SessionLatestPayload {
 export interface RoutineNeedsYouPayload {
   routine_id: string
   name: string
-  kind: 'failed' | 'review' | 'approval' | 'question'
+  kind: 'failed' | 'review' | 'approval' | 'question' | 'ask'
   reason: string
   at?: string | number | null
   session_id?: string | null
   needs_you_count: number
+  title?: string | null
+  subject?: string | null
+  body?: string | null
+  key?: string | null
+  actions?: Record<string, unknown>[]
 }
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
@@ -7128,7 +7576,7 @@ export interface RpcMethods {
   'cleanup.run': { params: ProfileParams; result: CleanupStatus }
   /** Read profile cleanup state. */
   'cleanup.status': { params: ProfileParams; result: CleanupStatus }
-  /** Run ``hermes <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal. */
+  /** Run ``pantheon <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal. */
   'cli.exec': { params: CliExecParams; result: CliExecResult }
   /** Whether the user is at this client, sent only when ``client.capabilities`` answered ``client_activity: true``; each report replaces the connection's last one, is kept in memory per connection and session, and grants nothing. */
   'client.activity': { params: ClientActivityParams; result: EmptyResult }
@@ -7418,6 +7866,8 @@ export interface RpcMethods {
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
+  /** A project's logo as a base64 PNG. */
+  'projects.get_logo': { params: ProjectIdParams; result: ProjectsGetLogoResult }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProjectsListParams; result: ProjectsPayload }
   /** The curated project colors (readable on dark, light and glass backgrounds). */
@@ -7430,6 +7880,8 @@ export interface RpcMethods {
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
+  /** Store or remove a project's logo; its ``icon`` becomes ``logo:<hash>``. */
+  'projects.set_logo': { params: ProjectsSetLogoParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
@@ -7786,12 +8238,14 @@ export const RPC_METHODS = [
   'projects.discover_repos',
   'projects.for_cwd',
   'projects.get',
+  'projects.get_logo',
   'projects.list',
   'projects.palette',
   'projects.project_sessions',
   'projects.record_repos',
   'projects.remove_folder',
   'projects.set_active',
+  'projects.set_logo',
   'projects.set_primary',
   'projects.tree',
   'projects.update',
@@ -7895,7 +8349,15 @@ export const RPC_METHODS = [
 export interface CanonicalRpcMethods {
   /** Forward one A2A input into the conversation its identity tuple names. */
   'a2a.forward': { params: A2aForwardParams; result: A2aForwardResult }
+  /** Settle an approval that timed out with nobody answering; repeating is safe. */
+  'approval.missed': { params: ApprovalMissedParams; result: ApprovalMissedResult }
   'approval.respond': { params: CanonicalApprovalParams; result: PromptResponseResult }
+  /** Read this profile's approval settings. */
+  'approvals.settings': { params: ProfileParams; result: ApprovalSettingsResult }
+  /** Set the time to answer, or remove one always-allowed entry; applies from the next command. */
+  'approvals.settings.update': { params: ApprovalSettingsUpdateParams; result: ApprovalSettingsResult }
+  /** What threads made, newest first: images, web apps, reports and other files. */
+  'artifacts.list': { params: ArtifactsListParams; result: ArtifactsListResult }
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
@@ -7938,6 +8400,14 @@ export interface CanonicalRpcMethods {
   /** Operator only: revoke one grant this gateway issued, by its exact room scope. */
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  /** Every session that needs the person, is working, or recently finished, for Oracle's panel. */
+  'home.attention': { params: AttentionParams; result: AttentionResult }
+  /** Answer a session's parked approval or question from the attention list; repeating is safe. */
+  'home.attention.answer': { params: AttentionAnswerParams; result: AttentionAnswerResult }
+  /** Hide Done rows on every client until they finish again. */
+  'home.attention.dismiss': { params: AttentionDismissParams; result: AttentionDismissResult }
+  /** Fold or open a group or a project inside one, on every client. */
+  'home.attention.fold': { params: AttentionFoldParams; result: AttentionFoldResult }
   'home.overview': { params: HomeOverviewParams; result: HomeOverviewResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
@@ -7948,6 +8418,12 @@ export interface CanonicalRpcMethods {
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   /** Whether this chat's model takes attached audio/video natively (ask before sending). */
   'media.input_modes': { params: MediaInputModesParams; result: MediaInputModesResult }
+  /** Answer yes or no to the exact question a notification is about; repeating is safe. */
+  'notifications.answer': { params: NotificationAnswerParams; result: NotificationAnswerResult }
+  /** Clear notifications on every device (opened or dismissed); answers nothing. */
+  'notifications.clear': { params: NotificationClearParams; result: NotificationClearResult }
+  /** Every open notification, newest first: read after connecting and on return to the front. */
+  'notifications.list': { params: NotificationListParams; result: NotificationListResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
   /** Add a file to a To Do card. Starting the task gives it to the chat. */
@@ -7986,10 +8462,18 @@ export interface CanonicalRpcMethods {
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
+  /** Send this iPhone routine alerts through Apple push, also while the app is closed. */
+  'push.register': { params: PushRegisterParams; result: PushRegisterResult }
+  /** Stop sending this iPhone routine alerts (sign-out). */
+  'push.unregister': { params: PushUnregisterParams; result: PushRegisterResult }
+  /** Finished work grouped by local day and project, newest first, archived chats included. */
+  'results.days': { params: ResultsDaysParams; result: ResultsDaysResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot. */
   'routines.action': { params: RoutinesActionParams; result: RoutinesSnapshotResult }
+  /** The routine's own ongoing chat, created on first use. Never listed as a chat; open it from the routine. */
+  'routines.chat.resolve': { params: RoutineChatParams; result: RoutineChatResult }
   /** Everything a Routines list and detail need in one read, with live needs-you state. */
   'routines.snapshot': { params: RoutinesSnapshotParams; result: RoutinesSnapshotResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
@@ -8020,7 +8504,7 @@ export interface CanonicalRpcMethods {
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
   /** Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match. */
   'session.poll_activity': { params: CanonicalPollActivityParams; result: CanonicalPollActivityResult }
-  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
+  /** Local operator only: the owner deletes the ended sessions `pantheon sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   /** Mark the session read now (its lineage's shared last_read_at watermark). */
   'session.read': { params: CanonicalSessionParams; result: SessionReadResult }
@@ -8045,10 +8529,14 @@ export interface CanonicalRpcMethods {
   'upstream.open': { params: ProfileParams; result: UpdatesSession }
   /** Read the profile's upstream briefing. */
   'upstream.status': { params: ProfileParams; result: UpstreamStatus }
+  /** Choose what a held chat does; the reply follows the stored choice, not the work. */
+  'usage_hold.choose': { params: UsageHoldChooseParams; result: UsageHoldChooseResult }
+  /** The chat's open usage hold, else the latest resolved one, else null. */
+  'usage_hold.get': { params: UsageHoldGetParams; result: UsageHoldGetResult }
   /** The live voice engine one click tries first; open with auto_engine: true to let the gateway pick. */
   'voice.live_default': { params: VoiceLiveDefaultParams; result: VoiceLiveDefaultResult }
   /** Adopt a registered execution after verifying the live producer claim. */
-  'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }
+  'worker.adopt': { params: WorkerScopeParams; result: WorkerAdoption }
   /** Sequence-fenced typed persistence write from an adopted worker. */
   'worker.persist': { params: WorkerPersistParams; result: WorkerPersistResult }
   /** Register a compute worker execution on an idle session. */
@@ -8057,7 +8545,11 @@ export interface CanonicalRpcMethods {
 export type CanonicalRpcMethod = keyof CanonicalRpcMethods
 export const CANONICAL_RPC_METHODS = [
   'a2a.forward',
+  'approval.missed',
   'approval.respond',
+  'approvals.settings',
+  'approvals.settings.update',
+  'artifacts.list',
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
@@ -8083,12 +8575,19 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.register',
   'groups.peer.revoke',
   'groups.retry',
+  'home.attention',
+  'home.attention.answer',
+  'home.attention.dismiss',
+  'home.attention.fold',
   'home.overview',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
   'kanban.run',
   'media.input_modes',
+  'notifications.answer',
+  'notifications.clear',
+  'notifications.list',
   'profiles.list',
   'projects.board.act',
   'projects.board.attach',
@@ -8112,8 +8611,12 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.retry_with',
   'prompt.steer_queued',
   'prompt.submit',
+  'push.register',
+  'push.unregister',
+  'results.days',
   'rollback.session_diff',
   'routines.action',
+  'routines.chat.resolve',
   'routines.snapshot',
   'runtime.describe',
   'session.account_usage',
@@ -8145,6 +8648,8 @@ export const CANONICAL_RPC_METHODS = [
   'upstream.decide',
   'upstream.open',
   'upstream.status',
+  'usage_hold.choose',
+  'usage_hold.get',
   'voice.live_default',
   'worker.adopt',
   'worker.persist',
@@ -8255,7 +8760,7 @@ export interface BackendGatewayEventMap {
   'display.install.log': DisplayInstallLogPayload
   /** The takeover lease changed hands; every client repaints. */
   'display.lease': DisplayLeasePayload
-  /** This profile's screen started or stopped (also for transitions made outside hermes serve). */
+  /** This profile's screen started or stopped (also for transitions made outside pantheon serve). */
   'display.status': DisplayStatusPayload
   /** A session-level failure outside a turn (agent init, model switch, compression, resume). */
   error: ErrorPayload
@@ -8263,6 +8768,8 @@ export interface BackendGatewayEventMap {
   'gateway.ready': GatewayReadyPayload
   /** A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state. */
   'groups.changed': GroupsChangedPayload
+  /** The attention list may have changed: read home.attention again (at most once a second). */
+  'home.attention.changed': AttentionChangedPayload
   /** The turn ended: final text, usage and outcome. */
   'message.complete': MessageCompletePayload
   /** One streamed chunk of the assistant reply (null text: segment boundary). */
@@ -8283,6 +8790,8 @@ export interface BackendGatewayEventMap {
   'moa.reference': MoaReferencePayload
   /** Informational one-liner for the session (capabilities refreshed). */
   notice: NoticePayload
+  /** The whole notification: open means show it, cleared means remove it. The only event that notifies. */
+  'notification.changed': NotificationChangedPayload
   /** Withdraw the notice with this key. */
   'notification.clear': NotificationClearPayload
   /** Show / replace a keyed out-of-band notice (toast or status bar). */
@@ -8323,7 +8832,7 @@ export interface BackendGatewayEventMap {
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
   'review.summary': ReviewSummaryPayload
-  /** A routine newly needs the person (failed, a review, an approval or a question); refetch routines. */
+  /** A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines. */
   'routines.needs_you': RoutineNeedsYouPayload
   /** Persisted goal / loop / heartbeat state changed. */
   'session.control.update': SessionControlUpdatePayload
@@ -8383,6 +8892,8 @@ export interface BackendGatewayEventMap {
   'tool.start': ToolStartPayload
   /** The upstream briefing changed; refetch upstream.status. */
   'upstream.changed': ChangeSignalPayload
+  /** A chat's usage hold started, changed or cleared (state resolved). */
+  'usage_hold.changed': UsageHoldChangedPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8414,6 +8925,7 @@ export const GATEWAY_EVENT_TYPES = [
   'error',
   'gateway.ready',
   'groups.changed',
+  'home.attention.changed',
   'message.complete',
   'message.delta',
   'message.interim',
@@ -8424,6 +8936,7 @@ export const GATEWAY_EVENT_TYPES = [
   'moa.progress',
   'moa.reference',
   'notice',
+  'notification.changed',
   'notification.clear',
   'notification.show',
   'onboarding.ended',
@@ -8474,6 +8987,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.progress',
   'tool.start',
   'upstream.changed',
+  'usage_hold.changed',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

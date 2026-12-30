@@ -2,33 +2,33 @@
 sidebar_position: 15
 title: "Hermes Web Dashboard"
 sidebar_label: "Web Dashboard (Deprecated)"
-description: "Deprecated browser-based administration panel — replaced by the gateway Webapp (hermes webapp) and Hermes Desktop"
+description: "Deprecated browser-based administration panel — replaced by the gateway Webapp (pantheon webapp) and Hermes Desktop"
 ---
 
 # Hermes Web Dashboard
 
 :::warning Deprecated — slated for removal
-The standalone web dashboard (`hermes dashboard`) is **deprecated and being removed**. Use the gateway's
-[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) (`hermes webapp`) or [Hermes Desktop](../desktop.md)
-instead, and configure remote sign-in with [Webapp Authentication](./webapp-auth.md) (`hermes webapp register` /
-`hermes webapp password`).
+The standalone web dashboard (`pantheon dashboard`) is **deprecated and being removed**. Use the gateway's
+[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) (`pantheon webapp`) or [Hermes Desktop](../desktop.md)
+instead, and configure remote sign-in with [Webapp Authentication](./webapp-auth.md) (`pantheon webapp register` /
+`pantheon webapp password`).
 
 To migrate an existing dashboard backend to the gateway, preview the move with
-`hermes gateway migrate --backends --apply --dry-run` (see
-[Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)). `hermes serve` is also
+`pantheon gateway migrate --backends --apply --dry-run` (see
+[Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)). `pantheon serve` is also
 deprecated for hosting chats: the gateway is the supported backend for Hermes Desktop, the Webapp, and the mobile apps.
 :::
 
 The web dashboard is a legacy browser-based UI for managing your Hermes Agent installation.
 
 :::tip
-For remote sign-in on new setups, use [Webapp Authentication](./webapp-auth.md) (`hermes webapp register`). If you also want Nous Portal to wire up the model and tool gateway, see [Nous Portal](../../integrations/nous-portal.md).
+For remote sign-in on new setups, use [Webapp Authentication](./webapp-auth.md) (`pantheon webapp register`). If you also want Nous Portal to wire up the model and tool gateway, see [Nous Portal](../../integrations/nous-portal.md).
 :::
 
 ## Quick Start
 
 ```bash
-hermes dashboard
+pantheon dashboard
 ```
 
 This starts a local web server and opens `http://127.0.0.1:9119` in your browser. The dashboard runs entirely on your machine — no data leaves localhost.
@@ -45,13 +45,13 @@ This starts a local web server and opens `http://127.0.0.1:9119` in your browser
 
 ```bash
 # Custom port
-hermes dashboard --port 8080
+pantheon dashboard --port 8080
 
 # Start without opening browser
-hermes dashboard --no-open
+pantheon dashboard --no-open
 ```
 
-For remote/non-loopback browser access, use the gateway Webapp (`hermes webapp register` or `hermes webapp password`, followed by `hermes webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md).
+For remote/non-loopback browser access, use the gateway Webapp (`pantheon webapp register` or `pantheon webapp password`, followed by `pantheon webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md).
 
 ## Managing multiple agents {#managing-multiple-profiles}
 
@@ -109,7 +109,7 @@ secret sources — not the dashboard process's environment; this includes
 actions targeting the `default` agent from the machine dashboard.
 
 What stays per-agent and is *not* absorbed by the switcher: gateway
-processes (manage them via `hermes -p <name> gateway …`), each agent's
+processes (manage them via `pantheon -p <name> gateway …`), each agent's
 session database, and cron schedulers (the Cron page already aggregates
 across agents with its own filter).
 
@@ -120,13 +120,13 @@ The `web` extra adds exact constraints for the HTTP stack. The `pty` extra is
 empty because its dependencies are already core. Standard PM setup includes
 `web` through `all`.
 
-If these dependencies are damaged, run `hermes pm repair` and restart Hermes.
+If these dependencies are damaged, run `pantheon pm repair` and restart Hermes.
 For source setup, use the [PM developer workflow](../../reference/package-management.md#developer-workflow).
 Messaging and voice extras are separate requests, not implied by `all`.
 
-When you run `hermes dashboard` without the dependencies, it will tell you what to install. If the frontend hasn't been built yet, it builds automatically on first launch with the Node and pnpm Hermes provisions.
+When you run `pantheon dashboard` without the dependencies, it will tell you what to install. If the frontend hasn't been built yet, it builds automatically on first launch with the Node and pnpm Hermes provisions.
 
-The Chat tab is part of every `hermes dashboard` launch — the embedded browser chat pane (running the TUI over PTY/WebSocket) is always available, with no extra flag required.
+The Chat tab is part of every `pantheon dashboard` launch — the embedded browser chat pane (running the TUI over PTY/WebSocket) is always available, with no extra flag required.
 
 ## Pages
 
@@ -163,12 +163,12 @@ it, and a stale heartbeat renders nothing rather than a spurious alert.
 
 ### Chat
 
-The **Chat** tab embeds the full Hermes TUI (the same interface you get from `hermes --tui`) directly in the browser. Everything you can do in the terminal TUI — slash commands, model picker, tool-call cards, markdown streaming, clarify/sudo/approval prompts, skin theming — works identically here, because the dashboard is running the real TUI binary and rendering its ANSI output through [xterm.js](https://xtermjs.org/) with its WebGL renderer for pixel-perfect cell layout.
+The **Chat** tab embeds the full Hermes TUI (the same interface you get from `pantheon --tui`) directly in the browser. Everything you can do in the terminal TUI — slash commands, model picker, tool-call cards, markdown streaming, clarify/sudo/approval prompts, skin theming — works identically here, because the dashboard is running the real TUI binary and rendering its ANSI output through [xterm.js](https://xtermjs.org/) with its WebGL renderer for pixel-perfect cell layout.
 
 **How it works:**
 
 - `/api/pty` opens a WebSocket authenticated with the dashboard's session token
-- The server spawns `hermes --tui` behind a POSIX pseudo-terminal
+- The server spawns `pantheon --tui` behind a POSIX pseudo-terminal
 - Keystrokes travel to the PTY; ANSI output streams back to the browser
 - xterm.js's WebGL renderer paints each cell to an integer-pixel grid; mouse tracking (SGR 1006), wide characters (Unicode 11), and box-drawing glyphs all render natively
 - Resizing the browser window resizes the TUI via the `@xterm/addon-fit` addon
@@ -178,11 +178,11 @@ The **Chat** tab embeds the full Hermes TUI (the same interface you get from `he
 
 **Session switcher (right rail):** the Chat tab carries its own ChatGPT-style conversation list in a thin right rail beside the terminal, so you can swap conversations without leaving the page. The rail stacks the model picker on top and the session list directly below it; the terminal takes up most of the screen. The list shows your most recent sessions for the active agent — title (falling back to a message preview), relative last-active time, message count, and the source channel for non-CLI sessions. Click any row to resume it in place (the terminal respawns with that conversation's history); the active session is highlighted. **New chat** starts a fresh session, and a refresh control re-pulls the list. The rail is read-only for switching — delete, rename, export, and bulk cleanup still live on the **Sessions** tab. On narrow screens it folds into a slide-over panel.
 
-**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per agent and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
+**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`pantheon projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per agent and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
 
 **Prerequisites:**
 
-- Node.js (same requirement as `hermes --tui`; the TUI bundle is built on first launch)
+- Node.js (same requirement as `pantheon --tui`; the TUI bundle is built on first launch)
 - `ptyprocess` — a core dependency on POSIX
 - POSIX kernel (Linux, macOS, or WSL2).  The `/chat` terminal pane specifically needs a POSIX PTY — native Windows Python has no equivalent, so on a native Windows install the rest of the dashboard (sessions, jobs, metrics, config editor) works but the `/chat` tab will show a banner telling you to use WSL2 for that feature.
 
@@ -194,8 +194,8 @@ To point [Hermes Desktop](#connecting-hermes-desktop-to-a-remote-backend) at a d
 
 Hermes Desktop normally launches its own local backend, but it can also attach to a dashboard running on a remote machine (a VM, a homelab box, etc.) via **Settings → Machines → Remote machine**. This is the most common source of "Desktop says the backend is ready but chat never works" reports, because Desktop's readiness check verifies less than the live chat connection actually needs.
 
-:::info Prerequisite: a `hermes dashboard` must be running on the remote host
-The "remote backend" Desktop connects to **is** a `hermes dashboard` process running on the remote machine — the same server this page documents. It has to be up and reachable before any of the steps below matter; Desktop attaches to it, it doesn't start it for you. Keep it running under `systemd`/`tmux`/etc. so it survives logout and reboots. The **gateway** (Telegram/Discord/Slack/etc.) is a *separate* long-running process — start it independently if you rely on messaging channels; it is not the thing the desktop app connects to.
+:::info Prerequisite: a `pantheon dashboard` must be running on the remote host
+The "remote backend" Desktop connects to **is** a `pantheon dashboard` process running on the remote machine — the same server this page documents. It has to be up and reachable before any of the steps below matter; Desktop attaches to it, it doesn't start it for you. Keep it running under `systemd`/`tmux`/etc. so it survives logout and reboots. The **gateway** (Telegram/Discord/Slack/etc.) is a *separate* long-running process — start it independently if you rely on messaging channels; it is not the thing the desktop app connects to.
 :::
 
 Desktop's "remote backend is ready" probe only hits `GET /api/status`, which is a public endpoint — it answers as soon as *any* dashboard is running on the host. The live chat connection is a **separate** WebSocket to `/api/ws` (and `/api/pty`), and that socket is gated by two more checks the status probe never touches:
@@ -205,9 +205,9 @@ Desktop's "remote backend is ready" probe only hits `GET /api/status`, which is 
 
 #### Remote dashboard setup
 
-For new remote setups, prefer the gateway Webapp (`hermes webapp register` or `hermes webapp password`, followed by `hermes webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md) and [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend).
+For new remote setups, prefer the gateway Webapp (`pantheon webapp register` or `pantheon webapp password`, followed by `pantheon webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md) and [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend).
 
-If you still run a legacy `hermes dashboard` under `systemd`:
+If you still run a legacy `pantheon dashboard` under `systemd`:
 
 ```ini
 [Service]
@@ -221,12 +221,12 @@ RestartSec=10
 RestartPreventExitStatus=78
 ```
 
-One backend serves a whole host, so when `hermes dashboard` finds a live backend it cannot
+One backend serves a whole host, so when `pantheon dashboard` finds a live backend it cannot
 serve your typed `--host`/`--port` with, it refuses with exit 78 and names the owner. Stop that
 backend, or give the service its own dedicated server with `--isolated`. The Desktop app's own
 loopback backends never claim host ownership, so the two can coexist without either flag.
 
-Configure a sign-in provider (`hermes webapp password` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `~/.hermes/.env`), then in Desktop enter the **Remote URL** (e.g. `http://VM_IP:9119`) and **Sign in**. See [Webapp Authentication → Username and password](./webapp-auth.md#username-password) for the full configuration surface.
+Configure a sign-in provider (`pantheon webapp password` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `~/.hermes/.env`), then in Desktop enter the **Remote URL** (e.g. `http://VM_IP:9119`) and **Sign in**. See [Webapp Authentication → Username and password](./webapp-auth.md#username-password) for the full configuration surface.
 
 :::tip Verify the gate is on before retrying Desktop
 From any machine, check that the dashboard advertises the username/password provider:
@@ -246,7 +246,7 @@ If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *s
 
 #### Dashboard chats run in the gateway (`dashboard.sessions`)
 
-By default (`dashboard.sessions: gateway`, or unset) a standalone `hermes serve` / `hermes dashboard` hands each `/api/ws` chat to the gateway that owns the same agent instead of running it in its own process. To keep the old behavior, where serve runs each chat turn itself beside the gateway, set it in `config.yaml`:
+By default (`dashboard.sessions: gateway`, or unset) a standalone `pantheon serve` / `pantheon dashboard` hands each `/api/ws` chat to the gateway that owns the same agent instead of running it in its own process. To keep the old behavior, where serve runs each chat turn itself beside the gateway, set it in `config.yaml`:
 
 ```yaml
 dashboard:
@@ -255,7 +255,7 @@ dashboard:
 
 On an agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) the default is `legacy`: the dashboard keeps running its own chats, as before, unless that agent's config sets `dashboard.sessions: gateway`.
 
-**Starting the dashboard starts a sessions-only gateway.** With the default, starting `hermes dashboard` or `hermes serve` starts this agent's gateway if none is running. A gateway the dashboard starts this way serves chats only: it does not connect the messaging platforms configured for the agent (Telegram, Discord, Slack and the rest) and does not run scheduled (cron) jobs on their schedule. **Run now** on the Cron page still works through it. It exits on its own once idle after the dashboard stops. If a gateway is already running (an installed gateway service, `hermes gateway run`, or the one Hermes Desktop starts), the dashboard uses it as it is, and if a gateway service is installed but stopped, the dashboard starts that service, which is the full gateway. Starting the full gateway later (an installed gateway service, `hermes gateway run`, Hermes Desktop, or `hermes webapp`) replaces the sessions-only one, so your bots and scheduled jobs come up. Set `dashboard.sessions: legacy` to keep the old behavior, where the dashboard runs chats itself and starts no gateway.
+**Starting the dashboard starts a sessions-only gateway.** With the default, starting `pantheon dashboard` or `pantheon serve` starts this agent's gateway if none is running. A gateway the dashboard starts this way serves chats only: it does not connect the messaging platforms configured for the agent (Telegram, Discord, Slack and the rest) and does not run scheduled (cron) jobs on their schedule. **Run now** on the Cron page still works through it. It exits on its own once idle after the dashboard stops. If a gateway is already running (an installed gateway service, `pantheon gateway run`, or the one Hermes Desktop starts), the dashboard uses it as it is, and if a gateway service is installed but stopped, the dashboard starts that service, which is the full gateway. Starting the full gateway later (an installed gateway service, `pantheon gateway run`, Hermes Desktop, or `pantheon webapp`) replaces the sessions-only one, so your bots and scheduled jobs come up. Set `dashboard.sessions: legacy` to keep the old behavior, where the dashboard runs chats itself and starts no gateway.
 
 With `gateway`, each `/api/ws` socket is piped to that agent's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops (except with `local_runtime.enabled` when serve started the managed local model server, which stops with serve). Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
 
@@ -294,7 +294,7 @@ Fields with known valid values (terminal backend, skin, approval mode, etc.) ren
 - **Import** — uploads a JSON config file to replace the current values
 
 :::tip
-Config changes take effect on the next agent session or gateway restart. The web dashboard edits the same `config.yaml` file that `hermes config set` and the gateway read from.
+Config changes take effect on the next agent session or gateway restart. The web dashboard edits the same `config.yaml` file that `pantheon config set` and the gateway read from.
 :::
 
 ### API Keys
@@ -369,7 +369,7 @@ Create and manage [agents](../profiles.md) — isolated Hermes instances with th
 - **Profile cards** — each shows its model/provider, skill count, gateway state, description, and badges (active, default, alias)
 - **Create** — name + optional clone-from-default / clone-everything / no-bundled-skills, description, and model; the dedicated Profile Builder page (`/profiles/new`) offers the full flow (model, MCPs, skills)
 - **Manage skills & tools** — jumps to the Skills page scoped to that agent (sets the sidebar agent switcher)
-- **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `hermes profile use`). This does *not* change what the dashboard manages — that's the agent switcher's job
+- **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `pantheon profile use`). This does *not* change what the dashboard manages — that's the agent switcher's job
 - **Edit model / description / SOUL** — inline editors writing into that agent
 - **Rename / Delete** — named agents only
 
@@ -381,14 +381,14 @@ Browse, search, and toggle installed skills and toolsets, and install new ones f
 - **Category filter** — click category pills to narrow the list (e.g. MLOps, MCP, Red Teaming, AI)
 - **Toggle** — enable or disable individual skills with a switch. Changes take effect on the next session.
 - **Toolsets** — a separate view shows built-in toolsets (file operations, web browsing, etc.) with their active/inactive status, setup requirements, and list of included tools
-- **Browse hub** — a third view searches the skill hub across all sources (the same as `hermes skills search`), installs any result by identifier with a live install log, and offers an "Update all" button to refresh installed skills.
+- **Browse hub** — a third view searches the skill hub across all sources (the same as `pantheon skills search`), installs any result by identifier with a live install log, and offers an "Update all" button to refresh installed skills.
 
 ![Skills admin page — the Browse hub view: search, install, and update](/img/dashboard/admin-skills-hub.png)
 
 ### MCP
 
 Manage [MCP](./mcp) servers without the CLI. The same `mcp_servers`
-block in `config.yaml` that `hermes mcp` reads from.
+block in `config.yaml` that `pantheon mcp` reads from.
 
 **Your MCP servers:**
 
@@ -415,7 +415,7 @@ hint when it isn't.
 
 Approve and revoke messaging users without the CLI — how a remote admin
 onboards Telegram/Discord/etc. users to a paired gateway. Full parity with
-`hermes pairing`.
+`pantheon pairing`.
 
 - **Pending requests** — each shows platform, code, user, and age, with an Approve button
 - **Approved users** — each shows platform and user, with a Revoke button
@@ -426,7 +426,7 @@ onboards Telegram/Discord/etc. users to a paired gateway. Full parity with
 ### Channels
 
 Connect Hermes to any messaging platform from the browser — full parity with
-`hermes setup gateway`. The page lists every supported channel (Telegram,
+`pantheon setup gateway`. The page lists every supported channel (Telegram,
 Discord, Slack, Matrix, Mattermost, WhatsApp, Signal, BlueBubbles/iMessage,
 Email, SMS/Twilio, Feishu/Lark, plus
 the API server and webhook endpoints) with its live connection status; platforms from installed plugins (WeChat, QQ Bot, Yuanbao, DingTalk, WeCom, Home Assistant, ...) appear too.
@@ -434,7 +434,7 @@ the API server and webhook endpoints) with its live connection status; platforms
 - **Configure** — open a per-platform form with exactly the fields that channel needs (bot token, app token, server URL, allowlist, etc.). Secrets render as password inputs and are stored redacted; leaving a field blank keeps the existing value. Required fields are marked and validated. A "Setup guide" link points to the platform's credential docs.
 - **Enable / disable** — toggle a channel on or off. The credential stays on disk; only the active state changes.
 - **Test** — check whether the channel is configured, enabled, and reporting a live connection from the gateway.
-- **Restart gateway** — credentials are written to `~/.hermes/.env` and the enabled flag to `config.yaml`; the gateway connects each enabled channel on its next restart, which you can trigger right from the page. On a system-scope install (`hermes gateway install --system`) the dashboard runs the restart under `sudo -n`, so the dashboard user needs passwordless sudo; without it the request fails immediately instead of reporting a restart that the CLI then refuses.
+- **Restart gateway** — credentials are written to `~/.hermes/.env` and the enabled flag to `config.yaml`; the gateway connects each enabled channel on its next restart, which you can trigger right from the page. On a system-scope install (`pantheon gateway install --system`) the dashboard runs the restart under `sudo -n`, so the dashboard user needs passwordless sudo; without it the request fails immediately instead of reporting a restart that the CLI then refuses.
 
 ![Channels admin page — every messaging platform with status, enable toggles, and per-platform setup forms](/img/dashboard/admin-channels.png)
 
@@ -442,15 +442,15 @@ the API server and webhook endpoints) with its live connection status; platforms
 
 A consolidated administration panel for installation-wide operations:
 
-- **Host** — live system stats: OS / kernel, architecture, hostname, Python and Hermes versions, CPU core count + utilization, memory, disk usage of the Hermes home, uptime, and load average. (CPU/memory/disk come from `psutil` when installed; identity fields are always shown.) The Hermes version shows an **update-status badge** (up to date / N commits behind) and a **Check for updates** button. When an update is available on a git install, an **Update now** button opens a confirmation dialog — showing how many commits you'll pull — before running `hermes update` in the background. On Docker/Nix installs the dashboard can't apply the update in place, so it shows the correct out-of-band command instead.
-- **Skill curator** — the background skill-maintenance status (active / paused, interval, last run) with pause/resume and a run-now button. Mirrors `hermes curator`.
+- **Host** — live system stats: OS / kernel, architecture, hostname, Python and Hermes versions, CPU core count + utilization, memory, disk usage of the Hermes home, uptime, and load average. (CPU/memory/disk come from `psutil` when installed; identity fields are always shown.) The Hermes version shows an **update-status badge** (up to date / N commits behind) and a **Check for updates** button. When an update is available on a git install, an **Update now** button opens a confirmation dialog — showing how many commits you'll pull — before running `pantheon update` in the background. On Docker/Nix installs the dashboard can't apply the update in place, so it shows the correct out-of-band command instead.
+- **Skill curator** — the background skill-maintenance status (active / paused, interval, last run) with pause/resume and a run-now button. Mirrors `pantheon curator`.
 - **Gateway** — start, stop, and restart the messaging gateway, with live status (running/stopped, PID, state)
 - **Memory** — pick the external memory provider (or built-in only), and reset the built-in `MEMORY.md` / `USER.md` stores
 - **Credential pool** — add and remove the rotating API keys the agent round-robins through (per provider). Keys are redacted in the list; the raw value only ever reaches the agent.
 - **Operations** — run `doctor`, a security audit, create a backup, restore from a backup archive, update skills, show the system-prompt size breakdown, generate a support dump, or migrate config for retired settings. Each spawns a background action whose live log streams into the page.
 - **Checkpoints** — see the `/rollback` shadow store size and prune it
 - **Shell hooks** — list configured hooks with their consent + executable status, **create** a hook (event, command, matcher, timeout, with an opt-in consent grant), and remove one. Hooks run arbitrary commands, so the create form carries a security warning and the hook only fires after consent is granted.
-- **Move to a single Hermes** — shown only when an older Hermes server (`hermes dashboard` or `hermes serve`) still serves the selected agent's home, or when the last move needs reporting. See [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway).
+- **Move to a single Hermes** — shown only when an older Hermes server (`pantheon dashboard` or `pantheon serve`) still serves the selected agent's home, or when the last move needs reporting. See [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway).
 
 ![System admin page — host stats and Nous Portal status](/img/dashboard/admin-system-top.png)
 
@@ -468,14 +468,14 @@ The web dashboard reads and writes your `.env` file, which contains API keys and
 
 ## Reporting dashboard background services
 
-Hermes never installs a service for `hermes dashboard` or `hermes serve`, so any that run in the
+Hermes never installs a service for `pantheon dashboard` or `pantheon serve`, so any that run in the
 background were set up by hand: a systemd unit copied from this page, a launchd plist, the Nix
 `hermes-backend` unit, the Docker image's `dashboard` slot or Compose sidecar, or a Desktop SSH
 backend. To list them and their current ownership:
 
 ```bash
-hermes gateway migrate --backends --dry-run          # human-readable report
-hermes gateway migrate --backends --dry-run --json   # the same report as JSON
+pantheon gateway migrate --backends --dry-run          # human-readable report
+pantheon gateway migrate --backends --dry-run --json   # the same report as JSON
 ```
 
 For each backend the report shows its supervisor (systemd unit name, scope and unit file; launchd
@@ -485,7 +485,7 @@ serves this home, the report ends with the command that shows the plan for movin
 [Planning a move to the gateway](#planning-a-move-to-the-gateway-dry-run)). The report never
 stops, restarts or kills anything, never edits or writes a service file, unit, plist or ledger, and opens no network
 connection; it exits 0 even when a scan fails. Normal Hermes startup still runs first, as for any
-`hermes` command: it creates the `HERMES_HOME` layout and a default `SOUL.md` if missing, records the
+`pantheon` command: it creates the `HERMES_HOME` layout and a default `SOUL.md` if missing, records the
 install under `HERMES_HOME/installs/`, opens `logs/agent.log` and `logs/errors.log`, and prunes
 `cache/scratch`. Running backends are found by what they run, whatever the unit is called; units
 that are enabled but not running are listed only when they are named `hermes-serve*`,
@@ -496,11 +496,11 @@ launcher is found too, and its `runs:` line shows the launcher's inline source a
 ### Planning a move to the gateway (dry run)
 
 ```bash
-hermes gateway migrate --backends --apply --dry-run          # the plan and every blocker
-hermes gateway migrate --backends --apply --dry-run --json   # the same plan as JSON
+pantheon gateway migrate --backends --apply --dry-run          # the plan and every blocker
+pantheon gateway migrate --backends --apply --dry-run --json   # the same plan as JSON
 ```
 
-The dry run prints what moving this home's old `hermes dashboard` / `hermes serve` backend onto the
+The dry run prints what moving this home's old `pantheon dashboard` / `pantheon serve` backend onto the
 gateway's Webapp would do. The command itself changes nothing: no file, unit, plist, config, `.env` or
 process. It reads `GET /api/health` and, when sign-in is required, `GET /api/auth/providers` for
 interactive sign-in choices. A failed provider-list read leaves those choices unknown. A backend from Hermes before v2026.7.30 has no `/api/health`: the dry run then
@@ -514,7 +514,7 @@ stays that address). It says whether sign-in is required, which `HERMES_DASHBOAR
 copied into `.env` (names only; values are never printed; one `.env` already sets is not copied, and a
 `.env` line that sets a sign-in setting as a `${VAR}` template reading a VAR from outside the `.env` blocks
 the move when the gateway's service would not start with the value VAR has for the old backend (a gateway
-service not installed yet is judged as `hermes gateway install` would write it: the user manager's
+service not installed yet is judged as `pantheon gateway install` would write it: the user manager's
 environment plus the unit's `Environment=` lines, or the LaunchAgent's variables), or when
 the old unit's `env` launcher sets VAR: put the literal value in `.env`, or set VAR where the gateway
 runs), the public URL it would copy into
@@ -538,11 +538,11 @@ Exit codes: 0 the move could run, or no old backend serves this home; 2 invalid 
 gateway would refuse, a public URL it would refuse, or the Webapp already enabled on another address);
 6 this kind of backend cannot be migrated automatically (Nix, s6 or another container, a systemd
 system unit, Windows, or a host where the gateway cannot be a service). Exit 6 prints the steps to do
-it by hand, one per line, each `hermes` command naming this home (`hermes -p PROFILE ...`; for the default
-home `hermes -p default ...`, so an agent chosen with `hermes profile use` does not redirect it; under a
-Hermes root other than the standard one they also set it, e.g. `HERMES_HOME=/srv/team-hermes hermes -p work ...`, or
-`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...` in PowerShell). They stop the old backend first, then install, start or restart the gateway by the line `hermes
-gateway status` prints (the steps quote it), and end with `hermes webapp --status`. A gateway that has just
+it by hand, one per line, each `pantheon` command naming this home (`pantheon -p PROFILE ...`; for the default
+home `pantheon -p default ...`, so an agent chosen with `pantheon profile use` does not redirect it; under a
+Hermes root other than the standard one they also set it, e.g. `HERMES_HOME=/srv/team-hermes pantheon -p work ...`, or
+`$env:HERMES_HOME='C:\Teams\hermes'; pantheon -p work ...` in PowerShell). They stop the old backend first, then install, start or restart the gateway by the line `pantheon
+gateway status` prints (the steps quote it), and end with `pantheon webapp --status`. A gateway that has just
 started takes a few seconds to serve the address; until then that prints "The gateway is not running", so
 wait a few seconds and run it again. A by-hand move passes the same checks as an automatic one: an address the gateway
 would refuse, a Webapp already enabled elsewhere, or a `webapp:` block the gateway would still refuse
@@ -551,12 +551,12 @@ planned: the dry run names that gateway and stops. When it cannot tell which gat
 (no service of its own and no running gateway serving it), it blocks and asks you to identify it. For a system unit only one line, `sudo
 systemctl disable --now UNIT`, needs root, and the next one shows the unit is no longer active. For Nix
 and containers the steps say what to change in the Nix configuration or the container definition
-instead (Nix refuses `hermes config set` on a managed install; the image ships the Webapp built). Where
-the gateway cannot be a service, the last step is `hermes gateway run`, for the supervisor you use. A
+instead (Nix refuses `pantheon config set` on a managed install; the image ships the Webapp built). Where
+the gateway cannot be a service, the last step is `pantheon gateway run`, for the supervisor you use. A
 stopped system unit counts for this home only when it runs as you (`User=`) and pins no other
 `HERMES_HOME`, judged by the environment systemd gives it (`Environment=`, then each `EnvironmentFile=`
 in order, the later value winning); when a file it needs cannot be read, the dry run is blocked instead
-of guessing. An `env` launcher in its ExecStart (`/usr/bin/env HERMES_HOME=/srv/other hermes dashboard`)
+of guessing. An `env` launcher in its ExecStart (`/usr/bin/env HERMES_HOME=/srv/other pantheon dashboard`)
 runs after that environment, and `systemctl show` joins its arguments with spaces, so the planner does
 not read values on that line: one that sets or unsets a home variable (`HERMES_HOME`, `HOME`), uses an
 option that changes the environment as a whole (`-i`, `-S`) or one it does not know, or has a `$` anywhere
@@ -574,10 +574,10 @@ LaunchAgent is planned like a systemd user unit.
 ### Moving a dashboard backend to the gateway {#moving-a-dashboard-backend-to-the-gateway}
 
 ```bash
-hermes gateway migrate --backends --apply --dry-run   # the plan and every blocker; changes nothing
-hermes gateway migrate --backends --apply [--yes]     # migrate (asks on a terminal without --yes)
-hermes gateway migrate --backends --restore [--yes]   # undo a finished migration
-hermes gateway migrate --backends --status [--json]   # state of the last or ongoing run
+pantheon gateway migrate --backends --apply --dry-run   # the plan and every blocker; changes nothing
+pantheon gateway migrate --backends --apply [--yes]     # migrate (asks on a terminal without --yes)
+pantheon gateway migrate --backends --restore [--yes]   # undo a finished migration
+pantheon gateway migrate --backends --status [--json]   # state of the last or ongoing run
 ```
 
 #### What changes in the browser {#what-changes-in-the-browser}
@@ -593,27 +593,27 @@ How you get in afterwards depends on the address (details in
 - **An address that asks for sign-in** (a wildcard, one IP address, or a public URL): each browser signs
   in once more at the same address.
 - **A loopback address with no sign-in** (`127.0.0.1`, `::1` or `localhost`): typing or reloading the
-  address shows a notice instead of the Webapp. Run `hermes webapp` on that computer: it opens the Webapp
+  address shows a notice instead of the Webapp. Run `pantheon webapp` on that computer: it opens the Webapp
   through a one-use link.
 
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
-The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
+The `pantheon update` notice says that the address will serve the Webapp and points at the dry run.
 
 An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
 
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
 
 - **To keep the Web Dashboard at its address, do not move it.** Nothing moves by itself: the move runs
-  only when you run `--apply` or confirm the **Move** card, and `hermes update` only prints a notice.
-- **To undo a finished move**, run `hermes gateway migrate --backends --restore`. It puts back
+  only when you run `--apply` or confirm the **Move** card, and `pantheon update` only prints a notice.
+- **To undo a finished move**, run `pantheon gateway migrate --backends --restore`. It puts back
   `config.yaml` and `.env` from the backups, the gateway service as it was, and the old backend on its
   address with the enablement it had. It refuses when one of those files changed after the move (see
   below). `--restore` undoes a move the command carried out: a move done by hand (the steps the plan
   prints where it cannot carry out the move itself) has no record to restore from.
-- **After a move, `hermes dashboard` cannot start on the gateway's port**: it names the gateway and exits
+- **After a move, `pantheon dashboard` cannot start on the gateway's port**: it names the gateway and exits
   78. Its message offers `--port <other>` to run it beside the gateway. A dashboard started that way is a
   server of its own: a second copy of Hermes that runs its own chats, apart from the gateway, and
-  `hermes update` names a running one as an old backend again. The old unit stays stopped and disabled,
+  `pantheon update` names a running one as an old backend again. The old unit stays stopped and disabled,
   so such a dashboard needs its own launcher.
 - **`--keep-webapp-address`** and a Webapp already enabled on another address decide where the *Webapp*
   serves, not whether the dashboard keeps running. With the Webapp already enabled on an address other
@@ -630,7 +630,7 @@ gateway adds beside it for this machine's own clients) and same port. Before cha
 the current state in `backend_migration.json` in the home, with mode-600 backups of `config.yaml` and
 `.env`. Then it builds the Webapp bundle if it is missing, copies `HERMES_DASHBOARD_*` sign-in settings
 that exist only in the old unit's environment into `.env` (names are printed, values never), installs the
-gateway as a user service (`hermes gateway install`, which also tries to enable lingering; a launchd agent
+gateway as a user service (`pantheon gateway install`, which also tries to enable lingering; a launchd agent
 on macOS), stops and disables the old unit (its file is kept; a drop-in `UNIT.d/hermes-migrated.conf` with
 `RestartPreventExitStatus=78` makes a later manual start exit once and stay down), starts the gateway and
 checks every address it now listens on within 300 seconds: `/api/status` answers from the gateway and the
@@ -683,7 +683,7 @@ starts a backend you started by hand again (its transient unit would stop it whe
 On macOS the old backend's LaunchAgent is booted out, disabled (`launchctl disable gui/UID/LABEL`) and its plist
 renamed to `.disabled`, so neither the next login nor a later `launchctl bootstrap` starts it; `--restore` and a
 rollback undo all three.
-After a migration, `hermes update` leaves the stopped old backend stopped, and a second `--apply` says
+After a migration, `pantheon update` leaves the stopped old backend stopped, and a second `--apply` says
 there is nothing to migrate.
 
 The plan's "The move also" list (JSON `takes_over`) names what the move stops or replaces besides the old
@@ -697,7 +697,7 @@ backend:
   rollback or `--restore` removes the drop-in and puts the unit back, enabled and running as it was.
 - **A gateway of this home running outside its service** is stopped right after the old backend, and the
   gateway service takes over its chats and bots. One that was started to end itself when idle (the gateway a
-  dashboard or `hermes serve` starts for its own chats, or a chat window's) and has nothing running (no chat,
+  dashboard or `pantheon serve` starts for its own chats, or a chat window's) and has nothing running (no chat,
   cron job or background work; the gateway is asked, not its state file) needs no consent: stopping it
   interrupts nobody, and an open chat window reconnects to the gateway service. One with a chat or other work
   running, one whose activity cannot be read, and one started by hand need consent like a running turn:
@@ -724,7 +724,7 @@ only, such as Windows or a system unit, `--apply --detach` starts nothing and pr
 with JSON `"plan_changed": true`, unless the backend found now is the one whose `expect_token` the
 `--dry-run --json` plan printed; a unit restarting keeps its token, a hand-started process replaced on the
 same port does not), `--json`. Commands the engine prints
-name this agent (`hermes -p NAME ...`). `--status --json`
+name this agent (`pantheon -p NAME ...`). `--status --json`
 includes `manual_steps` when a rollback was incomplete. Only one run (apply, restore, or the rollback of an
 interrupted run) can change a home at a time: a second one started meanwhile exits 3 with "already
 running" and changes nothing (the dashboard's buttons answer 409); `--status` and `--dry-run` never wait for it.
@@ -735,26 +735,26 @@ migrated automatically (Nix, s6/containers, a systemd system unit, Windows; the 
 command per line, and for a system unit only one of them, `sudo systemctl disable --now UNIT`, needs
 root). On Windows the report names the Task Scheduler task or Startup-folder entry that starts the old
 backend, and the steps end and disable that task (`schtasks /End`, `schtasks /Change ... /DISABLE`) or set
-the entry aside before `hermes gateway install`; they run as typed in PowerShell or Command Prompt. Every
+the entry aside before `pantheon gateway install`; they run as typed in PowerShell or Command Prompt. Every
 browser signs in once more afterwards.
 
 The dashboard's **System** page offers the same move as a **Move to a single Hermes** card. The card
 appears only when an older server serves the home of the agent the dashboard manages, or when the
 last run needs reporting (rolled back, failed or still running); otherwise the page looks as before. It
 says what was found and what the move changes, shows the blockers in plain words, and asks for a
-confirmation before it starts `hermes -p PROFILE gateway migrate --backends --apply --yes --detach` for
+confirmation before it starts `pantheon -p PROFILE gateway migrate --backends --apply --yes --detach` for
 that agent. The move is bound to the backend and address you confirmed: if the server now finds a
 different one, nothing starts, and the card shows what it found and asks you to confirm again. **Move
 anyway** appears only when the sole blockers are running replies, which the move then interrupts. While
 the move runs, the card follows `--status` across the switch. When the dashboard that served the page
 stops, the same address answers from the gateway and asks you to sign in again (on a loopback address
-with no sign-in it opens only through `hermes webapp`, and the card names that command instead). Before
+with no sign-in it opens only through `pantheon webapp`, and the card names that command instead). Before
 you confirm, the card and its confirmation say that the address will serve the Webapp instead of this
 dashboard's pages, and give the `--restore` command that undoes a finished move. A second click, or a
 move started from another window, follows the run already going instead of starting another. When
 nothing confirms that the move started (the start request gets no answer, or the background run does
 not report in time), the card says the outcome is not known and gives the
-`hermes -p PROFILE gateway migrate --backends --status` command. It reports that the move did not start
+`pantheon -p PROFILE gateway migrate --backends --status` command. It reports that the move did not start
 only when the run recorded why. After a finished move it gives the `--restore` command for undoing it,
 and for a run whose process died part-way it gives the same command as the way back. Every command the
 card shows names the agent. The card asks the server for the plan once per page load. The server
@@ -780,7 +780,7 @@ Where the command exits 6, the move is done by hand: [Docker and Compose](../doc
 [Nix](../../getting-started/nix-setup.md#moving-the-backend-to-the-gateway),
 [Windows](../windows-native.md#moving-a-dashboard-backend-to-the-gateway). There `--apply --detach` starts nothing
 either: it prints the same steps and exits 6. When the command exits 3 instead, something blocks the move and it
-prints no steps: fix what it names and run it again. After an update, `hermes update` names an old backend that
+prints no steps: fix what it names and run it again. After an update, `pantheon update` names an old backend that
 still serves this agent and points at the dry run; it changes nothing itself. A backend still running a Hermes
 older than v2026.7.30 has no `/api/health`, so the dry run stops and says to restart that backend with the updated
 hermes first, then run the dry run again.
@@ -792,8 +792,8 @@ The address stays the same, and so do the sign-in providers, but clients notice 
 - **An address that asks for sign-in: one more sign-in per browser and app.** On a wildcard address, one IP address
   or a public URL, the gateway's sign-in cookies are not the old backend's, so each browser and each app connected
   there signs in once more, with the same username and password or provider.
-- **A loopback address: open the Webapp with `hermes webapp`.** On loopback the old dashboard put a session token in
-  every page it served, with no sign-in. The private loopback Webapp does not: `hermes webapp` hands the browser a
+- **A loopback address: open the Webapp with `pantheon webapp`.** On loopback the old dashboard put a session token in
+  every page it served, with no sign-in. The private loopback Webapp does not: `pantheon webapp` hands the browser a
   one-use link that carries its credential, and reloading or typing the address does not create one. A script or
   tool that read the token from the page has no credential any more.
 - **A Webapp on one IP address also listens on loopback.** When the old backend listened on one specific IP address,
@@ -802,7 +802,7 @@ The address stays the same, and so do the sign-in providers, but clients notice 
   loopback too. Loopback is reachable only from this machine, so nothing is exposed further.
 - **A dashboard tab left open through the move: reload it.** The tab still runs the old dashboard's page, and its
   next new chat shows an error. Reload the page: it opens the gateway's Webapp (then sign in, or on loopback open it
-  with `hermes webapp` as above).
+  with `pantheon webapp` as above).
 
 ## `/reload` Slash Command
 
@@ -952,7 +952,7 @@ bypass the per-session revision fence, so they are **offline maintenance**: they
 agent's exclusive `gateway.lock`. While that agent's gateway is running they return
 `409` with `Exclusive maintenance refused: Gateway runtime already owns profile <home>.
 Drain and stop the gateway, then retry.` and change nothing. Stop the gateway
-(`hermes gateway stop`), run the maintenance call, then start it again. `dry_run` prune
+(`pantheon gateway stop`), run the maintenance call, then start it again. `dry_run` prune
 and every read endpoint keep working against a live gateway. The Desktop's one-shot legacy
 owner backfill treats this `409` as the steady state of an attached gateway (like a backend
 without the route) and does not retry it on every sidebar refresh.
@@ -1014,7 +1014,7 @@ same auth gate as the rest of `/api/`.
 | `PUT /api/mcp/servers/{name}/enabled` | Enable / disable a server |
 | `DELETE /api/mcp/servers/{name}` | Remove a server |
 | `GET /api/mcp/catalog` | Removed catalog; kept for older clients, always `{entries: [], diagnostics: []}` |
-| `POST /api/mcp/catalog/install` | Removed catalog; answers 410 pointing at `hermes mcp add` |
+| `POST /api/mcp/catalog/install` | Removed catalog; answers 410 pointing at `pantheon mcp add` |
 | `GET /api/messaging/platforms` | List every messaging channel with status + per-platform setup fields |
 | `PUT /api/messaging/platforms/{id}` | Configure a channel. Body: `{enabled?, env?, clear_env?}` (env writes to `.env`, enabled to `config.yaml`) |
 | `POST /api/messaging/platforms/{id}/test` | Report whether a channel is configured, enabled, and connected |
@@ -1054,20 +1054,30 @@ same auth gate as the rest of `/api/`.
 
 Authentication and remote sign-in setup now live on the dedicated **[Webapp Authentication](./webapp-auth.md)** page.
 
-Use `hermes webapp` to configure and serve authenticated remote access — do not use `hermes dashboard` for auth setup:
+Use `pantheon webapp` to configure and serve authenticated remote access — do not use `pantheon dashboard` for auth setup:
 
-- **Nous Portal OAuth (LAN / Tailscale or HTTPS reverse proxy / tunnel):** `hermes webapp register` — see [Webapp Authentication → Nous Research](./webapp-auth.md#nous-research).
-- **Username and password (trusted LAN / VPN only):** `hermes webapp password` — see [Webapp Authentication → Username and password](./webapp-auth.md#username-password).
+- **Nous Portal OAuth (LAN / Tailscale or HTTPS reverse proxy / tunnel):** `pantheon webapp register` — see [Webapp Authentication → Nous Research](./webapp-auth.md#nous-research).
+- **Username and password (trusted LAN / VPN only):** `pantheon webapp password` — see [Webapp Authentication → Username and password](./webapp-auth.md#username-password).
 - **Self-hosted OIDC (Keycloak, Authentik, Okta, etc.):** see [Webapp Authentication → Self-hosted OIDC](./webapp-auth.md#self-hosted-oidc).
 - **Deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN`):** see [Webapp Authentication → Deployment session token](./webapp-auth.md#deployment-session-token).
 - **Public URL (`webapp.public_url`), `dashboard.trusted_proxies`, custom `DashboardAuthProvider` plugins, bearer/drain auth, and `/api/peer` passes:** see [Webapp Authentication](./webapp-auth.md).
 
 For connecting Hermes Desktop to a remote machine, see [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend) and [Webapp Authentication](./webapp-auth.md).
+
+## Cookie writes behind a reverse proxy
+
+On a standalone `pantheon dashboard` with sign-in enabled, browser writes (including sign-out)
+must match the dashboard's origin: scheme, host and port. Set `dashboard.public_url` to the
+browser-facing URL. Otherwise Hermes uses the first `X-Forwarded-Host` with the first
+`X-Forwarded-Proto` (or the request scheme), falling back to `Host` and the request scheme
+when `X-Forwarded-Host` is absent. Preserve `Origin` and overwrite forwarded headers at the
+proxy rather than passing client values through. A mismatch returns HTTP 403.
+
 ## CORS
 
 The web server grants CORS, and accepts browser WebSocket upgrades, only for its own origin: a
 loopback origin (`localhost`, `127.0.0.1`, `[::1]`) on the port the server is bound to. That is
-`http://127.0.0.1:9119` for a default `hermes dashboard`, the `--port` you chose, or the ephemeral
+`http://127.0.0.1:9119` for a default `pantheon dashboard`, the `--port` you chose, or the ephemeral
 port a Desktop backend binds. The packaged desktop app loads from `file://` and is not affected.
 
 A backend spawned by a desktop dev build also trusts that build's own renderer (the loopback
@@ -1101,7 +1111,7 @@ If you're contributing to the web dashboard frontend:
 
 ```bash
 # Terminal 1: start the backend API
-hermes dashboard --no-open
+pantheon dashboard --no-open
 
 # Terminal 2: start the Vite dev server with HMR
 cd web/
@@ -1117,7 +1127,7 @@ The build is CPU- and memory-intensive (Vite 8's Rust-native Rolldown bundler pa
 
 ## Automatic Build on Update
 
-When you run `hermes update`, the web frontend is automatically rebuilt with the Node and pnpm Hermes provisions. This keeps the dashboard in sync with code updates. If the update cannot provision them (for example with lazy installs disabled), it skips the frontend build and `hermes dashboard` will build it on first launch.
+When you run `pantheon update`, the web frontend is automatically rebuilt with the Node and pnpm Hermes provisions. This keeps the dashboard in sync with code updates. If the update cannot provision them (for example with lazy installs disabled), it skips the frontend build and `pantheon dashboard` will build it on first launch.
 
 ## Themes & plugins
 

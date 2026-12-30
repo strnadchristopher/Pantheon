@@ -13,7 +13,7 @@ import sqlite3
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _present_fts_tables
+from persistence.sqlite._fts_merge import _present_fts_tables
 from persistence.sqlite.admin._maintenance import _optimize_fts
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import rebuild_fts
@@ -67,7 +67,7 @@ def test_corruption_class_error_is_caught_and_reported(
     )
     with caplog.at_level("WARNING"):
         assert rebuild_fts(db) == 0
-    assert any("hermes sessions repair" in rec.message for rec in caplog.records) is repair_hint
+    assert any("pantheon sessions repair" in rec.message for rec in caplog.records) is repair_hint
 
 
 @pytest.mark.parametrize("method,command", [("rebuild_fts", "rebuild"), ("optimize_fts", "optimize")])

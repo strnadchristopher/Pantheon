@@ -15,11 +15,12 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
+from agent.compression_marker import elide
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import _sanitize_tool_error
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
@@ -116,9 +117,11 @@ def _emit_post_tool_call_hook(
     turn_id: Optional[str] = None, api_request_id: Optional[str] = None, duration_ms: int = 0,
     status: Optional[str] = None, error_type: Optional[str] = None, error_message: Optional[str] = None,
     middleware_trace: Optional[list[dict[str, Any]]] = None, conversation_id: Optional[str] = None,
+    cancellation: Optional[dict[str, str]] = None,
 ) -> None:
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
-    fields are derived from the result only past that gate when status is None."""
+    fields are derived from the result only past that gate when status is None.
+    ``cancellation`` (``{issuer, phase}``) records a stop, deadline, or skip after a failed save."""
     if _post_tool_call_hook_suppressed.get():
         return
     try:
@@ -132,6 +135,7 @@ def _emit_post_tool_call_hook(
             **CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id).hook_kwargs(),
             duration_ms=duration_ms, status=status, error_type=error_type, error_message=error_message,
             middleware_trace=list(middleware_trace or []),
+            **({"cancellation": dict(cancellation)} if cancellation else {}),
         )
     except Exception as _hook_err:
         logger.debug("post_tool_call hook error: %s", _hook_err)
@@ -271,7 +275,10 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
+            # hook's instruction to the agent.
+            block_message = elide(block_message, DEFAULT_RESULT_SIZE_CHARS)
+            return function_args, (json.dumps({"error": block_message}, ensure_ascii=False), "plugin_block", block_message)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
@@ -304,6 +311,17 @@ def _approval_observability(ids: CallIds):
             reset_current_observability_context(tokens)
         except Exception:
             pass
+
+
+def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict) -> Any:
+    record = tool_context.before_tool_handler.get()
+    if record is None:
+        return registry.dispatch(function_name, args, **kwargs)
+    token = tool_context.before_tool_handler.set(None)
+    try:
+        return registry.dispatch(function_name, args, _before_handler=lambda: record(ids), **kwargs)
+    finally:
+        tool_context.before_tool_handler.reset(token)
 
 
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
@@ -348,9 +366,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
                 return probe_err
             next_args = coerce_tool_args(function_name, next_args)
-        # ``device="user"`` runs the same handler on the user's computer (tools/user_device).
         return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
-                               lambda args, kwargs: registry.dispatch(function_name, args, **kwargs))
+                               lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:

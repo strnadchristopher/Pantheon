@@ -34,6 +34,7 @@ from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
 
+from gateway.conclave import CONCLAVE, MAIN, annotate, opens
 from gateway.session_busy_controls import authorize
 from gateway.session_persistence import authority_persistence
 from gateway.session_transcript_rows import (
@@ -54,7 +55,7 @@ _CURSOR_MAX_CHARS = 1024
 _INT_MAX = 2 ** 63
 # Reads retried while a page's read transaction ends early (each attempt is one bounded page).
 _STABLE_READS = 4
-TRANSCRIPT_FIELDS = frozenset({'session_id', 'profile', 'subagent_id', 'cursor', 'limit', 'order', 'inline_images'})
+TRANSCRIPT_FIELDS = frozenset({'session_id', 'profile', 'subagent_id', 'cursor', 'limit', 'order', 'inline_images', 'view'})
 
 
 def handlers(connection):
@@ -301,27 +302,12 @@ def _bounded(message, budget):
         chars //= 2
 
 
-def _call_uids(calls, uids):
-    """Each call's own durable uid, in order: ``tool_call_uids`` maps a provider id to its uid, or to a list
-    of uids, one per occurrence, when folded turns repeat the id in one row (``index_tool_call_uids``)."""
-    from agent.message_sanitization import coalesce_tool_call_id
-    seen, out = {}, []
-    for call in calls:
-        call_id = coalesce_tool_call_id(call)
-        uid = uids.get(call_id) if isinstance(uids, dict) else None
-        if isinstance(uid, list):
-            nth = seen[call_id] = seen.get(call_id, -1) + 1
-            uid = uid[nth] if nth < len(uid) else None
-        out.append(uid if isinstance(uid, str) and uid else None)
-    return out
-
-
 def _paired_call(calls, uids, result_id, result_uid):
     """The call of *calls* (one stored row) that a result with *result_id* / *result_uid* answers: the one
     whose own uid it carries, else (a result without a uid) the row's last call naming its id."""
-    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+    from session_rules.turns import ordered_tool_call_uids, tool_call_id_variants, tool_result_id_variants
     variants = set(tool_result_id_variants(result_id))
-    matches = [(call, uid) for call, uid in zip(calls, _call_uids(calls, uids))
+    matches = [(call, uid) for call, uid in zip(calls, ordered_tool_call_uids(calls, uids))
                if variants & set(tool_call_id_variants(call))]
     if result_uid:
         return next((call for call, uid in matches if uid == result_uid), None)
@@ -375,21 +361,38 @@ def _entries(rows, handoffs, chosen):
             for index, slot in sorted(chosen)]
 
 
-def read_page(store, target, order, after, limit, *, profile_home, inline_images=False, lineage=None, whole=None):
+def _turn_before(store, target, rows, keys, lineage, whole):
+    """The audience of the turn a Home window starts inside: that of the nearest opening row before it."""
+    while rows and opens(rows[0]) is None:
+        rows, keys, *_ = _window(store, target, True, keys[0], _TOOL_RUN, lineage, whole)
+        if found := next((audience for row in reversed(rows) if (audience := opens(row))), None):
+            return found
+    return MAIN
+
+
+def read_page(store, target, order, after, limit, *, profile_home, inline_images=False, lineage=None, whole=None, view=None):
     """``(projected rows, next key, through)`` of one page, the rows in display order either way;
     *through* is the highest stored row id the page read. At most *limit* rows, handoff rows included,
     plus the tool results that stay with their call. A window whose rows all project to nothing (hidden
     scaffolding) is read past, so an empty page is the end. *whole*: ``_whole_lineage``, decided here
-    when None."""
+    when None. *view*: only Home's rows of that audience (``gateway/conclave.py``); the others are read past
+    and take no place on the page."""
     from gateway.session_controls import display_projection
+    from gateway.session_home import is_home
     latest = order == 'latest'
-    count = limit + _TOOL_RUN
+    count = limit + _TOOL_RUN if view is None else MAX_PAGE_ROWS + _TOOL_RUN
+    home = is_home(store, target)
     lineage = lineage or store.lineage.resume_lineage_ids(target)
-    through = 0
+    through, page = 0, []
     while True:
         rows, keys, beyond, edge, segments, earlier = _window(store, target, latest, after, count, lineage, whole)
+        if home and rows:
+            rows = annotate(store, rows, _turn_before(store, target, rows, keys, lineage, whole))
         handoffs = page_handoffs(store, rows, segments, earlier)
         items = _items(rows, keys, handoffs, latest, after)
+        if view is not None:
+            items = [(index, slot) for index, slot in items if view == (
+                rows[index].get('audience', MAIN) if slot == len(handoffs[index]) else MAIN)]
         roles = [rows[index].get('role') if slot == len(handoffs[index]) else ROW_KIND_COMPACTION
                  for index, slot in items]
 
@@ -398,7 +401,7 @@ def read_page(store, target, order, after, limit, *, profile_home, inline_images
             shown = [row for kind, row in entries if kind == ROW_KIND_MESSAGE]
             return project_entries(entries, lambda marked: display_projection(
                 _call_context(store, shown, segments) + marked, profile_home, image_urls=inline_images))
-        projected, taken = _fit(project, roles, latest, _take(roles, latest, limit))
+        projected, taken = _fit(project, roles, latest, _take(roles, latest, limit - len(page)))
         through = max([through, *(rows[index]['_row_id'] for index, _ in items[:taken]
                                   if isinstance(rows[index].get('_row_id'), int))])
         if taken < len(items):
@@ -410,8 +413,13 @@ def read_page(store, target, order, after, limit, *, profile_home, inline_images
             # so a caught-up reader keeps a cursor to poll from.
             next_key = (edge if beyond else None) if latest else (edge if edge is not None else after)
             more = beyond
-        if projected or not more:
-            return projected, next_key, through
+            if view is not None:  # the other view's rows were read past: the cursor vouches for them too
+                through = max([through, *(row['_row_id'] for row in rows if isinstance(row.get('_row_id'), int))])
+        page = projected + page if latest else page + projected
+        # A view's rows can be sparse in a window: fill the page, but never past a second page's bytes.
+        full = view is None or len(page) >= limit or len(json.dumps(page)) >= PAGE_BYTES // 2
+        if not more or (page and full):
+            return page, next_key, through
         after = next_key
 
 
@@ -482,30 +490,33 @@ def _unproven(store, target, lineage, order, limit, result, whole, page):
     return rows, key, (target, through, _UNPROVEN_STATE), True, whole
 
 
-def read_transcript(store, target, lineage, binding, held, limit, *, profile_home, inline_images):
+def read_transcript(store, target, lineage, binding, held, limit, *, profile_home, inline_images, view=None):
     """The reply fields ``rows``, ``next_cursor`` and ``reset`` of one page of physical *target*."""
     rows, key, poll, reset, whole = _poll(store, target, lineage, binding[2], held, limit,
-                                          profile_home=profile_home, inline_images=inline_images)
+                                          profile_home=profile_home, inline_images=inline_images, view=view)
     next_cursor = _encode_cursor(binding, key, poll, whole) if key is not None or binding[2] == 'oldest' else None
     return {'rows': rows, 'next_cursor': next_cursor, 'reset': reset}
 
 
 def _transcript_params(params):
-    """``(limit, order, inline_images, subagent_id, cursor)`` of a valid request."""
+    """``(limit, order, inline_images, subagent_id, cursor, view)`` of a valid request."""
     if set(params) - TRANSCRIPT_FIELDS or not isinstance(params.get('session_id'), str) or not params['session_id']:
         raise AuthorityRefusal('invalid_params')
     limit, cursor, subagent_id = params.get('limit', 100), params.get('cursor'), params.get('subagent_id')
     order, inline_images = params.get('order', 'oldest'), params.get('inline_images', False)
+    view = params.get('view')
     if (type(limit) is not int or not 1 <= limit <= MAX_PAGE_ROWS or not isinstance(cursor, (str, type(None)))
             or order not in ('oldest', 'latest') or type(inline_images) is not bool
-            or not (subagent_id is None or (isinstance(subagent_id, str) and subagent_id))):
+            or not (subagent_id is None or (isinstance(subagent_id, str) and subagent_id))
+            or view not in (None, MAIN, CONCLAVE) or (view is not None and subagent_id is not None)):
         raise AuthorityRefusal('invalid_params')
-    return limit, order, inline_images, subagent_id, cursor
+    return limit, order, inline_images, subagent_id, cursor, view
 
 
 async def transcript(connection, ref, params):
-    limit, order, inline_images, subagent_id, cursor = _transcript_params(params)
-    binding = (ref.session_id, subagent_id, order)
+    limit, order, inline_images, subagent_id, cursor, view = _transcript_params(params)
+    # A cursor belongs to its view: the two page separately.
+    binding = (ref.session_id if view is None else [ref.session_id, view], subagent_id, order)
     held = None if cursor is None else _decode_cursor(cursor, binding)
     if subagent_id is not None:
         from gateway.session_transcript_subagent import subagent_transcript
@@ -517,5 +528,5 @@ async def transcript(connection, ref, params):
         store = authority_persistence(authority)
         return {'session_id': ref.session_id, **read_transcript(
             store, target, store.lineage.resume_lineage_ids(target), binding, held, limit,
-            profile_home=authority.profile_id, inline_images=inline_images)}
+            profile_home=authority.profile_id, inline_images=inline_images, view=view)}
     return await asyncio.to_thread(read)

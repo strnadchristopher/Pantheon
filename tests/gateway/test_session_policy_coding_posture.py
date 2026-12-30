@@ -4,7 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-FOCUS = {'agent': {'coding_context': 'focus'}, 'platform_toolsets': {'cli': ['terminal'], 'acp': ['terminal']}}
+# Bundled plugin toolsets are on by default until a platform has saved them as known.
+BUNDLED = ['compute', 'hermes_genui', 'hermes_genui_assistant', 'hermes_genui_ideas', 'hermes_reports']
+FOCUS = {'agent': {'coding_context': 'focus'}, 'platform_toolsets': {'cli': ['terminal'], 'acp': ['terminal']},
+         'known_plugin_toolsets': {'cli': BUNDLED, 'acp': BUNDLED}}
 
 
 def create(params, config, **kwargs):

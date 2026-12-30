@@ -124,7 +124,7 @@ class TestParallelDelegateTaskBatching:
         with (
             patch("agent.tool_executor._ConcurrentBatch", _CaptureBatch),
             patch("agent.tool_executor._start_quiet_tool_spinner", return_value=None),
-            patch("agent.tool_executor._append_batch_results", return_value=True),
+            patch("agent.tool_executor.ConcurrentBatchLanding.finish", return_value=True),
             patch("agent.tool_executor._finalize_tool_batch", return_value=None),
         ):
             execute_tool_calls_concurrent(agent, assistant_msg, messages, "task-1")

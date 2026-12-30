@@ -970,6 +970,39 @@ def test_unsearchable_group_and_fanout_skip_for_nameless_subject():
 
 # --- review fixes: nameless emails, dnc scope/decline, defunct brokers, focus-phone edges ---
 
+def test_send_email_never_sends_what_it_cannot_record():
+    """An unrecordable send leaves no trace, so the retry would email the broker again."""
+    with temp_env():
+        sid = _run(["intake", "--full-name", "Jane Q. Public",
+                    "--email", "jane@example.com", "--consent"])["subject_id"]
+        config.save_config({**config.DEFAULT_CONFIG, "email_mode": "programmatic"})
+        send = ["send-email", sid, "spokeo", "--kind", "generic", "--listing", "https://www.spokeo.com/x"]
+        sent = []
+        with _mock.patch.object(emailer, "send", lambda *a, **k: sent.append(a) or {"sent": True}):
+            for state in ("new", "blocked"):
+                if state != "new":
+                    _run(["record", sid, "spokeo", state])
+                try:
+                    _run(send)
+                except SystemExit as e:
+                    assert state in str(e)
+                else:
+                    raise AssertionError(f"send-email must refuse a {state!r} case")
+            assert sent == []
+            assert not ledger.get_case(sid, "spokeo").get("disclosure_log")
+
+            _run(["record", sid, "spokeo", "found", "--found", "true"])
+            assert _run(send)["state"] == "submitted"
+            assert _run(send)["skipped"] is True
+            assert len(sent) == 1
+
+            # --force re-sends an in-flight request and leaves the case where it was.
+            for state in ("verification_pending", "awaiting_processing"):
+                _run(["record", sid, "spokeo", state])
+                assert _run([*send, "--force"])["state"] == state
+            assert len(sent) == 3
+
+
 def test_email_requests_refuse_nameless_subject():
     """A nameless subject must never render/send a legal email that says 'None'."""
     with temp_env():

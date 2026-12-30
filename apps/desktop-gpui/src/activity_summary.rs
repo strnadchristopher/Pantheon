@@ -1,7 +1,7 @@
 //! Public, human summaries of what the agent is doing: "Reading the Home
 //! directory" instead of `ls ~`.
 //!
-//! These lines are shown in the transcript, on the Thrall cards above the
+//! These lines are shown in the transcript, on the subagent cards above the
 //! composer and (spoken) in voice mode, so they follow one rule: describe the
 //! *kind* of work and, at most, a short safe name. Raw commands, arguments,
 //! URLs with paths or queries, file contents, reasoning text and anything
@@ -118,6 +118,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Looking at", "Looked at", "Look at"),
     ("Generating", "Generated", "Generate"),
     ("Sending", "Sent", "Send"),
+    ("Messaging", "Messaged", "Message"),
     ("Connecting to", "Connected to", "Connect to"),
     ("Committing", "Committed", "Commit"),
     ("Pushing", "Pushed", "Push"),
@@ -246,10 +247,10 @@ pub fn tool(name: &str, args: &Value) -> Summary {
             _ => Summary::new("Using", "the computer"),
         },
         "delegate_task" | "subagent" | "task" | "spawn_agent" => match action {
-            "list" => Summary::new("Checking", "Thralls"),
-            "stop" => Summary::new("Stopping", "a Thrall"),
-            "steer" => Summary::new("Sending", "a note to a Thrall"),
-            _ => Summary::new("Handing off", "work to a Thrall"),
+            "list" => Summary::new("Checking", "subagents"),
+            "stop" => Summary::new("Stopping", "a subagent"),
+            "steer" => Summary::new("Sending", "a note to a subagent"),
+            _ => Summary::new("Handing off", "work to a subagent"),
         },
         "todo" | "todo_write" | "todo_list" | "update_plan" | "todos" => {
             Summary::new("Planning", "next steps")
@@ -284,9 +285,9 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         "focus_pane" => Summary::new("Switching", "panes"),
         "read_window_below" => Summary::new("Reading", "the window below"),
         "cronjob" | "cronjob_manage" | "schedule" | "routine" => match action {
-            "list" | "get" | "status" => Summary::new("Checking", "routines"),
-            "remove" | "delete" => Summary::new("Removing", "a routine"),
-            _ => Summary::new("Scheduling", "a routine"),
+            "list" | "get" | "status" => Summary::new("Checking", "jobs"),
+            "remove" | "delete" => Summary::new("Removing", "a job"),
+            _ => Summary::new("Scheduling", "a job"),
         },
         "mixture_of_agents" | "moa" => Summary::new("Asking", "other models"),
         "set_theme" => Summary::new("Updating", "the theme"),
@@ -294,6 +295,9 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         "gui_tour" => Summary::new("Showing", "you around"),
         "desktop_preview" | "drive_preview" | "annotate_preview" | "open_preview" => {
             Summary::new("Opening", "a preview")
+        }
+        "desktop_project" if args["action"] == "message" => {
+            Summary::new("Messaging", "another agent")
         }
         "desktop_project" => Summary::new("Updating", "the project"),
         "manage_connections" => Summary::new("Checking", "connections"),
@@ -734,7 +738,6 @@ fn takes_value(program: &str) -> &'static [&'static str] {
             "--test",
         ],
         "npm" | "pnpm" | "yarn" => &["--prefix", "-C", "--filter", "-w", "--workspace"],
-        "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "ping" => &["-c", "-i", "-W", "-w", "-s", "-t", "-I"],
         _ => &[],
     }
@@ -818,14 +821,7 @@ fn copy(operands: &[&str]) -> Summary {
             }),
         );
     }
-    Summary::new("Copying", sources_or_files(sources))
-}
-
-fn sources_or_files(sources: &[&str]) -> String {
-    match sources {
-        [one] => place(one),
-        _ => "files".into(),
-    }
+    Summary::new("Copying", one_or_many(sources, false))
 }
 
 /// `ssh host cmd…`: the remote command, described by the same rules, on
@@ -1322,13 +1318,9 @@ mod tests {
             (
                 "cronjob_manage",
                 json!({"action": "create", "prompt": "x"}),
-                "Scheduling a routine",
+                "Scheduling a job",
             ),
-            (
-                "cronjob_manage",
-                json!({"action": "list"}),
-                "Checking routines",
-            ),
+            ("cronjob_manage", json!({"action": "list"}), "Checking jobs"),
             (
                 "skill_view",
                 json!({"name": "github-pr"}),
@@ -1364,12 +1356,18 @@ mod tests {
             (
                 "delegate_task",
                 json!({"goal": "do the private thing"}),
-                "Handing off work to a Thrall",
+                "Handing off work to a subagent",
             ),
             (
                 "tool_call",
                 json!({"name": "read_file", "arguments": {"path": "src/lib.rs"}}),
                 "Reading lib.rs",
+            ),
+            (
+                "tool_call",
+                json!({"calls": [{"name": "desktop_project",
+                    "arguments": {"action": "message", "name": "Ben", "text": "private"}}]}),
+                "Messaging another agent",
             ),
             (
                 "tool_call",

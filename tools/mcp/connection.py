@@ -11,9 +11,10 @@ import logging
 import os
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from uuid import uuid4
 
 import psutil
 
@@ -830,7 +831,7 @@ class MCPServerTask:
             if _errors._is_auth_error(root):
                 detail = (
                     f"authentication, parking until credentials change; re-authenticate with "
-                    f"`hermes mcp login {self.name}`"
+                    f"`pantheon mcp login {self.name}`"
                 )
             elif isinstance(root, _errors.McpCredentialsRejectedError):
                 detail = "connection: credentials rejected, parking until they change"
@@ -852,7 +853,7 @@ class MCPServerTask:
                 logger.warning(
                     "MCP server '%s' failed initial connection after %d attempts and is marked single_instance; "
                     "another process likely holds its resource, parking quietly "
-                    "(no self-probe; an explicit `hermes mcp` refresh or reconnect revives it): %s: %s",
+                    "(no self-probe; an explicit `pantheon mcp` refresh or reconnect revives it): %s: %s",
                     self.name,
                     _models._MAX_INITIAL_CONNECT_RETRIES,
                     type(root).__name__,
@@ -1228,8 +1229,10 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        spawn_id = uuid4().hex
         server_params = StdioServerParameters(
-            command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
+            command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
+            cwd=stdio_cwd, encoding_error_handler="replace",
         )
         try:
             from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
@@ -1237,13 +1240,15 @@ class MCPServerTask:
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
         try:
-            async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+            async with AsyncExitStack() as transport:
+                pids_before = _lifecycle._snapshot_child_pids()
+                read_stream, write_stream = await transport.enter_async_context(
+                    stdio_client(server_params, errlog=stderr.sink))
+                new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
@@ -1428,11 +1433,11 @@ def _sdk_unavailable_error(server_name: str) -> ImportError:
         return ImportError(
             f"MCP server '{server_name}' requires the 'mcp' Python SDK, but importing it "
             f"failed ({_MCP_SDK_IMPORT_ERROR}). It is retried on the next connect; if this persists, "
-            "run `hermes pm repair`."
+            "run `pantheon pm repair`."
         )
     return ImportError(
         f"MCP server '{server_name}' requires the 'mcp' Python SDK, but it is not "
-        "installed. Run `hermes setup` to install MCP support, then retry."
+        "installed. Run `pantheon setup` to install MCP support, then retry."
     )
 
 

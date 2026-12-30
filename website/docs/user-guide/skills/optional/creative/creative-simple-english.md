@@ -14,7 +14,7 @@ Rewrite text to ASD-STE100 Simplified Technical English.
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/creative/simple-english` |
+| Source | Optional — install with `pantheon skills install official/creative/simple-english` |
 | Path | `optional-skills/creative/simple-english` |
 | Version | `1.2.0` |
 | Author | AminBlg (https://github.com/AminBlg/SimpleEnglish), ported by Hermes Agent |

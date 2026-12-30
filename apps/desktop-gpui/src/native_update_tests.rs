@@ -471,6 +471,97 @@ fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Answer connection `n` with `reply(n, range offset)`: a head, a body, and whether to then hold
+/// the connection open without sending the rest.
+fn serve_with(
+    reply: impl Fn(usize, Option<usize>) -> (String, Vec<u8>, bool) + Send + 'static,
+) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for (n, stream) in listener.incoming().flatten().enumerate() {
+            let mut stream = stream;
+            let mut request = [0; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let offset = String::from_utf8_lossy(&request[..read])
+                .to_lowercase()
+                .split_once("range: bytes=")
+                .and_then(|(_, rest)| rest.split_once('-')?.0.parse().ok());
+            let (head, body, hold) = reply(n, offset);
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+            if hold {
+                held.push(stream);
+            }
+        }
+    });
+    format!("http://127.0.0.1:{port}/native.tar.gz")
+}
+
+/// One bad connection used to hold the updater at Downloading for up to ten minutes.
+#[cfg(unix)]
+#[test]
+fn a_stalled_download_reconnects_and_a_dead_one_fails() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Server {
+        Resumes,
+        IgnoresRange,
+        NeverMoves,
+    }
+    let (build, commit) = ("20261208.1200-aaaaaaaaaaaa", COMMIT);
+    let files = payload(build, commit, b"one");
+    let refs: Vec<(&str, &[u8], u32)> = files
+        .iter()
+        .map(|(n, d, m)| (*n, d.as_slice(), *m))
+        .collect();
+    let archive = tar_gz(&refs);
+    for server in [Server::Resumes, Server::IgnoresRange, Server::NeverMoves] {
+        let root = temp("stalled");
+        let mut release = linux_release(build, commit, &files, false);
+        let body = archive.clone();
+        release.asset.as_mut().unwrap().url = serve_with(move |n, offset| {
+            let total = body.len();
+            let whole = format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n");
+            match (server, offset) {
+                (Server::NeverMoves, _) => (whole, Vec::new(), true),
+                _ if n == 0 => (whole, body[..total / 2].to_vec(), true),
+                (Server::Resumes, Some(from)) => (
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{total}\r\n\r\n",
+                        total - from,
+                        total - 1
+                    ),
+                    body[from..].to_vec(),
+                    false,
+                ),
+                (Server::Resumes, None) => panic!("the retry must resume"),
+                (Server::IgnoresRange, _) => (whole, body.clone(), false),
+            }
+        });
+        // The caller must hear back; before, it sat on the first connection.
+        let (done, result) = std::sync::mpsc::channel();
+        let target = root.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(apply_in(&target, Platform::Linux, &release).map(drop));
+        });
+        let result = result
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{server:?}: still downloading"));
+        if server == Server::NeverMoves {
+            assert_eq!(result.unwrap_err(), download::STALLED);
+            assert!(!root.join("current").exists());
+        } else {
+            result.unwrap_or_else(|error| panic!("{server:?}: {error}"));
+            assert_eq!(
+                fs::read(root.join("current/hermes-desktop-gpui")).unwrap(),
+                b"one"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// The Updates bar shows only stages that really started, and a failed preparation leaves no
 /// staging tree and no held lock behind.
 #[cfg(unix)]
@@ -484,7 +575,7 @@ fn preparation_reports_real_stages_and_cleans_up_after_failure() {
         let report = |phase: Phase| seen.lock().unwrap().push(phase);
         report(Phase::Downloading);
         prepare_staged_with(&root, Platform::Linux, release, |r, p, s, u, release| {
-            prepare_payload(r, p, s, u, release, &report)
+            prepare_payload(r, p, s, u, release, &report, &|_| {})
         })
     };
     let stages = |root: &Path| {

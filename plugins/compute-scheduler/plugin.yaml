@@ -1,0 +1,19 @@
+manifest_version: 2
+name: compute-scheduler
+label: Compute
+version: "0.1.0"
+description: >-
+  Agents queue work for the user's computer; it runs inside the hours that computer is free, and a watcher checks that
+  every job starts, makes progress and finishes. Shows the queue and the free hours in a pane.
+author: Christopher Strnad (Pantheon fork)
+license: MIT
+tags: [desktop, scheduling, compute]
+requires_hermes: ">=0.20.3"
+provides_tools: [compute_queue]
+native_ui:
+  version: 1
+  entry: ui.py
+  poll_interval: 10
+  contributions:
+    - {id: pane, title: Compute, area: Pane}
+    - {id: open, title: Open Compute queue, area: Command, open: {surface: pane, pane: true}}

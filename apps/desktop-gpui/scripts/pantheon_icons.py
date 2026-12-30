@@ -123,6 +123,7 @@ ICONS = {
     "layout-master": FRAME + '<path d="M9 2.5v11M9 8h5"/>',
     "layout-dwindle": FRAME + '<path d="M7.5 2.5v11M7.5 8H14M10.75 8v5.5"/>',
     "layout-columns": FRAME + '<path d="M6 2.5v11M10 2.5v11"/>',
+    "split": FRAME + '<path d="M8 2.5v11"/>',
     "sidebar-left": FRAME + '<path d="M6 2.5v11"/>',
     "sidebar-right": FRAME + '<path d="M10 2.5v11"/>',
     "sidebar-collapse": FRAME + '<path d="M6 2.5v11M11 6L9 8l2 2"/>',

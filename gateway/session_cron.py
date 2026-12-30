@@ -6,6 +6,7 @@ The ordinary admission ledger owns execution; the scheduler owns final delivery.
 import asyncio
 from contextvars import ContextVar
 from dataclasses import asdict, replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -88,6 +89,14 @@ def bind_execution(authority, session_id, job_id, execution_id):
     """Bind this context's cron admission ``(authority, session_id, job_id, execution_id)``, the
     layout ``current_execution()`` readers index; returns the ``ContextVar`` reset token."""
     return _execution.set((authority, session_id, job_id, execution_id))
+
+
+def frozen_job(authority, session_id):
+    """The job a scheduled run was admitted with, or None for any other chat."""
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    policy = local_adapter_map(authority)[Platform.LOCAL].policies.get(session_id)
+    return json.loads(policy.request_json)['cron_job'] if policy is not None and policy.source == 'cron' else None
 
 
 def _actor(authority, actor):
@@ -181,6 +190,16 @@ async def operation(authority, name, params, actor=None):
         from gateway.owner_identity import same_owner
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
         if row is None:
+            # ``consumes_prepared``: this owner reads gate output a firer forwards on the admission
+            # journal (cron/scheduler_pregate.py) AND sees that firer's journal: it echoes the
+            # nonce the firer just wrote beside it, so a remote owner (or a stale marker) never matches.
+            from cron.scheduler_authority import journal_path
+            try:
+                nonce = journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').read_text(encoding='utf-8-sig')
+            except OSError:
+                nonce = ''
+            if nonce:
+                return {'status': 'missing', 'result': None, 'consumes_prepared': nonce}
             return {'status': 'missing', 'result': None}
         state = await operation(authority, 'status', {'session_id': sid, 'admission_id': row.admission_id}, actor)
         from gateway.session_local_recovery import restore_local_session
@@ -201,7 +220,6 @@ async def operation(authority, name, params, actor=None):
         # The job id, jobs file and gateway config belong to the OWNING profile.
         with owner_scope(authority):
             ref, request_id = _create(authority, actor, params)
-        from functools import partial
         from gateway.session_runtime_workers import tracked_write
         if isinstance(ref, dict):
             # The creation commit waits on the writer off the owner loop, like session.create (N50).
@@ -292,6 +310,7 @@ def _run_identified(run_job, job, execution_id, **kwargs):
 
 async def execute(authority, ref, row, policy):
     from cron.scheduler import run_job
+    from gateway import session_checkin
     from gateway.run import _profile_runtime_scope
     data = json.loads(policy.request_json)
     if (row['payload'] != {'text': data['extra_prompt'] or ''}
@@ -321,7 +340,8 @@ async def execute(authority, ref, row, policy):
             # The forwarded ``cron.cancel`` carries no reason, so the operator's marker is read here
             # first: a stopped agent run reports "cancelled on request", not a lost fire claim.
             stop = _CombinedCancelEvent(CancelRequest(execution_id), cancel)
-            result = await asyncio.to_thread(_run_identified, run_job, job, execution_id,
+            result = await asyncio.to_thread(_run_identified, partial(session_checkin.run, authority, ref.session_id, run_job),
+                                             job, execution_id,
                                              extra_prompt=data['extra_prompt'], cancel_event=stop)
         # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the
         # firing scheduler's bookkeeping reads them off its own dict, so they ride the result.

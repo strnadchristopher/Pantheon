@@ -46,6 +46,7 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setattr(version_info, "get_code_identity", lambda: running)
     spawned = []
     monkeypatch.setattr(update, "_spawn", lambda *args: spawned.append(args))
+    monkeypatch.setattr(update, "cutover_problem", lambda: None)
     return root, feed, spawned, running
 
 
@@ -87,6 +88,23 @@ async def test_check_only_reports_and_the_click_downloads_once(client, backend, 
     # Staged and selected: another click is Restart needed, not another download.
     assert (await client.post(STAGE, json={"channel": "beta", "build": build})).json()["ok"] is True
     assert len(spawned) == 1
+
+
+@pytest.mark.parametrize("behind, command, failed", [
+    (2, "pantheon update", False), (0, None, False), (None, None, True),
+])
+@pytest.mark.anyio
+async def test_a_checkout_without_services_is_never_offered_a_release_it_cannot_start(
+        client, backend, monkeypatch, behind, command, failed):
+    from hermes_cli import config, source_check
+
+    monkeypatch.setattr(update, "cutover_problem", lambda: "no user services")
+    monkeypatch.setattr(config, "detect_install_method", lambda *_: "git")
+    monkeypatch.setattr(source_check, "check_for_updates", lambda **_: {"behind": behind})
+    for stage in ("false", "true"):
+        status = (await client.get(CHECK, params={"channel": "stable", "stage": stage})).json()
+        assert (status["available"], status["terminal_command"], status["check_failed"]) == (None, command, failed)
+    assert backend[2] == []
 
 
 @pytest.mark.anyio

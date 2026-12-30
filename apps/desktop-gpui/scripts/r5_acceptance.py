@@ -328,19 +328,15 @@ def session_list(window, out):
     window.wait(lambda f: {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[gimme]["project"] == "Gimme",
                 "the chosen project did not show at once")
     shot(window, out, "sidebar-dark")
-    # Opening an unread chat marks it read (focused window, visible tile) and files it under Active.
+    # Opening an unread chat marks it read (focused window, visible tile) and marks its row open.
     window.click(f"stored:{unread}")
     window.wait(lambda f: f["state"].get("session") == unread, "unread chat did not open")
     window.wait(lambda f: not {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[unread]["unread"],
                 "an open chat in a focused window stayed unread")
-    frame = window.wait(lambda f: "group-Active" in f["anchors"], "no Active group for the open chat")
-    anchors = frame["anchors"]
-    if "group-Today" in anchors:
-        require(apply_rect(anchors["group-Active"])[1] < apply_rect(anchors["group-Today"])[1],
-                "Active is not above Today")
-    if "group-Pinned" in anchors:
-        require(apply_rect(anchors["group-Pinned"])[1] < apply_rect(anchors["group-Active"])[1],
-                "Pinned is not above Active")
+    window.ids.move(0, 0)  # a hovered row shows its actions over the mark
+    frame = window.wait(lambda f: f"open-here:{unread}" in f["anchors"], "the open chat's row has no mark")
+    require("group-Active" not in frame["anchors"] and "group-Pinned" not in frame["anchors"],
+            "the sidebar still has an Active or Pinned group")
     shot(window, out, "sidebar-active")
 
     # The menu: Rename inline.
@@ -657,11 +653,11 @@ def auto_enhance(window, out):
 @step
 def looks(window, out):
     """Glass, light and a narrow window with the round 5 labels."""
-    from shell_acceptance import reset_journey_chat, rightbar_theme, set_appearance
+    from shell_acceptance import reset_journey_chat, set_appearance, walglass_theme
     gimme = visible_row(window, lambda row: row["project"] is not None, "no project row to show")
     window.click(f"stored:{gimme}")
     window.wait(lambda f: f["state"].get("session") == gimme, "project chat did not open")
-    rightbar_theme(window, out, True)
+    walglass_theme(window, out, True)
     shot(window, out, "glass")
     set_appearance(window, "Light", False)
     shot(window, out, "light")
@@ -711,8 +707,7 @@ def footer_chips(window, out):
     time.sleep(0.4)
     frame = window.read()
     key = frame["state"]["navigationTabs"][0]["key"]
-    for name, expected in (("show-sidebar", "Show sidebar"), (f"tile-close-{key}", "Close chat"),
-                           ("rightbar-toggle", "Show right sidebar")):
+    for name, expected in (("show-sidebar", "Show sidebar"), (f"tile-close-{key}", "Close chat")):
         control = record(frame, name)
         require((control["ax"] or {}).get("name") == expected, f"{name} is announced as {control['ax']}")
         require(min(control["size"]) >= 24, f"{name} is only {control['size']}")
@@ -738,12 +733,8 @@ def clear_tiles(window):
 
 
 def journey(window, out, log):
-    FLAGS["dir"] = str(Path(log).parent)
     print("r5 journey starts at " + time.strftime("%H:%M:%S"), flush=True)
-    for name, function in STEPS.items():
-        started = time.monotonic()
-        function(window, out)
-        print(f"r5 {name}: {time.monotonic() - started:.1f}s", flush=True)
+    focused(window, out, log, "1")
 
 
 def focused(window, out, log, names):

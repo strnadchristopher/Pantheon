@@ -14,7 +14,9 @@ from persistence.authority.admissions import (
 )
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
-from session_rules.automation import folded_payload
+from session_rules.automation import admits_identity, folded_payload
+
+from .._schema_ddl import WEBHOOK_CHAT_ID_SQL, WEBHOOK_INGRESS_SQL
 
 from ._runtime import (
     ADMISSION_PREFIX,
@@ -262,7 +264,9 @@ def match_admissions(holder, *, request_id=None, admission_id=None, principal_id
     given = [(column, value) for column, value in (('principal_id', principal_id), ('target_session_id', session_id),
                                                    ('request_id', request_id), ('admission_id', admission_id))
              if value is not None]
-    where = ' AND '.join(f'{column}=?' for column, _ in given)
+    # The unary ``+`` sends a request id to its own index: by target the planner would walk the whole conversation.
+    where = ' AND '.join(f"{'+' if column == 'target_session_id' and request_id is not None else ''}{column}=?"
+                         for column, _ in given)
     with holder._read_ctx() as conn:
         rows = [_row(row) for row in conn.execute(
             'SELECT * FROM session_admissions' + (' WHERE ' + where if where else '') + ' ORDER BY seq',
@@ -271,6 +275,27 @@ def match_admissions(holder, *, request_id=None, admission_id=None, principal_id
             rows.extend(_row(row) for row in terminal_api_admissions(conn, request_id)
                         if all(row[column] == value for column, value in given))
     return rows
+
+
+def _stored_spellings(text):
+    """How ``text`` can stand inside a stored payload (``_sqlite_payload_json``): as is, or, in a payload holding a
+    surrogate, with every non-ASCII character escaped. SQLite cannot bind a surrogate, so only the latter then."""
+    spellings = {json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    return sorted(s for s in spellings if s.isascii() or not any('\ud800' <= c <= '\udfff' for c in s))
+
+
+def admitting(holder, *, session_id, identity):
+    """The first row of ``session_id`` whose automation descriptor admits ``identity``. SQLite looks for the identity's
+    text in the producers' own rows and returns only those holding it; the descriptor decides. The unary ``+`` keeps
+    the planner on the unique (principal, target, request) index: by target it would fetch every input of the
+    conversation from the table to read its principal."""
+    spellings = _stored_spellings(identity)
+    with holder._read_ctx() as conn:
+        rows = conn.execute(
+            "SELECT * FROM session_admissions WHERE principal_id>='automation:' AND principal_id<'automation;' "
+            f"AND +target_session_id=? AND ({' OR '.join(['instr(payload_json,?)'] * len(spellings))}) ORDER BY seq",
+            (session_id, *spellings)).fetchall()
+    return next((row for row in map(_row, rows) if admits_identity(row['payload'], identity)), None)
 
 
 def pending_targets(holder, *, statuses, principal_id=None):
@@ -321,10 +346,7 @@ def _busy(holder, session_id, target):
 def webhook_ingress_payloads(holder, chat_id):
     # Only the signed ingress admission carries the destination; later automation rows
     # (process/watch completions) on the same chat share its source but never compete.
-    query = """SELECT payload_json FROM session_admissions
-        WHERE json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
-          AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'
-          AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL"""
+    query = f"SELECT payload_json FROM session_admissions WHERE {WEBHOOK_CHAT_ID_SQL}=? AND {WEBHOOK_INGRESS_SQL}"
     return [json.loads(row['payload_json']) for row in holder._read_all(query, (chat_id,))]
 
 

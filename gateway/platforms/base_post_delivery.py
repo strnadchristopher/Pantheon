@@ -18,6 +18,12 @@ def turn_run_generation(event: Any) -> int | None:
     return generation if isinstance(generation, int) and not isinstance(generation, bool) else None
 
 
+def _split_post_delivery_entry(entry: Any) -> tuple[int | None, Any]:
+    """``(generation, callback)`` from a post-delivery slot; legacy bare callbacks have no
+    generation."""
+    return entry if isinstance(entry, tuple) and len(entry) == 2 else (None, entry)
+
+
 async def run_post_delivery_callback(callback: Any, timeout: float) -> None:
     """Run *callback* (a no-op when None): bounded, errors swallowed, so a stuck or failing callback
     never holds up the session whose reply it follows."""

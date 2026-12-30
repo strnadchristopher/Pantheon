@@ -2,6 +2,7 @@
 //! only this key. Admission is owned by Workspace, never by animation.
 use crate::{shell_widgets::reduced_motion, theme::Palette, ui::row, workspace::Tile};
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::sidebar_motion::ease_out;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 struct Face {
@@ -22,10 +23,6 @@ pub(crate) struct Strike {
     gather: bool,
     changed: Option<Instant>,
     from: f32,
-}
-
-fn ease(t: f32) -> f32 {
-    1. - (1. - t.clamp(0., 1.)).powi(3)
 }
 
 impl Strike {
@@ -54,7 +51,7 @@ impl Strike {
     fn progress(&self) -> f32 {
         let end = if self.gather { 1. } else { 0. };
         self.changed.map_or(end, |at| {
-            self.from + (end - self.from) * ease(at.elapsed().as_secs_f32() / 0.11)
+            self.from + (end - self.from) * ease_out(at.elapsed().as_secs_f32() / 0.11)
         })
     }
 }
@@ -114,7 +111,7 @@ impl Render for Strike {
         // Keep the hit target stationary. Only the surface seats and the arrow lifts.
         let inset = if pressed { 1. } else { 0. };
         let lift = if releasing {
-            16. * ease(age * 1.8)
+            16. * ease_out(age * 1.8)
         } else if motion && !pressed {
             charged
         } else {
@@ -171,7 +168,7 @@ impl Render for Strike {
             .child(face)
             .when(releasing, |bed| {
                 let travel = (f32::from(f.width.get()) - 2. * f.inset - 22.).max(0.);
-                let x = travel * ease(age);
+                let x = travel * ease_out(age);
                 let tail = x.min(148.);
                 let fade = (1. - age * age).max(0.);
                 bed.child(
@@ -201,10 +198,12 @@ impl Render for Strike {
 }
 #[cfg(test)]
 mod tests {
+    use super::ease_out;
+
     #[test]
     fn release_eases_out_then_stops() {
-        assert_eq!(super::ease(0.), 0.);
-        assert_eq!(super::ease(0.5), 0.875);
-        assert_eq!(super::ease(1.1), 1.);
+        assert_eq!(ease_out(0.), 0.);
+        assert_eq!(ease_out(0.5), 0.875);
+        assert_eq!(ease_out(1.1), 1.);
     }
 }

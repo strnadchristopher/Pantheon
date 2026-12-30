@@ -88,6 +88,8 @@ async def recover_probe(runner, adapter, source, peer):
     safe_source = replace(source, chat_id='recover-chat', thread_id='recover-thread')
     binding = (safe_sid, safe_source, adapter)
     initial = rows(authority, safe_sid)
+    follower_pending = any(r['request_id'] == 'unknown-follower' and r['status'] == 'queued'
+                           for r in rows(authority, blocked_sid))
     # Current authorization, not yesterday's accepted boolean, must gate claim.
     os.environ['TELEGRAM_ALLOWED_USERS'] = 'different-user'
     denied = await authority.recover_native_sessions([binding])
@@ -110,33 +112,55 @@ async def recover_probe(runner, adapter, source, peer):
     assert not peer.requests
     recovered = await authority.recover_native_sessions([binding, (blocked_sid, source, adapter)])
     already_completed = initial[0]['status'] == 'terminal'
-    assert recovered[blocked_sid] == ('ready' if already_completed else 'unknown_execution'), recovered
-    task = authority.sessions[safe_sid].task
-    if task is not None:
-        await asyncio.wait_for(task, 35)
+    # The chat's lost turn settles at recovery and is never replayed; its follower runs (#164405).
+    assert recovered[blocked_sid] == 'ready', recovered
+    for sid in (safe_sid, blocked_sid):
+        task = authority.sessions[sid].task
+        if task is not None:
+            await asyncio.wait_for(task, 35)
     safe = rows(authority, safe_sid)
     assert safe[0]['status'] == 'terminal' and safe[0]['outcome'] == 'completed', safe
     assert safe[0]['payload'] == before['safe'][0]['payload']
+    blocked = rows(authority, blocked_sid)
+    lost = next(r for r in blocked if r['request_id'] == 'crash-started')
+    assert (lost['status'], lost['outcome']) == ('terminal', 'interrupted'), lost
+    assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'terminal'
     assert authority.sessions[safe_sid].source.platform == source.platform
+    # The lost turn had no tool call pending: the safe row, its one continuation and the follower run.
+    assert len(peer.requests) == (0 if already_completed else 1) + 2 * follower_pending, peer.requests
+    # The lost turn is never replayed as new input; it reaches the model only as a marked continuation.
+    continued = [r['messages'][-1]['content'] for r in peer.requests
+                 if 'BLOCK_FIFO_CRASH' in json.dumps(r['messages'][-1])]
+    assert len(continued) == follower_pending and all('[System note:' in str(c) for c in continued), peer.requests
+    # Exact routing: each delivery goes to its own chat, never the other one.
+    chats = {'recover-chat': safe_source.chat_id, 'blocked': source.chat_id}
+    assert chats['recover-chat'] != chats['blocked']
+    assert all(d['chat_id'] in chats.values() for d in adapter.deliveries), adapter.deliveries
+    assert not any('restarted before it finished' in d['content'] for d in adapter.deliveries
+                   if d['chat_id'] == chats['recover-chat']), adapter.deliveries
+    assert not any('LOCAL_ACK' in d['content'] and 'RECOVER' in d['content'] for d in adapter.deliveries
+                   if d['chat_id'] == chats['blocked']), adapter.deliveries
     if not already_completed:
-        blocked = rows(authority, blocked_sid)
-        assert next(r for r in blocked if r['request_id'] == 'crash-started')['status'] == 'unknown'
-        assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'queued'
-        assert len(peer.requests) == 1, peer.requests
-        assert 'RECOVER_EXACTLY_ONCE' in json.dumps(peer.requests[0])
-        assert adapter.deliveries and all(d['chat_id'] == 'recover-chat' for d in adapter.deliveries)
-        assert any('LOCAL_ACK' in d['content'] for d in adapter.deliveries)
+        assert any('RECOVER_EXACTLY_ONCE' in json.dumps(r) for r in peer.requests)
+        assert any(d['chat_id'] == chats['recover-chat'] and 'LOCAL_ACK' in d['content'] for d in adapter.deliveries)
+    if follower_pending:
+        assert [r['outcome'] for r in blocked if r['request_id'].startswith('restart-resume:')] == ['completed'], blocked
+        # The chat gets the continuation's reply and then the follower's.
+        assert len([d for d in adapter.deliveries if d['chat_id'] == chats['blocked']
+                    and 'LOCAL_ACK' in d['content']]) == 2, adapter.deliveries
+    if not already_completed:
+        # The chat is not paused: a fresh message after the restart runs normally.
         await adapter.handle_message(MessageEvent(text='FRESH_AFTER_RESTART', source=source,
                                                   message_id='fresh-after-restart'))
-        await async_wait_until(lambda: all(r['status'] == 'terminal' for r in rows(authority, blocked_sid)),
-                               timeout=10, what='interrupted turn and both followers settled')
-        assert 'UNKNOWN_FOLLOWER' in json.dumps(peer.requests[1]['messages'][-1])
-        assert 'FRESH_AFTER_RESTART' in json.dumps(peer.requests[2]['messages'][-1])
+        await async_wait_until(lambda: any(r['request_id'] == 'fresh-after-restart' for r in rows(authority, blocked_sid))
+                               and all(r['status'] == 'terminal' for r in rows(authority, blocked_sid)),
+                               timeout=10, what='lost turn, both followers and the fresh message settled')
+        assert 'FRESH_AFTER_RESTART' in json.dumps(peer.requests[-1]['messages'][-1])
     blocked = {r['request_id']: r for r in rows(authority, blocked_sid)}
     assert blocked['crash-started']['outcome'] == 'interrupted'
     assert blocked['unknown-follower']['outcome'] == 'completed'
     assert blocked['fresh-after-restart']['outcome'] == 'completed'
-    assert len(peer.requests) == (0 if already_completed else 3), peer.requests
+    assert len(peer.requests) == (0 if already_completed else 1 + 2 * follower_pending + 1), peer.requests
     evidence = {'safe': safe, 'blocked': blocked, 'model_calls': len(peer.requests),
                 'deliveries': adapter.deliveries, 'recovery': recovered}
     Path(os.environ['HERMES_HOME'], 'recovery-receipt.json').write_text(json.dumps(evidence, indent=2))

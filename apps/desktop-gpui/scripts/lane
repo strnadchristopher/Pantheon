@@ -9,6 +9,7 @@
 #   lane accept [PARITY_*=1 ...]   headless UI journey; builds its own binary first
 #   lane build                     release build (packaging only; accept does not need it)
 #   lane fullshell | perf | pytest <paths>
+#                                  (check, test, build, accept and perf take --features=NAME)
 #   lane hosts                     load of every build machine, and which one would be picked
 #   lane red [check | --record]    which checks are red on beta too (scripts/beta-red owns the table)
 #
@@ -33,7 +34,8 @@ lane="${LANE_NAME:-$(basename "$here")}"
 cmd="${1:-help}"
 shift || true
 target="${LANE_TARGET:-linux-x86_64}"
-ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600 -o ConnectTimeout=4 -o BatchMode=yes)
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=4 -o BatchMode=yes)
 state="${XDG_CACHE_HOME:-$HOME/.cache}/pantheon-lane"
 mkdir -p "$state"
 

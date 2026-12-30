@@ -152,6 +152,9 @@ impl Layout {
                 };
                 let mut projection =
                     markdown::Projection::new(part, &parsed, key.caret, key.selection.clone());
+                if editor.masked && !empty {
+                    projection.mask();
+                }
                 if matches!(parsed.block, markdown::Block::Table) {
                     projection.align_table(&key.table_widths);
                 }
@@ -418,10 +421,6 @@ impl Layout {
             .unwrap_or_else(|i| i);
         line.start + line.projection.raw_index(display)
     }
-}
-
-pub(super) fn reduced_motion() -> bool {
-    crate::shell_widgets::reduced_motion()
 }
 
 /// Manual scroll survives idle paints. Only an explicit edit/navigation reveals

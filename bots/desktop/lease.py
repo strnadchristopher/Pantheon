@@ -11,7 +11,7 @@ tools consult it; a process the agent starts by hand against the published ``DIS
 (bot-screen.md, "Threat model"; #110040).
 
 Authority lives ON DISK, ``<HERMES_HOME>/bot-desktop/lease.json`` under an fcntl lock, because the
-processes that must agree do not share memory: ``hermes serve`` (viewer bridge), the messaging
+processes that must agree do not share memory: ``pantheon serve`` (viewer bridge), the messaging
 gateway, a CLI turn and isolated workers all drive the same display. Every read goes to the file;
 the in-process Condition only wakes local waiters early. ``epoch`` increments on every transition so
 an action admitted under one lease can tell that control changed underneath it.
@@ -52,6 +52,9 @@ class Lease:
     since: float = field(default_factory=time.time)
     reason: str = ""
     epoch: int = 0
+    # Which screen the human took (``browser_screen.DESKTOP`` / ``BROWSER``): control of one is not input to,
+    # nor a fence around, a browser on the other. "" (an unreadable lease) fences both.
+    screen: str = "desktop"
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -88,17 +91,17 @@ def _read(path: Path) -> Lease:
     except FileNotFoundError:
         return Lease()
     except OSError:
-        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file unreadable")
+        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file unreadable", screen="")
     try:
         data = json.loads(raw)
     except ValueError:
         data = None
     if not isinstance(data, dict) or data.get("holder") not in (AGENT, HUMAN):
-        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt")
+        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt", screen="")
     try:
         return Lease(**{k: v for k, v in data.items() if k in Lease.__dataclass_fields__})
     except TypeError:
-        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt")
+        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt", screen="")
 
 
 def _private_dir(path: Path) -> None:
@@ -187,16 +190,17 @@ def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool]) -> 
     return lease
 
 
-def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = "") -> Lease:
+def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = "",
+            screen: str = "desktop") -> Lease:
     """Human ``viewer_id`` takes control. Last writer wins: a second viewer evicts the first, and the
     RFB bridge closes the evicted socket so its UI drops to view-only."""
     def _m(lease: Lease) -> bool:
-        if lease.holder == HUMAN and lease.viewer_id == viewer_id:
+        if lease.holder == HUMAN and lease.viewer_id == viewer_id and lease.screen == screen:
             return False  # already theirs: no epoch bump, `since` and the reason on screen stay put
         # The agent's ask ("please log in to X") stays as the takeover reason: the human needs it
         # on screen WHILE they act, not only before they clicked Take over.
         lease.holder, lease.viewer_id, lease.since = HUMAN, viewer_id, time.time()
-        lease.reason = reason or ""
+        lease.reason, lease.screen = reason or "", screen
         return True
     return _transition(profile_key, _m)
 
@@ -235,16 +239,20 @@ def human_holds(profile_key: Optional[str] = None) -> bool:
     return get(profile_key).holder == HUMAN
 
 
-def viewer_may_send_input(viewer_id: str, *, profile_key: Optional[str] = None) -> bool:
-    lease = get(profile_key)
-    return lease.holder == HUMAN and lease.viewer_id == viewer_id
+def drives(lease: Lease, viewer_id: str, screen: str) -> bool:
+    return lease.holder == HUMAN and lease.viewer_id == viewer_id and lease.screen == screen
 
 
-def assert_agent_may_act(profile_key: Optional[str] = None) -> Lease:
+def viewer_may_send_input(viewer_id: str, *, profile_key: Optional[str] = None, screen: str = "desktop") -> bool:
+    return drives(get(profile_key), viewer_id, screen)
+
+
+def assert_agent_may_act(profile_key: Optional[str] = None, *, other_screen: Optional[str] = None) -> Lease:
     """The lease as of now, or ``HumanHasControl``. Callers keep the returned ``epoch`` and compare it
-    with ``get().epoch`` after an admitted action: a change means a human took over mid-flight."""
+    with ``get().epoch`` after an admitted action: a change means a human took over mid-flight.
+    ``other_screen``: a human on that screen does not stop this action, which happens on another one."""
     lease = get(profile_key)
-    if lease.holder == HUMAN:
+    if lease.holder == HUMAN and (other_screen is None or lease.screen != other_screen):
         raise HumanHasControl(
             "A human has taken over this desktop (they may be entering a credential). Screen actions and "
             "captures are refused until they hand control back. Tell the user what you need in your reply.")

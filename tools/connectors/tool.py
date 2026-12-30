@@ -71,7 +71,7 @@ MANAGE_CONNECTIONS_SCHEMA = {
         "connect_url per app for the USER to open in a browser (never open it yourself); ask them "
         "to say when they are done, then use 'status'. "
         "MCP: 'enable' re-enables a disabled configured server, 'authorize' runs its OAuth. A new MCP "
-        "server is added by the user with `hermes mcp add`. They show the user an approval card and block until it "
+        "server is added by the user with `pantheon mcp add`. They show the user an approval card and block until it "
         "settles; where no card exists the target runs at once and the result says what happened, "
         "with a link for the user to open when one is needed. A connected server's tools are "
         "named in the result and are callable at once through tool_describe/tool_call. Never "

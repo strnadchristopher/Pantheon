@@ -65,7 +65,7 @@ pub fn install(path: &Path, window: WindowHandle<Workspace>, cx: &mut App) -> st
                 if let Some(Some(app)) = window.root::<Workspace>() {
                     app.update(cx, |app, cx| {
                         app.end_voice(None);
-                        app.flush_workspace(cx);
+                        app.persist_workspace(cx);
                     });
                 }
                 !ready.load(Ordering::Acquire) || send.try_send("HIDE").is_err()

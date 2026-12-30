@@ -47,6 +47,8 @@ class ProjectInfo(Result):
     instructions: str = ""
     #: Created by project detection rather than by hand.
     auto_created: bool = False
+    #: Its Project Manager's name, given once and never changed.
+    manager_name: str | None = None
 
 
 class ProjectsListParams(ProfileParams):
@@ -114,6 +116,26 @@ class ProjectsUpdateParams(ProjectIdParams):
 
 method("projects.update", params=ProjectsUpdateParams, result=ProjectResult,
        doc="Patch a project's display fields; answers the refreshed project.")
+
+
+class ProjectsSetLogoParams(ProjectIdParams):
+    """``data`` is a base64 PNG, already cropped small (256 KB at most); ``null`` removes the logo."""
+
+    data: str | None = None
+
+
+method("projects.set_logo", params=ProjectsSetLogoParams, result=ProjectResult,
+       doc="Store or remove a project's logo; its ``icon`` becomes ``logo:<hash>``.")
+
+
+class ProjectsGetLogoResult(Result):
+    """``data`` is null when the project has no stored logo."""
+
+    data: str | None = None
+
+
+method("projects.get_logo", params=ProjectIdParams, result=ProjectsGetLogoResult,
+       doc="A project's logo as a base64 PNG.")
 
 
 class ProjectsPaletteResult(Result):

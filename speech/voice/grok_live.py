@@ -10,7 +10,7 @@ Division of labour:
 * this module resolves the profile's xAI credential, mints a short-lived client secret
   (``POST /v1/realtime/client_secrets``) and builds the ``session.update`` the renderer sends
   verbatim after the handshake, so the key and the persona stay on this host;
-* the renderer (``apps/desktop/src/lib/grok-live.ts``) holds the WebSocket, streams PCM16 both
+* the renderer (the desktop client) holds the WebSocket, streams PCM16 both
   ways, turns tool calls into Hermes turns and speaks Hermes' streamed reply with
   ``force_message`` (exact text, no extra model pass).
 
@@ -51,7 +51,7 @@ SOURCE_CONFIG = "voice.grok_live.api_key"
 SOURCE_OAUTH = "SuperGrok sign-in"
 SOURCE_API_KEY = "xAI API key"
 ACCESS = live_auth.EngineAccess(engine="Grok Voice", account="SuperGrok / X Premium+", vendor="xAI",
-                                config_key="voice.grok_live.auth", sign_in="hermes auth add xai-oauth")
+                                config_key="voice.grok_live.auth", sign_in="pantheon auth add xai-oauth")
 
 class NativeBillingRefused(MissingLiveCredential, live_auth.BillingChoice):
     """The disclosed billing source is one ``voice.grok_live.auth`` excludes."""

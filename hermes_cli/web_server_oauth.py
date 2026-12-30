@@ -44,7 +44,7 @@ def _token_status(source: str, source_label: str, creds: dict[str, Any]) -> dict
 
 
 def is_hermes_minted_anthropic_oauth(row: Any) -> bool:
-    """A pooled OAuth row Hermes minted (``hermes auth add anthropic``, the PKCE file's seed): the rows
+    """A pooled OAuth row Hermes minted (``pantheon auth add anthropic``, the PKCE file's seed): the rows
     this card's sign-in is made of, and the only rows its disconnect removes.
 
     ``claude_code`` rows belong to the claude-code card, ``env:*`` rows to the env-var leg below (which
@@ -105,7 +105,7 @@ def login_inherited_from_root(provider_id: str) -> bool:
 def _anthropic_pool_status() -> Optional[dict[str, Any]]:
     """Status of the first Hermes-owned Anthropic sign-in in the credential pool, or None.
 
-    ``hermes auth add anthropic`` writes ONLY the pool (never ``.anthropic_oauth.json``), so
+    ``pantheon auth add anthropic`` writes ONLY the pool (never ``.anthropic_oauth.json``), so
     without this leg the card reads "Not connected" while that login serves every request (#130480).
     Raw read (``read_credential_pool``): no seeding or persist from a status poll."""
     from hermes_cli.auth import read_credential_pool
@@ -185,9 +185,9 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     (its profile's ``process_command_env_vars`` override); others get ``default`` untouched.
 
     The first-token swap only fits defaults that are the provider CLI's own template (curated
-    rows like ``copilot login``). Plugin rows default to the *Hermes* command ``hermes auth add
+    rows like ``copilot login``). Plugin rows default to the *Hermes* command ``pantheon auth add
     <slug>``; swapping its first token mints a command neither CLI understands (``agy auth add
-    <slug>``), so a ``hermes``-led default becomes the re-login every other surface names for these
+    <slug>``), so a ``pantheon``-led default becomes the re-login every other surface names for these
     plugins: the CLI login the plugin declares (even beside an ``auth_handler``), which changes no
     Hermes config (#136071), and survives verbatim only for a handler with no declared login."""
     try:
@@ -195,9 +195,9 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
         pconfig = PROVIDER_REGISTRY.get(provider_id)
         if not pconfig or pconfig.auth_type != "external_process":
             return default
-        if default.split(" ", 1)[0] == "hermes":
-            # The plugin's declared CLI login, else `hermes model` when `auth add` would exit with
-            # "ships no auth_handler"; a handler with no declared login keeps `hermes auth add`.
+        if default.split(" ", 1)[0] in ("pantheon", "hermes"):
+            # The plugin's declared CLI login, else `pantheon model` when `auth add` would exit with
+            # "ships no auth_handler"; a handler with no declared login keeps `pantheon auth add`.
             from agent.turn_failure_copy import external_cli_relogin_command
             return external_cli_relogin_command(provider_id) or default
         status = get_external_process_provider_status(provider_id) or {}
@@ -213,7 +213,7 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
 
 def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
     """A curated card rendered in the caller's profile scope: a discontinued login's command is its remedy,
-    ``hermes [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""
+    ``pantheon [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""
     from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
 
     card = dict(entry)
@@ -232,26 +232,26 @@ def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
 _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     # status_fn None → dispatched via auth.get_<provider>_auth_status.
     {"id": "openai-codex", "name": "ChatGPT or Codex Subscription", "flow": "device_code",
-     "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
+     "cli_command": "pantheon auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
      "status_fn": None},
     {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
-     # The login is discontinued: the fix is an API-key Qwen provider picked in `hermes model`, which
+     # The login is discontinued: the fix is an API-key Qwen provider picked in `pantheon model`, which
      # saves that choice itself, so the re-check confirms the saved model (#161244).
-     "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
+     "cli_command": "pantheon model", "docs_url": "https://github.com/QwenLM/qwen-code",
      "status_fn": None, "completion": "saved_model"},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE
     # code-binding extension that doesn't change the operator UX.
     {"id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",
-     "cli_command": "hermes auth add minimax-oauth", "docs_url": "https://www.minimax.io", "status_fn": None},
+     "cli_command": "pantheon auth add minimax-oauth", "docs_url": "https://www.minimax.io", "status_fn": None},
     # Device code works in remote shells/containers without a reachable 127.0.0.1 callback.
     {"id": "xai-oauth", "name": "xAI Grok OAuth (SuperGrok / Premium+)", "flow": "device_code",
-     "cli_command": "hermes auth add xai-oauth",
+     "cli_command": "pantheon auth add xai-oauth",
      "docs_url": "https://hermes-agent.nousresearch.com/docs/guides/xai-grok-oauth", "status_fn": None},
     # Anthropic / Claude entries sit at the bottom. Deliberately flow == "external": an
     # in-dashboard Connect button would let a scriptable HTTP endpoint mint Claude Pro/Max
     # subscription tokens outside Anthropic's own client, against its OAuth usage policies.
-    # Login works via the terminal (`hermes auth add anthropic`) or a plain API key.
-    {"id": "anthropic", "name": "Anthropic Account", "flow": "external", "cli_command": "hermes auth add anthropic",
+    # Login works via the terminal (`pantheon auth add anthropic`) or a plain API key.
+    {"id": "anthropic", "name": "Anthropic Account", "flow": "external", "cli_command": "pantheon auth add anthropic",
      "docs_url": "https://docs.claude.com/en/api/getting-started", "status_fn": _anthropic_oauth_status},
     {"id": "claude-code", "name": "Anthropic OAuth: Required Extra Usage Credits to Use Subscription",
      "flow": "external", "cli_command": "claude setup-token",
@@ -370,7 +370,7 @@ def _oauth_poller(label: str):
 def _minimax_poller(session_id: str, sess: dict[str, Any]) -> None:
     """MiniMax poller: PKCE-style ``code_verifier`` + ``user_code`` instead of Nous's
     ``device_code``. Builds the same auth_state as the CLI's ``_minimax_oauth_login`` and persists
-    via ``_minimax_save_auth_state`` so the system ends up as after ``hermes auth add minimax-oauth``.
+    via ``_minimax_save_auth_state`` so the system ends up as after ``pantheon auth add minimax-oauth``.
     Region is fixed to "global" here; cn-region operators use the CLI's ``--region cn``."""
     from hermes_cli.web_server_profiles import _profile_scope
     from hermes_cli.auth import (
@@ -447,7 +447,7 @@ def _xai_device_poller(session_id: str, sess: dict[str, Any]) -> None:
             tokens, discovery=discovery, auth_mode="oauth_device_code", set_active=False,
             last_refresh=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         )
-        # Mirror `hermes auth add xai-oauth`: first credential may become active; never overwrite.
+        # Mirror `pantheon auth add xai-oauth`: first credential may become active; never overwrite.
         mark_provider_active_if_unset("xai-oauth")
         # The singleton write is the source of truth (the pool load seeds it as the canonical
         # ``device_code`` entry). Do NOT add a parallel ``manual:dashboard_*`` pool entry — it

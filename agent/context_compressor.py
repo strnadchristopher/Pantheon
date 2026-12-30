@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
+from agent.image_eviction_policy import _tool_result_parts, images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
+from agent.image_replay import has_replayable_images, retire_replayable_images
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
 from agent.compression_marker import (
     ELISION_MARKER_MAX_LEN,
@@ -31,15 +32,20 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
+from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import compute_threshold_tokens, effective_input_window
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, _failure_suffix, _payload_failure_suffix, _result_dict, _unwrapped, delegate_stub, fallback_tool_action, is_outcome_stub, stub_arguments, terminal_stub,
+    tool_output_text, unfinished_outcome,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
-from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
+from agent.context_compressor_prompt_rules import (
+    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, OLD_QUOTE_LABEL, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt, carried_task,
+    format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
+)
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.context_compressor_tail import (
@@ -57,7 +63,8 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
+from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
+from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -448,25 +455,6 @@ def stamp_db_persisted_markers(messages: list[dict[str, Any]]) -> None:
             msg[_DB_PERSISTED_MARKER] = True
 
 
-def _is_checkpoint_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
-def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
-    """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if isinstance(items, list) and any(_is_checkpoint_item(item) for item in items):
-            return i
-    return -1
-
-
 def _set_sidecar(msg: dict[str, Any], key: str, kept: list[Any]) -> None:
     """Filter items, never leave an empty sidecar behind."""
     if kept:
@@ -483,7 +471,7 @@ def drop_shadowed_checkpoints(
     ``prune_pre_checkpoint_items`` rebuilds each request around the newest checkpoint run and the replay
     gate drops checkpoints wholesale once native compaction is ineligible. Non-checkpoint items stay.
     In place; returns the indices rewritten."""
-    newest = _newest_checkpoint_carrier(messages, key)
+    newest = newest_checkpoint_carrier(messages, key)
     stop = newest if before is None else min(newest, before)
     rewritten: list[int] = []
     for i in range(max(stop, 0)):
@@ -491,9 +479,10 @@ def drop_shadowed_checkpoints(
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
         items = msg.get(key)
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
+        kept = without_checkpoints(items)
+        if kept is None:
             continue
-        _set_sidecar(msg, key, [item for item in items if not _is_checkpoint_item(item)])
+        _set_sidecar(msg, key, kept)
         rewritten.append(i)
     return rewritten
 
@@ -755,7 +744,8 @@ _PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
 
 def _is_summary_stub(content: str) -> bool:
     """True for a ``[tool] ... (N chars)`` summary (a prune-only one may carry the rule) or a lean-tail demotion stub."""
-    return (s := without_skill_safety_rule(content)).startswith("[") and (" chars)" in s or " chars result)" in s) and len(s) < 400 or is_demoted_stub(s)
+    s = without_skill_safety_rule(content)
+    return is_outcome_stub(s) or is_demoted_stub(s) or (s.startswith("[") and len(s) < 400 and (" chars)" in s or " chars result)" in s))
 
 
 def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
@@ -812,8 +802,8 @@ def _skill_view_failed(content: Any) -> bool:
     """True for a ``skill_view`` that loaded nothing: the raw failure payload or its ``[skill_view] … FAILED`` stub."""
     if not isinstance(content, str):
         return False
-    return bool(_result_failure_suffix(content)) or (
-        content.startswith("[skill_view] ") and " FAILED" in content.split(" (", 1)[0])
+    return bool(_result_failure_suffix(content) or unfinished_outcome("skill_view", content)) or (
+        content.startswith("[skill_view] ") and (is_outcome_stub(content) or " FAILED" in content.split(" (", 1)[0]))
 
 
 def _collect_ghosted_skill_names(turns: list[dict[str, Any]]) -> list[str]:
@@ -883,34 +873,28 @@ def _typed_user_text(content: str) -> str:
     return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
 
 
-def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
-    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
-    collected: list[str] = []
-    used = 0
+def _build_verbatim_user_section(turns: list[dict[str, Any]], *, opening_only: bool = False) -> str:
+    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
+    ``opening_only``: just a short quote of the ones older than the previous summary."""
+    budget, cap = (_ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2) if opening_only else (_LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS)
+    collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
-        if msg.get("role") != "user" or is_compression_continuation_marker(msg):
+        if msg.get("role") != "user" or is_compression_continuation_marker(msg) or (opening_only and not is_before_summary(msg)):
             continue
         content = _typed_user_text(_content_text_for_contains(msg.get("content")))
         if _synthetic_user_row(content):
             continue
-        remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
+        remaining = budget - used
         if remaining <= 0:
             break
-        text = content.strip()
+        text = _voice_transcripts.user_row_content(msg, content, quoted_lines=quoted, budget=min(cap, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
-        text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
-        collected.append("> " + text.replace("\n", "\n> "))
+        text = elide(text, min(cap, remaining))
+        quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
+        collected.append((f"{OLD_QUOTE_LABEL}\n" if is_before_summary(msg) else "") + "> " + text.replace("\n", "\n> "))
         used += len(text)
-    if not collected:
-        return ""
-    return (
-        "\n\n" + _LEAN_USER_MESSAGES_HEADING + "\n"
-        + "\n\n".join(collected)
-        + "\n(Every real user message from the compacted region, quoted "
-        "verbatim. These are the user's actual words and override any "
-        "paraphrase of them above.)"
-    )
+    return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
 
 
 def _build_recovery_footer(session_id: str, region_len: int) -> str:
@@ -1132,17 +1116,17 @@ def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int =
 
 
 def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
-    """Harvest path-like values (known keys + inline mentions) from parsed tool arguments."""
-    if isinstance(obj, dict):
-        for key, val in obj.items():
-            if key in {"path", "workdir", "file_path", "output_path"} and isinstance(val, str):
+    stack: list[tuple[Any, Any]] = [(None, obj)]  # Iterative DFS: decoded arguments can exceed the recursion limit.
+    while stack and len(relevant_files) < 12:
+        key, val = stack.pop()
+        if isinstance(val, dict):
+            stack.extend(reversed(val.items()))
+        elif isinstance(val, list):
+            stack.extend((None, item) for item in reversed(val))
+        elif isinstance(val, str):
+            if key in {"path", "workdir", "file_path", "output_path"}:
                 _dedupe_append(relevant_files, val, limit=12)
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, list):
-        for val in obj:
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, str):
-        _collect_path_mentions(obj, relevant_files)
+            _collect_path_mentions(val, relevant_files)
 
 
 def _compact_fallback_turn(value: Any) -> str:
@@ -1220,9 +1204,9 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     and always-replayed provider fields. Always-replayed fields are charged because the preflight estimator sees
     the full shape; a mismatched size class protects blob-heavy rows as "small" and compaction re-fires.
     ``charge_stale_thinking=False`` skips newest-turn-only thinking keys. Accounting only; never mutates."""
-    # Charge the wire substitute, not both it and the clean display content.
-    sidecar = msg.get("api_content")
-    content = sidecar if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") else msg.get("content") or ""
+    # Charge the wire substitute, not both it and the clean display content (an image turn's only adds a note).
+    sidecar, content = msg.get("api_content"), msg.get("content") or ""
+    content = sidecar if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") and isinstance(content, str) else content
     text_tokens = estimate_tokens_rough(content) if isinstance(content, str) else _content_length_for_budget(content) // _CHARS_PER_TOKEN
     tokens = text_tokens + 10  # +10 for role/key overhead
     tokens += sum(estimate_tokens_rough(str(tc)) for tc in msg.get("tool_calls") or [] if isinstance(tc, dict))
@@ -1353,14 +1337,9 @@ def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
     return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
 
 
-def _tool_result_parts(content: Any) -> Any:
-    """Part list of a tool-result body, unwrapping the ``_multimodal`` envelope."""
-    return content.get("content") if isinstance(content, dict) and content.get("_multimodal") else content
-
-
 def _tool_content_has_images(content: Any) -> bool:
-    """True when a tool-result body (part list or ``_multimodal`` envelope) carries images."""
-    return _content_has_images(_tool_result_parts(content))
+    """True when a tool-result body (part list, ``_multimodal`` envelope or rebuilt text row) carries images."""
+    return _content_has_images(_tool_result_parts(content)) or has_replayable_images(content)
 
 
 def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -1369,6 +1348,8 @@ def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]
     if isinstance(content, dict) and content.get("_multimodal"):
         summary = content.get("text_summary") or "[screenshot removed to save context]"
         return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+    if has_replayable_images(content):
+        return _rewritten(msg, retire_replayable_images(content))
     stripped = _replace_image_parts(content, "[screenshot removed to save context]")
     return None if stripped is None else _rewritten(msg, stripped)
 
@@ -1532,7 +1513,7 @@ def _strip_historical_media(messages: list[dict[str, Any]], spared: range = rang
         content = msg.get("content")
         # Native multimodal envelope: route through the tool-message stripper
         # (collapses to text summary, drops stale api_content sidecar).
-        if msg.get("role") == "tool" and isinstance(content, dict) and content.get("_multimodal"):
+        if msg.get("role") == "tool" and not isinstance(content, list):
             return _strip_images_from_tool_msg(msg) if _tool_content_has_images(content) else None
         return _rewritten(msg, _strip_images_from_content(content)) if _content_has_images(content) else None
 
@@ -1568,10 +1549,10 @@ def _str_arg(args: dict, key: str, default: str = "") -> str:
     return val if isinstance(val, str) else default if val is None else str(val)
 
 
-def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """1-line summary of a tool call + result. Never raises: a malformed historical call must not crash-loop compression."""
     try:
-        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content)
+        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content, disposition)
     except Exception as exc:
         logger.debug("Tool-result summary failed for %s: %s", tool_name, exc)
         _len = len(tool_content) if isinstance(tool_content, str) else 0
@@ -1645,7 +1626,7 @@ _CLARIFY_NON_RESPONSE_PREFIXES = (
     "The user did not provide a response",  # tools/clarify_tool.TIMEOUT_RESPONSE
     "[user did not respond",  # gateway clarify delivery timeout
     "[clarify prompt could not be delivered",  # gateway UNDELIVERED*
-    "[oneshot mode:",  # the former in-process `hermes -z` runner
+    "[oneshot mode:",  # the former in-process `pantheon -z` runner
 )
 # Matched whole: as a prefix these would also swallow real answers that start the same way.
 _CLARIFY_NON_RESPONSE_TEXTS = (
@@ -1773,26 +1754,15 @@ def _sum_skills_list(name, args, content, content_len, line_count):
     return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
-def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
-    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
-    return f" {label}: {preview}" if preview else f" {label}"
-
-
 def _result_failure_suffix(content: str) -> str:
     """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
     Without the outcome in the stub a failed call compresses into the same line as a success and the
     post-compaction agent reports the success or chases the stub text as the error (#112710,
-    #131244). Bounded to one line so the stub stays a stub."""
-    return _payload_failure_suffix(_json_dict(content))
-
-
-def _payload_failure_suffix(payload: dict) -> str:
-    """``_result_failure_suffix`` for an already-parsed payload."""
-    error = payload.get("error")
-    if not error and payload.get("success") is not False:
-        return ""
-    return _failure_suffix(error)
+    #131244). Bounded to one line so the stub stays a stub. A payload read from inside the untrusted-data
+    block or from under an appended note is marked without its text, which may be an external tool's."""
+    if (body := _unwrapped(content)) == content and (payload := _json_dict(content)):
+        return _payload_failure_suffix(payload)
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
 
 
 def _sum_cronjob_manage(name, args, content, content_len, line_count):
@@ -1888,21 +1858,18 @@ _TOOL_RESULT_SUMMARIZERS = {
 
 
 def _json_dict(text: Any) -> dict:
-    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
     try:
         parsed = json.loads(text) if text else {}
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
-    """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
-    ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
-    ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
-    drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
-    so later prune passes keep it."""
-    payload = _json_dict(content)
+def _summarize_refused_tool_result(tool_name: str, args: dict, content: str, disposition: str | None = None) -> str | None:
+    """Preserve non-completion and no-retry instructions before any tool-specific success summary.
+    Strictly below _PRUNE_MIN_CHARS, like the clarify summary, so later prune passes keep it."""
+    payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
     if not error and content.lstrip().startswith("BLOCKED"):
@@ -1913,18 +1880,20 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
         outcome = "BLOCKED, not run"
         if "NOT consented" in error:
             outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
-    else:
+    elif (outcome := unfinished_outcome(tool_name, content, disposition)) is None:
         return None
     target = _str_arg(args, "command") or _str_arg(args, "path")
+    if not target and not outcome.startswith(("BLOCKED", "awaiting")):
+        target = stub_arguments(args).strip()
     target = f" `{target if len(target) <= 60 else target[:57] + '...'}`" if target else ""
     return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
 
 
-def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
     content = tool_content or ""
-    if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
+    if (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
         return refused
     content_len = len(content)
     output_text = tool_output_text(tool_name, content)
@@ -2217,7 +2186,7 @@ class ContextCompressor(
         # Wall-clock time of the next summary-model probe while the fallback streak benches it; 0.0 = unarmed.
         self._fallback_probe_at = 0.0
         # Armed at a completed boundary; consumed by the next real prompt count in update_from_response().
-        self._verify_compaction_cleared_threshold = False
+        self._verify_compaction_cleared_threshold, self._refill_watch = False, RefillWatch()
         # Lets the boundary wrapper tell a completed rewrite from a no-op without inferring from length.
         self._last_compression_made_progress = False
         # Transient summary errors must not block a fresh session.
@@ -2582,12 +2551,12 @@ class ContextCompressor(
         self._tail_token_budget = None
         _ = self.tail_token_budget  # eager recompute, same timing as before
         self.max_summary_tokens = min(int(context_length * 0.05), _SUMMARY_TOKENS_CEILING)
-        # Old usage cannot price a new model. Clear it without arming the post-compaction
-        # latch: the next response supplies usage or enables the usage-less fallback.
+        # Old usage cannot price a new model; clear without arming the post-compaction latch.
         self.last_prompt_tokens = self.last_completion_tokens = self.last_total_tokens = 0
         self._reset_real_usage_pairing()
         # Strikes were judged against the previous threshold; void them durably too.
         self._record_ineffective_compression_verdict(0)
+        self._refill_watch.reset()
         self._prellm_skip_count = 0
         if runtime_changed:
             self._fallback_compression_streak = 0
@@ -2722,7 +2691,6 @@ class ContextCompressor(
         self._resolved_context_length: int | None = None
         self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
         self.compression_count = 0
-        # The init log reports resolved budgets; emit it on first resolution to keep construction non-blocking.
         # The "initialized" log reports resolved token budgets, which would force the deferred
         # get_model_context_length() probe to run inside __init__ and re-introduce the exact synchronous
         # blocking this change removes (#32221). Emit it on first context-length resolution instead so
@@ -2758,8 +2726,6 @@ class ContextCompressor(
             if self.last_prompt_tokens < self.threshold_tokens:
                 # Any real reading below the trigger proves the prompt fits: clear the latch. The fallback streak survives.
                 self._record_ineffective_compression_verdict(0)
-            # Anti-thrash verdict lives HERE: effectiveness is "prompt under threshold" per the provider's real count,
-            # not "messages shrank"; should_compress() runs twice per turn with mixed measures and would reset it.
             # Anti-thrashing verdict, judged HERE because this is the only place that sees the provider's
             # real prompt count for the just-compacted conversation. Effectiveness is "did the prompt get
             # under the threshold?", not "did the message list shrink?": compaction can only shrink
@@ -2770,19 +2736,23 @@ class ContextCompressor(
             # two different measures (a rough preflight estimate and the real post-response count, #36718),
             # and the rough one can dip below the threshold and reset the strike every turn, re-opening the
             # loop. Keying on real usage compares like with like and fires exactly once per compaction.
-            if self._verify_compaction_cleared_threshold:
-                if self.last_prompt_tokens >= self.threshold_tokens:
-                    self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
-                    if not self.quiet_mode:
-                        logger.warning(
-                            "Compaction did not clear the threshold: %d real tokens still >= %d. The "
-                            "incompressible prompt (system prompt + tool schemas) may already exceed it, "
-                            "in which case shrinking messages cannot help. ineffective_compression_count=%d",
-                            self.last_prompt_tokens, self.threshold_tokens,
-                            self._ineffective_compression_count,
-                        )
-                else:
-                    self._record_ineffective_compression_verdict(0)
+            if not self._verify_compaction_cleared_threshold:
+                self._refill_watch.note_reading(self.last_prompt_tokens, self.threshold_tokens)
+            elif self.last_prompt_tokens >= self.threshold_tokens:
+                self._refill_watch.note_not_cleared()
+                self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
+                if not self.quiet_mode:
+                    logger.warning(
+                        "Compaction did not clear the threshold: %d real tokens still >= %d. The "
+                        "incompressible prompt (system prompt + tool schemas) may already exceed it, "
+                        "in which case shrinking messages cannot help. ineffective_compression_count=%d",
+                        self.last_prompt_tokens, self.threshold_tokens,
+                        self._ineffective_compression_count,
+                    )
+            else:
+                # Cleared, but barely clearing then refilling within a few calls is its own loop.
+                self._refill_watch.note_cleared(self.last_prompt_tokens, self.threshold_tokens)
+                self._record_ineffective_compression_verdict(0)
 
     def maybe_seed_preflight_display_tokens(self, preflight_tokens: int) -> None:
         """Display-only seed of ``last_prompt_tokens`` from the 0 state; the -1 sentinel and real readings are preserved."""
@@ -2829,29 +2799,30 @@ class ContextCompressor(
         the overflow handler compacts reactively in every case."""
         if rough_tokens < self.threshold_tokens:
             return False
+        if self.awaiting_real_usage_after_compression:  # before the cap: the estimate may be opaque ciphertext
+            return True
         if self.max_prompt_tokens and rough_tokens >= self.max_prompt_tokens:
             return False
-        if self.awaiting_real_usage_after_compression:
-            return True
         # Estimate magnitude is not evidence of overflow, even past the full window.
         # Let the provider adjudicate; its overflow error still triggers reactive recovery.
         if self.last_real_prompt_tokens >= self.threshold_tokens:
             return False
         return not self._provider_omits_usage
 
-    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+    def should_compress(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> bool:
         """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
-        return self.should_compress_info(prompt_tokens)[0]
+        return self.should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)[0]
 
-    def should_compress_info(self, prompt_tokens: int | None = None) -> tuple[bool, str | None]:
+    def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
-        ``reason`` is None unless compression is needed but blocked: ``"cooldown:<seconds>"`` or
-        ``"ineffective"``. Callers should surface a warning when it is non-None."""
+        ``reason`` is None unless blocked: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``,
+        ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None
-        if self._automatic_compression_blocked():
-            return False, self._compression_block_reason() or "blocked"
+        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
+            return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
         return True, None
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
@@ -2862,7 +2833,9 @@ class ContextCompressor(
             remaining = until - time.monotonic()
             if remaining > 0:
                 return f"{label}:{remaining:.0f}"
-        return "ineffective" if self._tripped() else None
+        if self._tripped():
+            return "ineffective"
+        return RAPID_REFILL_REASON if self._refill_watch.tripped and not ignore_cooldown else None
 
     def _tripped(self) -> bool:
         """Only provider-confirmed ineffective compactions trip the breaker.
@@ -2906,10 +2879,7 @@ class ContextCompressor(
                 if not self.quiet_mode:
                     logger.debug("Compression deferred — %s for %.0fs more", what, remaining)
                 return True
-        # Anti-thrash back-off must not be permanent: after _ANTI_THRASH_RECOVERY_SECONDS blocked, allow ONE
-        # probe by dropping the ineffective count to 1 strike (persisted). Deadline is armed lazily and persisted on the row.
         if self._tripped():
-            # Wall clock: the deadline is persisted so a rebuilt compressor resumes the SAME window.
             # Wall clock, not monotonic: the deadline is persisted on the session row (#100185) so a fresh
             # compressor bound to the same session — the gateway rebuilds the AIAgent on every cache
             # eviction — resumes the SAME window instead of restarting it. Without that, a blocked messaging
@@ -2959,7 +2929,8 @@ class ContextCompressor(
             return True
         # Guard not tripped: disarm any pending clock so a later trip starts a full window.
         self._set_anti_thrash_recovery_deadline(0.0)
-        return False
+        # Rapid refill pauses only elective passes: overflow recovery passes ignore_cooldown=True.
+        return self._refill_watch.tripped and not ignore_cooldown
 
     def _walk_tail_budget(
         self, messages: list[dict[str, Any]], head_end: int, ceiling: int, min_tail: int, *, cut_at_break: bool,
@@ -3043,7 +3014,7 @@ class ContextCompressor(
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:
@@ -3206,7 +3177,7 @@ class ContextCompressor(
         parts = []
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
@@ -3217,12 +3188,17 @@ class ContextCompressor(
             if len(content) > self._CONTENT_MAX:
                 content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
+                # The row's effect_disposition never reaches the summarizer, so an unfinished call says it in words.
+                disposition = msg.get("effect_disposition")
+                outcome = disposition and unfinished_outcome(str(msg.get("tool_name") or msg.get("name") or ""), content, disposition)
+                if outcome and outcome not in content:
+                    content += f"\n[{outcome}]"
                 parts.append(f"[TOOL RESULT {msg.get('tool_call_id', '')}]: {content}")
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
                 content += "\n[Tool calls:\n" + "\n".join(map(self._render_tool_call_for_summary, msg["tool_calls"])) + "\n]"
             parts.append(f"[{role.upper()}]: {content}")
-        return parts
+        return label_records_before_summary(turns, parts)
 
     def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
         """Serialize turns into labeled, redacted text for the summarizer."""
@@ -3255,7 +3231,7 @@ class ContextCompressor(
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
             content = msg.get("content")
-            text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
+            text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []
@@ -3265,11 +3241,11 @@ class ContextCompressor(
                 turn_text = f"{prefix}; {turn_text}" if turn_text else prefix
             turn_label = "INTERNAL CONTEXT" if synthetic_user else str(role).upper()
             if turn_text.strip():
-                last_dropped_turns.append(f"{turn_label}: {turn_text.strip()}")
+                last_dropped_turns.append((f"{OLD_QUOTE_LABEL} " if is_before_summary(msg) else "") + f"{turn_label}: {turn_text.strip()}")
                 del last_dropped_turns[:-8]
             if len(text) > 600:
                 text = text[:420].rstrip() + " ... " + text[-160:].lstrip()
-            if role == "user" and text and not synthetic_user:
+            if role == "user" and text and not synthetic_user and not is_before_summary(msg):
                 user_asks.append(text)
             elif role == "assistant":
                 if tool_names:
@@ -3278,7 +3254,7 @@ class ContextCompressor(
                     assistant_actions.append(text)
             elif role == "tool":
                 tool_name, tool_args = call_id_to_tool.get(str(msg.get("tool_call_id") or ""), ("unknown", ""))
-                tool_actions.append(_summarize_tool_result(tool_name, tool_args, text or ""))
+                tool_actions.append(fallback_tool_action(tool_name, tool_args, msg, text))
                 if re.search(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", text, re.IGNORECASE):
                     blockers.append(text[:500])
         return {
@@ -3297,7 +3273,7 @@ class ContextCompressor(
         anchors = self._fallback_anchors(turns_to_summarize)
         user_asks = anchors["user_asks"]
         completed = anchors["completed"]
-        active_task = f"User asked: {user_asks[-1]!r}" if user_asks else _NO_USER_TASK_SENTINEL
+        active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
             previous_summary = redact_sensitive_text(self._previous_summary.strip())
@@ -3365,9 +3341,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
-        """Append deterministic lean-mode sections to a summary; no-op in legacy mode."""
+        """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
         if getattr(self, "tail_mode", "lean") != "lean":
-            return summary
+            if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
+                return summary
+            return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
         for heading, build in (
             (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
@@ -3548,6 +3526,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         else:
             typed_turns = []
             content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+        content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
@@ -3563,7 +3542,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = _redact_compaction_text(content.strip())
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
+            summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
@@ -4645,19 +4624,19 @@ Write only the summary body. Do not include any preamble or prefix."""
             self._summary_has_user_turn = not (summary_body and _NO_USER_TASK_SENTINEL in summary_body)
         scan.summary_indices = {idx for idx, _ in summary_hits}
 
-        # Summary rows are excluded from summarizer input, but a merged handoff carries genuine
-        # prior-tail user content — unwrap it into the window (#47274); standalone ones drop (None).
-        # The newest hit (summary_idx) may itself be a merged handoff — recover its prior tail too.
+        # Unwrap merged prior-tail content, dropping standalone summaries (#47274).
         def _window_row(idx: int, msg: dict[str, Any]):
             if idx not in scan.summary_indices:
                 return msg
             return self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(msg))
 
-        window = [_window_row(idx, msg) for idx, msg in enumerate(messages[compress_start:summary_idx], start=compress_start)]
-        window.append(_window_row(summary_idx, messages[summary_idx]))
+        # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
+        keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
+        window = mark_rows_before_summary([_window_row(i, messages[i]) for i in range(compress_start, summary_idx)], messages[summary_idx])
+        if not keeps_calls:
+            window.append(_window_row(summary_idx, messages[summary_idx]))
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]
-        if summary_idx >= compress_end:
-            scan.tail_start = summary_idx + 1
+        scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
         return scan
 
     def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
@@ -4801,7 +4780,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         tail_messages: list[dict[str, Any]] = []
         # Start at tail_start, not compress_end: the rehydration scan may have advanced it (#57835).
         for i in range(max(compress_end, tail_start), len(messages)):
-            if i in summary_indices and i >= tail_start:
+            if i in summary_indices and i >= tail_start and not messages[i].get("tool_calls"):
                 continue  # already folded into _previous_summary; don't re-emit
             stripped = self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(messages[i]))
             if stripped is not None:
@@ -4879,8 +4858,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
         compressed = self._reappend_inflight_user_task(compressed, self._find_inflight_user_task(messages))
         self.compression_count += 1
-        # Replace historical image payloads with placeholders; multi-MB base64 blobs otherwise
-        # exceed body limits.
         # Replace image parts in all compressed messages before the newest image-bearing user turn with a
         # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image
         # payloads forever, which can push every subsequent API request past the provider's body-size limit

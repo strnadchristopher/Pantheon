@@ -20,6 +20,8 @@ PROBE = "from pm.install import lazy_installs_allowed; print(lazy_installs_allow
 def _child(tmp_path, **extra) -> str:
     env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
     env.update(HOME=str(tmp_path), HERMES_HOME=str(tmp_path / "home"), PYTHONPATH=str(REPO), **extra)
+    (tmp_path / "home").mkdir(exist_ok=True)
+    (tmp_path / "home" / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     done = subprocess.run([sys.executable, "-c", PROBE], cwd=REPO, env=env, capture_output=True,
                           text=True, timeout=120, check=True)
     return done.stdout.strip().splitlines()[-1]

@@ -114,6 +114,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
                 pass_session_id=False,
                 session_id="s1",
                 _emit_status=lambda *a, **k: None,
+                _cached_system_prompt=None,
             )
 
             with patch("agent.prompt_builder.load_soul_md", return_value=""), \
@@ -218,6 +219,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _pin_agent(self, **over):
+        over.setdefault("_cached_system_prompt", None)
         return _agent(
             load_soul_identity=False, skip_context_files=True, valid_tool_names={"terminal"},
             platform="cli", model="gpt-4o", _task_completion_guidance=False,

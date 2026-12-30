@@ -20,6 +20,7 @@ from ..core.errors import PersistenceError
 from ..core.identity import JsonValue, MessageId, SessionId
 
 __all__ = [
+    "ARTIFACT_TOOL_NAMES",
     "CONTENT_JSON_PREFIX",
     "CONTENT_REFUSED_DISPLAY_KIND",
     "CONTENT_REFUSED_METADATA_KEY",
@@ -31,6 +32,7 @@ __all__ = [
     "WHOLE_CARD_TOOL_NAMES",
     "AnchoredView",
     "AnchoredWindow",
+    "ArtifactRow",
     "BatchAppendProgress",
     "BatchAppendResult",
     "CompactionResult",
@@ -107,6 +109,9 @@ WHOLE_CARD_TOOL_NAMES: frozenset[str] = frozenset({
     "vision_analyze",
     "web_search",
 })
+
+#: Tools whose result names a file they made for the user (see ``MessageRepository.artifact_rows``).
+ARTIFACT_TOOL_NAMES: tuple[str, ...] = ("image_generate", "create-report")
 
 #: Tools whose long results are generic text or logs. A result from any other tool is kept whole when an
 #: assistant ``MEDIA:`` reply follows it in its turn, so plugin media renderers still find the producing call.
@@ -201,7 +206,7 @@ class NewMessage:
 
     ``timestamp`` ``None`` takes the store's clock; ``message_uid`` ``None`` is minted at insert. ``repair_target`` and ``db_row_snapshot`` name the stored row a batch row already has and its ownership version, so ``append_batch`` repairs or adopts that row instead of inserting a duplicate; ``compact`` reads them too, to tell a replacement message that carries a row newer than its watermark (see ``MessageRepository.compact``). ``append_batch`` folds ``data_use`` into ``display_metadata`` as the store keeps it; a single ``append`` drops it. String ``content`` reads back as written (lone surrogates replaced), including a string that starts with the store's reserved ``\\x00json:`` prefix, which the store escapes on write; structured content reads back as its JSON round trip.
 
-    ``restored_from_store`` marks a row the writer already saw durable in this session (its uid came from a stored row). ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark.
+    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a batch write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own reserved batch write (tool or tool-free) still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
 
     ``merged_durable_rows``, ``unnamed_durable_rows`` and ``absorbed_row_ids`` are the alternation repair's markers, named as on ``HeldMessage``; they name no column and no read returns them: the user rows merged into the message (two or more; 0 for none), the further durable rows it stands for on a reload without row ids (rows the repair dropped behind it or folded into it), and the row ids merged into it. A ``compact`` without a holding coverage proof widens the carried tail's rewind by them for each carried row without a ``repair_target``.
     """
@@ -237,6 +242,7 @@ class NewMessage:
     unnamed_durable_rows: int = 0
     absorbed_row_ids: tuple[MessageId, ...] = ()
     restored_from_store: bool = False
+    tool_write_retry: bool = False
 
     def __post_init__(self) -> None:
         if not self.role:
@@ -248,7 +254,7 @@ class NewMessage:
 
     @classmethod
     def from_live(cls, message: Mapping[str, Any]) -> NewMessage:
-        """One live message dict as the row a transcript write takes: every key the store reads off a message dict. A missing role is ``unknown``; ``platform_message_id`` falls back to ``message_id``; the uid keys read the live key (``_tool_call_uids``, ``_tool_call_uid``, ``_absorbed_message_uids``) when the dict has it, else the column name; ``tool_calls`` and the uid keys given as JSON text are decoded. ``_row_id`` and ``_db_row_snapshot`` become ``repair_target`` and ``db_row_snapshot``, which ``append_batch`` and ``compact`` read. The repair's markers read ``_merged_durable_rows``, ``_unnamed_durable_rows`` and ``_absorbed_row_ids``; a marker of the wrong type is left unset. ``restored_from_store`` is set only by ``_restored_from_store`` holding ``True``."""
+        """One live message dict as the row a transcript write takes: every key the store reads off a message dict. A missing role is ``unknown``; ``platform_message_id`` falls back to ``message_id``; the uid keys read the live key (``_tool_call_uids``, ``_tool_call_uid``, ``_absorbed_message_uids``) when the dict has it, else the column name; ``tool_calls`` and the uid keys given as JSON text are decoded. ``_row_id`` and ``_db_row_snapshot`` become ``repair_target`` and ``db_row_snapshot``, which ``append_batch`` and ``compact`` read. The repair's markers read ``_merged_durable_rows``, ``_unnamed_durable_rows`` and ``_absorbed_row_ids``; a marker of the wrong type is left unset. ``restored_from_store`` and ``tool_write_retry`` are set only by ``_restored_from_store`` and ``_tool_write_retry`` holding ``True``."""
         get = message.get
         tool_calls = _json_text(get("tool_calls"), [])
         tool_call_uids = _json_text(_live_or_column(message, "_tool_call_uids", "tool_call_uids"), {})
@@ -274,7 +280,20 @@ class NewMessage:
             token_count=get("token_count"), data_use=tuple(get("data_use") or ()),
             merged_durable_rows=_count(get("_merged_durable_rows")), unnamed_durable_rows=_count(get("_unnamed_durable_rows")),
             absorbed_row_ids=tuple(MessageId(i) for i in absorbed_ids if _count(i)) if isinstance(absorbed_ids, (list, tuple)) else (),
-            restored_from_store=get("_restored_from_store") is True)
+            restored_from_store=get("_restored_from_store") is True, tool_write_retry=get("_tool_write_retry") is True)
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRow:
+    """One stored row that may deliver an artifact: its text content and its ``tool_calls`` JSON as stored."""
+
+    id: MessageId
+    session_id: SessionId
+    role: str
+    tool_name: Optional[str]
+    content: Optional[str]
+    tool_calls: Optional[str]
+    at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,7 +391,7 @@ class HeldMessage:
 
     Identity is ``(role, content, tool_call_id, tool_calls)`` through the loaded-view lens; ``row_id`` is the id the holder believes the message has, ``timestamp`` the exact stored epoch, ``persisted`` whether it still carries the born-durable marker. ``db_row_snapshot`` (the row's ownership version) wins over the identity compare when given; ``absorbed_row_ids`` names rows the alternation repair merged into it.
 
-    The rest names, for a ``compact`` coverage proof, the durable rows a message stands for on a reload without row ids: ``merged_durable_rows`` counts the user rows the repair merged into it (two or more; 0 for none), and ``retired_durable_rows`` records each row the repair dropped or folded behind it by role, content, ``tool_call_id`` and ``tool_call_ids`` (the ids of its tool calls), ``own_row`` marking the record of the message's own row taken before a fold rewrote its text. A message with ``retired_row`` is one such record offered on its own, matched to one active row by those fields.
+    The rest names, for a ``compact`` coverage proof, the durable rows a message stands for on a reload without row ids: ``merged_durable_rows`` counts the user rows the repair merged into it (two or more; 0 for none), and ``retired_durable_rows`` records each row the repair dropped or folded behind it by role, content, ``tool_call_id`` and ``tool_call_ids`` (the ids of its tool calls), ``own_row`` marking the record of the message's own row taken before a fold rewrote its text. A message with ``retired_row`` is one such record offered on its own, matched to one active row by those fields. Any other unresolved message is named by ``message_uid`` first: the active row carrying it is covered unless ``db_row_snapshot`` shows it was edited after the load, and that row then stays live. Text names a row only when no active row carries the uid; an unpersisted message never names a row with another uid.
     """
 
     role: str
@@ -774,8 +793,8 @@ class ResumeTooLarge(PersistenceError, ValueError):
         super().__init__(
             f"This session is too long to reload safely ({message_count} messages; limit {limit}). "
             "Start a fresh chat and keep a copy with the dashboard Sessions page's Export action or "
-            "`hermes sessions export --format md --session-id <id>` (neither is capped), or raise the limit "
-            "with `hermes config set sessions.max_resume_messages 0`."
+            "`pantheon sessions export --format md --session-id <id>` (neither is capped), or raise the limit "
+            "with `pantheon config set sessions.max_resume_messages 0`."
         )
 
 
@@ -1184,6 +1203,15 @@ class MessageRepository(Protocol):
         On a failure the error raised carries a :class:`BatchAppendProgress` (:func:`batch_progress`): the outcomes of the chunks that committed before it and every row's uids, so a caller stamps the committed rows and a retry of the batch repairs them instead of appending them again."""
         ...
 
+    def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
+                            attempt_uid: str, turn_lease_holder: str) -> bool:
+        """Record possible dispatch under the turn lease. False for a duplicate attempt or no matching active request."""
+        ...
+
+    def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
+        """Attempts per call uid on the active request. Neither absence nor presence proves an outcome."""
+        ...
+
     def append_delegation_delivery(self, session_id: SessionId, delivery: DelegationDelivery) -> MessageId:
         """Record a detached delegation result once as a ``user`` row (display kind ``hidden`` when ``presentation_suppressed`` is set, else ``async_delegation_complete``): a row with the same identity in the session or its compression ancestors is returned instead. A new insert refuses under a live turn lease (``TurnLeaseLost``) or on a session ended by compression (``CompressionClosed``)."""
         ...
@@ -1237,6 +1265,10 @@ class MessageRepository(Protocol):
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         """Stamp ``display_kind`` and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or an argument is empty."""
+        ...
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *, display_kind: Optional[str], display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        """Merge one row's committed presentation into the row itself: ``display_kind`` when given, and ``display_metadata`` as a merge patch (its keys win, keys another writer added such as reactions stay). Addressed by id, so a second row with the same content is never touched; False when the row is not an active row of the session or both arguments are empty."""
         ...
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
@@ -1417,6 +1449,10 @@ class MessageRepository(Protocol):
         """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
         ...
 
+    def artifact_rows(self, *, after: MessageId) -> Iterator[ArtifactRow]:
+        """The rows after ``after``, in id order, that may deliver an artifact: an assistant row whose text holds ``MEDIA:`` or ``::preview{`` or whose tool calls hold ``desktop_preview`` (any ASCII case), and the result row of a tool in ``ARTIFACT_TOOL_NAMES``. Streamed in batches inside one read that ends when the iterator is exhausted or closed."""
+        ...
+
     def has_any_message(self) -> bool:
         """Whether the scope holds any transcript row (False when the store has no transcript table yet)."""
         ...
@@ -1425,8 +1461,8 @@ class MessageRepository(Protocol):
         """``(content, api_content)`` of every row that references spilled-over tool results or proactive-prune originals (``session_rules.media.ARCHIVE_POINTER_MARKERS``), in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed: no row cap, so memory is bounded by what the caller keeps."""
         ...
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        """Every read this thread makes through this store inside the block sees one generation of the scope: one read transaction where the backend has one to give (``ReadCheck.pinned``), whose ``consistent()`` turns false when it ended early, so the caller reads again. Without one each read is its own and ``consistent()`` is false once any write landed since the block began, so the reads saw one generation exactly when it is true. No lock is held across the block, and a write from inside it never waits on the block. Re-entrant."""
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        """Every read this thread makes through this store inside the block sees one generation of the scope: one read transaction where the backend has one to give (``ReadCheck.pinned``), whose ``consistent()`` turns false when it ended early, so the caller reads again. Without one each read is its own and ``consistent()`` is false once any write landed since the block began, so the reads saw one generation exactly when it is true. No lock is held across the block, and a write from inside it never waits on the block. ``pinned_only``: when no read transaction can be given right away, ``consistent()`` is always false and entering never waits on a writer, for a caller that then makes one read of its own. Re-entrant."""
         ...
 
     def display_index_complete(self, session_id: SessionId) -> bool:

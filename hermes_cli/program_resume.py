@@ -29,7 +29,7 @@ _ENCODE_ERRORS = (TypeError, ValueError, UnicodeError)
 def _entrypoint() -> list[str]:
     """The command that runs this install: the launcher this process came from, else this install's
     own command for ``python -m`` and source runs (``resolve_hermes_bin`` would otherwise fall back to
-    whichever ``hermes`` is on PATH), which needs no PYTHONPATH from the old shell."""
+    whichever ``pantheon`` is on PATH), which needs no PYTHONPATH from the old shell."""
     if not sys.argv[0].lower().endswith((".py", ".pyc")):
         from hermes_cli.relaunch import resolve_hermes_bin
 
@@ -87,7 +87,7 @@ def _cached_prefix(surface: str, flags: tuple[str, ...], home: str) -> tuple[str
 
 
 def resume_argv_prefix(surface: str = "cli", *flags: str) -> tuple[str, ...] | None:
-    """``hermes -p NAME --cli|--tui [flags] [bypass flag]``, resolved once per home; None when no command
+    """``pantheon -p NAME --cli|--tui [flags] [bypass flag]``, resolved once per home; None when no command
     can bring this session back (report nothing)."""
     import os
 

@@ -12,6 +12,7 @@ import json
 import time
 
 from parity_driver import apply_rect, require
+from session_ref_acceptance import drop_sidebar_row
 
 PROJECT = "Gimme"
 SESSION = "pm-p_gimme"
@@ -77,11 +78,6 @@ def board_back(frame):
         and "pm-thread" not in frame["anchors"]
 
 
-def reveal_note(window, name):
-    from shared_home_acceptance import reveal_in_transcript
-    reveal_in_transcript(window, name)
-
-
 def open_project(window, out):
     window.resize("wide")
     before = window.read()["state"]
@@ -123,7 +119,8 @@ def open_project(window, out):
 
 
 def check_note(window, out):
-    reveal_note(window, f"pm-note-question/{QUESTION}")
+    from shared_home_acceptance import reveal_in_transcript
+    reveal_in_transcript(window, f"pm-note-question/{QUESTION}")
     frame = window.read()
     for name in (f"pm-note/{QUESTION}", f"pm-note-hint/{QUESTION}", f"task-notice-open/{QUESTION}"):
         require(name in frame["anchors"], f"{name} did not paint on the thread note")
@@ -187,28 +184,96 @@ def check_pane(window, out):
     frame = window.wait(lambda f: manager(f)["paneOpen"] and manager(f)["paneProgress"] == 1
                         and "pm-pane" in f["anchors"] and "pm-pane-dot" not in f["anchors"],
                         "the board pane did not come back")
-    # The divider resizes the split; a double-click puts it back.
+    # With a thread open in the pane, the divider still drags toward the pane (O1: the thread's
+    # layer took the pointer, so the conversation could only be made narrower).
+    window.click("board-card:Fix the login timeout")
+    window.wait(lambda f: thread_open(f, "Fix the login timeout"), "the card did not open its thread in the pane")
+    frame = window.read()
     width = manager(frame)["paneWidth"]
-    left, top, right, bottom = rect(frame, "pm-divider")
+    drag_divider(window, "pm-divider", 160)
+    frame = window.wait(lambda f: manager(f)["paneWidth"] <= width - 100 and not manager(f).get("divider"),
+                        f"the divider did not follow the pointer over the open thread: {manager(window.read())}")
+    shot(window, out, "pm-divider-over-thread")
+    narrowed = manager(frame)["paneWidth"]
+    drag_divider(window, "pm-divider", -160)
+    window.wait(lambda f: abs(manager(f)["paneWidth"] - min(narrowed + 160, f_max(f))) <= 2
+                and not manager(f).get("divider"),
+                f"the divider did not come back over the conversation: {manager(window.read())}")
+    reset_divider(window, "pm-divider", manager, width)
+    window.click("pm-thread-back")
+    window.wait(board_back, "Back did not return to the board")
+
+    # The divider resizes the split both ways; a double-click puts it back.
+    check_divider(window, "pm-divider", "pm-stage", "pm-pane", manager, log=out / "pm-divider.json")
+
+
+def f_max(frame):
+    """The widest the project view's pane may be: the view less the conversation's minimum."""
+    return manager(frame)["width"] - manager(frame)["stageMin"]
+
+
+def drag_divider(window, name, dx, steps=10):
+    """Hold the divider and carry it `dx` pixels in `steps` real pointer moves."""
+    left, top, right, bottom = rect(window.read(), name)
     x, y = round((left + right) / 2), round((top + bottom) / 2)
     ids = window.ids
     ids.move_in_client(window.window, x, y)
     ids.button(True)
     try:
-        for step in range(1, 11):
-            ids.move_in_client(window.window, x - 12 * step, y)
+        for step in range(1, steps + 1):
+            ids.move_in_client(window.window, x + round(dx * step / steps), y)
             time.sleep(0.02)
     finally:
         ids.button(False)
-    frame = window.wait(lambda f: manager(f)["permille"] is not None and manager(f)["paneWidth"] >= width + 100,
-                        "dragging the divider did not widen the pane")
-    left, top, right, bottom = rect(frame, "pm-divider")
-    ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+
+
+def reset_divider(window, name, split, width):
+    left, top, right, bottom = rect(window.read(), name)
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
     for _ in range(2):
-        ids.button(True)
-        ids.button(False)
-    window.wait(lambda f: manager(f)["permille"] is None and abs(manager(f)["paneWidth"] - width) <= 1,
+        window.ids.button(True)
+        window.ids.button(False)
+    window.wait(lambda f: split(f)["permille"] is None and abs(split(f)["paneWidth"] - width) <= 1,
                 "double-clicking the divider did not reset the split")
+
+
+def check_divider(window, name, stage, pane, split, log=None):
+    """The divider drags the pane wider and narrower, stops at each side's minimum, and a
+    double-click puts the default back (O1: the conversation could only be made narrower)."""
+    frame = window.read()
+    width, total = split(frame)["paneWidth"], split(frame)["width"]
+    trail = []
+    # Toward the conversation: the pane widens.
+    drag_divider(window, name, -120)
+    frame = window.wait(lambda f: split(f)["permille"] is not None and split(f)["paneWidth"] >= width + 100,
+                        "dragging the divider left did not widen the pane")
+    trail.append(split(frame)["paneWidth"])
+    # Back past where it began, toward the pane: the conversation widens.
+    drag_divider(window, name, 240)
+    frame = window.wait(lambda f: split(f)["paneWidth"] <= width - 100,
+                        f"dragging the divider right did not widen the conversation: {split(window.read())}")
+    trail.append(split(frame)["paneWidth"])
+    conversation = rect(frame, stage)
+    require(conversation[2] - conversation[0] >= total - width + 90,
+            f"the conversation did not take the room the pane gave up: {conversation}")
+    # As far as it goes (the pointer stays in the window): the pane keeps its minimum, the
+    # conversation its own.
+    bounds, grip = (rect(frame, stage)[0], rect(frame, pane)[2]), rect(frame, name)
+    drag_divider(window, name, round(bounds[1] - 6 - (grip[0] + grip[2]) / 2), steps=20)
+    narrow = window.wait(lambda f: split(f)["divider"] is False, "the divider stayed held")
+    trail.append(split(narrow)["paneWidth"])
+    require(split(narrow)["paneWidth"] >= split(narrow)["paneMin"] - 1,
+            f"the pane went under its minimum: {split(narrow)}")
+    grip = rect(narrow, name)
+    drag_divider(window, name, round(bounds[0] + 6 - (grip[0] + grip[2]) / 2), steps=20)
+    wide = window.wait(lambda f: split(f)["divider"] is False, "the divider stayed held")
+    trail.append(split(wide)["paneWidth"])
+    room = rect(wide, stage)
+    require(room[2] - room[0] >= split(wide)["stageMin"] - 2,
+            f"the conversation went under its minimum: {room} {split(wide)}")
+    if log is not None:
+        log.write_text(json.dumps({"start": width, "total": total, "trail": trail}), encoding="utf-8")
+    reset_divider(window, name, split, width)
 
 
 def inside(frame, name, area):
@@ -324,34 +389,6 @@ def check_narrow(window, out):
     window.wait(lambda f: manager(f)["beside"] and manager(f)["paneProgress"] == 1, "the wide split did not return")
 
 
-def check_right_sidebar(window, out):
-    """The right sidebar opened over the project view sits beside it and nothing reads through it (D3).
-
-    The board's surface is clear in a glass theme, so a board layered over the sidebar let the
-    sidebar's rows show through the project view. Walglass is the look where that showed."""
-    from shell_acceptance import rightbar_theme, set_appearance
-    rightbar_theme(window, out, True)
-    window.ids.key("d", "Control_L", "Shift_L")
-    # The sash is drawn once the sidebar has finished sliding open.
-    frame = window.wait(lambda f: "rightbar-sash" in f["anchors"] and board(f)["open"],
-                        "Ctrl+Shift+D did not open the right sidebar over the project view")
-    view, side = rect(frame, "project-board"), rect(frame, "rightbar-panel")
-    require(view[2] <= side[0] + 1, f"the project view runs under the right sidebar: {view} {side}")
-    require(side[2] - side[0] >= 270, f"the right sidebar is squeezed: {side}")
-    shot(window, out, "pm-right-sidebar-glass")
-    from PIL import Image
-    with Image.open(out / "pm-right-sidebar-glass.png") as rendered:
-        x = round(side[2] - 20)
-        pixels = [rendered.getpixel((x, round(side[1] + fraction * (side[3] - side[1]))))
-                  for fraction in (0.5, 0.7, 0.9)]
-        require(pixels.count(pixels[0]) == len(pixels), f"Wallpaper reads through the sidebar: {pixels}")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-panel" not in f["anchors"]
-                and abs(rect(f, "project-board")[2] - side[2]) <= 2,
-                "closing the right sidebar did not give the project view its width back")
-    set_appearance(window)
-
-
 def journey(window, out, log):
     baseline = open_project(window, out)
     # This fixture omits the stored-row marker to emulate a gateway predating the fix.
@@ -367,10 +404,10 @@ def journey(window, out, log):
     check_thread(window, out, log)
     check_pane(window, out)
     check_drag(window, log)
+    drop_sidebar_row(window, out, "project-manager")
     check_reaction(window, out, log)
     check_states(window, out, log)
     check_narrow(window, out)
-    check_right_sidebar(window, out)
     # Escape leaves the project view; the workspace is as it was.
     window.ids.key("Escape")
     frame = window.wait(lambda f: not board(f)["open"] and board(f)["progress"] == 0

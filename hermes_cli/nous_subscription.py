@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, Optional, Set
+from typing import Iterable, Optional
 
 from hermes_cli.config import get_env_value, load_config
 from hermes_cli.nous_account import (
@@ -26,7 +26,7 @@ class _FeatureSpec:
 
     label: str
     included_by_default: bool
-    # Tool-pool coverage category (nous_account.TOOL_COVERAGE_CATEGORIES) gating per backend:
+    # Tool-pool coverage category gating per backend:
     # the free pool funds image but NOT video; STT shares TTS's "openai-audio" category.
     coverage: str
     gateway: str  # managed gateway probed for readiness (video rides image's fal-queue)
@@ -71,8 +71,6 @@ _FEATURE_ORDER = tuple(_FEATURES)
 # Public / test-referenced views over the table.
 MANAGED_FEATURE_COVERAGE_CATEGORY: dict[str, str] = {k: s.coverage for k, s in _FEATURES.items()}
 _GATEWAY_SECTION_FIELDS = {k: s.section_field for k, s in _FEATURES.items() if s.section_field}
-_ALL_GATEWAY_KEYS = tuple(_GATEWAY_SECTION_FIELDS)
-_GATEWAY_TOOL_LABELS = {k: _FEATURES[k].offer_label for k in _ALL_GATEWAY_KEYS}
 # Sections apply_*_defaults always materialise before writing selections.
 _DEFAULT_SECTIONS = ("web", "tts", "stt", "browser")
 MANAGED_IMAGE_DEFAULT_KREA_MODEL = "krea-3"
@@ -282,17 +280,6 @@ def _web_feature(web_cfg: dict[str, object], tool_enabled: bool, managed: bool, 
         current_provider=backend or search_backend or extract_backend or "",
         explicit_configured=bool(backend or search_backend or extract_backend),
     )
-
-
-def managed_image_partner(config: dict[str, object]) -> Optional[str]:
-    """Partner the image request is dispatched to (``"FAL"``, ``"Krea"`` or ``"Nous Portal"``);
-    ``None`` when a direct vendor owns it. Reads the stored values the way the runtime dispatcher
-    does, so the label and the route cannot disagree."""
-    from tools.image_generation_managed import FAL, KREA, PORTAL, managed_route
-
-    section = _section(config, "image_gen")
-    return {FAL: "FAL", KREA: "Krea", PORTAL: "Nous Portal"}.get(
-        managed_route(section.get("provider"), section.get("model")))
 
 
 def _fal_feature(key: str, tool_enabled: bool, direct: bool, managed: bool, selected: Optional[str]) -> NousFeatureState:
@@ -511,124 +498,6 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
 
 
 # Tool Gateway offer — per-tool checklist after model selection
-
-
-def _get_gateway_direct_credentials() -> dict[str, bool]:
-    """tool_key -> has_direct_credentials. Env-configured keyless local backends (SearXNG, CAMOFOX_URL)
-    count as configured so they are never classified "unconfigured" and pre-checked; Whisper shares
-    the audio key with TTS. CAMOFOX_URL: the home browses through Camofox (the ``camofox`` plugin
-    since it left core), so the managed browser is offered, not pre-checked over it."""
-    fal_direct = fal_key_is_configured()
-    audio_direct = bool(resolve_openai_audio_api_key())
-    return {
-        "web": _any_env("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "PARALLEL_API_KEY", "TAVILY_API_KEY", "PERPLEXITY_API_KEY", "EXA_API_KEY", "SEARXNG_URL"),
-        # Env-configured keyless local backend: a reachable self-hosted SearXNG is a working web setup even
-        # with no stored selection (the autodetect cascade in tools/web_tools.py picks it up), so it must
-        # not be classified "unconfigured" and pre-checked (#92647).
-        "image_gen": fal_direct,
-        "video_gen": fal_direct,
-        "tts": audio_direct or _any_env("ELEVENLABS_API_KEY"),
-        "stt": audio_direct or _any_env("GROQ_API_KEY", "MISTRAL_API_KEY"),
-        "browser": (
-            _any_env("BROWSER_USE_API_KEY", "CAMOFOX_URL")
-            or bool(get_env_value("BROWSERBASE_API_KEY") and get_env_value("BROWSERBASE_PROJECT_ID"))
-        ),
-    }
-
-
-def get_gateway_eligible_tools(config: Optional[dict[str, object]] = None, *, force_fresh: bool = False) -> tuple[list[str], list[str], list[str], list[str]]:
-    """(unconfigured, has_direct, explicit_configured, already_managed) tool key lists: no credentials
-    and no explicit non-nous selection (safe to pre-check) / own API keys / explicit non-nous selection
-    stored (e.g. keyless SearXNG) even with nothing to detect / ``use_gateway`` explicitly set."""
-    # Entitlement gates the offer (paid OR live free pool) and says which categories are covered.
-    account_info = _account_info_or_none(force_fresh=force_fresh)
-    if not (account_info and account_info.logged_in and account_info.tool_gateway_entitled):
-        return [], [], [], []
-    if config is None:
-        config = load_config() or {}
-    if not _provider_is_nous(config):
-        return [], [], [], []
-    direct = _get_gateway_direct_credentials()
-    unconfigured, has_direct, explicit_configured, already_managed = [], [], [], []
-    for key in _ALL_GATEWAY_KEYS:
-        # Only offer tools the entitlement covers (free pool: image but not video).
-        if not account_info.tool_gateway_entitled_for(_FEATURES[key].coverage):
-            continue
-        section_key, field = _GATEWAY_SECTION_FIELDS[key]
-        selected = _selected_provider(config.get(section_key), field)
-        if _uses_gateway(config.get(key)):
-            already_managed.append(key)
-        elif selected is not None and selected != "nous":
-            explicit_configured.append(key)
-        elif direct.get(key):
-            has_direct.append(key)
-        else:
-            unconfigured.append(key)
-    return unconfigured, has_direct, explicit_configured, already_managed
-
-
-def apply_gateway_defaults(config: dict[str, object], tool_keys: list[str], account_info=None) -> set[str]:
-    """Store the managed selection for ``tool_keys``; returns the set of tools actually changed."""
-    for key in _DEFAULT_SECTIONS:
-        _ensure_section(config, key)
-    changed = [key for key in _ALL_GATEWAY_KEYS if key in tool_keys]  # table order: config key order
-    for key in changed:
-        _select_nous(config, key, model=_krea_image_default(config, account_info) if key == "image_gen" else None)
-    return set(changed)
-
-
-def prompt_enable_tool_gateway(config: dict[str, object], *, force_fresh: bool = True) -> set[str]:
-    """If eligible tools exist, show a per-tool checklist to route them through the Tool Gateway.
-    Triggered by a live free pool or paid access; explicit_configured tools (e.g. ``web.backend:
-    searxng``) are configured on purpose and never offered, like already_managed."""
-    unconfigured, has_direct, _explicit, _managed = get_gateway_eligible_tools(config, force_fresh=force_fresh)
-    if not unconfigured and not has_direct:
-        return set()
-    try:
-        from hermes_cli.setup import prompt_checklist
-    except Exception:
-        return set()
-    # Frame the offer by entitlement: a $0 free-tool-pool user is not on a paid plan.
-    account_info = _account_info_or_none(force_fresh=False)
-    pool_only = bool(
-        account_info and account_info.paid_service_access is not True and account_info.tool_access is not None and account_info.tool_access.enabled
-    )
-    source_label = "free tool pool" if pool_only else "Nous subscription"
-
-    # Unconfigured tools first (pre-checked for new users), then tools with the user's own key
-    # (unchecked). Tools previously offered and left unchecked are recorded in
-    # ``tool_gateway_declined_tools`` and never pre-checked again (no re-fire on every model swap).
-    # Acceptance used to be sticky while refusal was not, so the identical pre-checked checklist re-fired on
-    # every Nous model swap. See #92647.
-    declined_raw = config.get("tool_gateway_declined_tools")
-    declined: set[str] = {str(k) for k in declined_raw} if isinstance(declined_raw, list) else set()
-    offer_keys: list[str] = list(unconfigured) + list(has_direct)
-    labels = [_GATEWAY_TOOL_LABELS[k] for k in unconfigured] + [
-        f"{_GATEWAY_TOOL_LABELS[k]} — keep using your {_FEATURES[k].direct_label}" for k in has_direct
-    ]
-    pre_selected = [i for i, k in enumerate(unconfigured) if k not in declined]
-    title = (
-        "Your free Nous tool pool — pick the tools to enable:" if pool_only
-        else "Your Nous subscription includes the Tool Gateway — pick the tools to enable:"
-    )
-    try:
-        chosen_idx = prompt_checklist(title, labels, pre_selected)
-    except (KeyboardInterrupt, EOFError, OSError, SystemExit):
-        return set()
-    chosen_keys = [offer_keys[i] for i in chosen_idx if 0 <= i < len(offer_keys)]
-    # Every offered unconfigured tool NOT chosen is a decline; choosing a previously-declined tool
-    # clears it. Cancel paths above return before this and record nothing.
-    newly_declined = [k for k in unconfigured if k not in chosen_keys and k not in declined]
-    if newly_declined or (declined & set(chosen_keys)):
-        config["tool_gateway_declined_tools"] = sorted((declined | set(newly_declined)) - set(chosen_keys))
-    changed = apply_gateway_defaults(config, chosen_keys, account_info) if chosen_keys else set()
-    if changed or newly_declined:
-        from hermes_cli.config import save_config
-
-        save_config(config)
-        for key in sorted(changed):
-            print(f"  ✓ {_GATEWAY_TOOL_LABELS.get(key, key)}: enabled via {source_label}")
-    return changed
 
 
 def ensure_nous_portal_access(*, capability: str = "the Nous Tool Gateway", coverage_category: Optional[str] = None) -> bool:

@@ -78,6 +78,8 @@ class PendingAdmission(AdmissionReceipt):
     automation: bool = False
     # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
     display_kind: str | None = None
+    # Which of the main agent's two views shows it before it is a stored row (``gateway.conclave``).
+    audience: str = 'main'
 
 
 @dataclass(frozen=True)

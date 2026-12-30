@@ -48,7 +48,7 @@ def _builtin_gateway_liveness() -> Optional[bool]:
 
     A gateway launched from this home proves itself by process liveness. Any other scheduler that
     ticks this home — the host multiplexer for a served profile, or the in-process ticker inside
-    ``hermes serve`` / the Desktop backend (#121881) — proves itself only by the fresh heartbeat it
+    ``pantheon serve`` / the Desktop backend (#121881) — proves itself only by the fresh heartbeat it
     writes into this home's store. External providers use their own machinery and are exempt.
     """
     try:
@@ -92,9 +92,9 @@ def _warn_if_gateway_not_running() -> None:
     # profile's jobs, so a bare "not running" reads as a system claim it cannot make (#99579).
     print(color(f"  ⚠  Scheduler is not ready for profile '{get_active_profile_name()}': "
                 "no gateway serves it and no fresh ticker heartbeat.", Colors.YELLOW))
-    print(color("     If no gateway is running: hermes gateway install\n"
-                "                    sudo hermes gateway install --system  # Linux servers\n"
-                "     Check status:  hermes cron status", Colors.DIM))
+    print(color("     If no gateway is running: pantheon gateway install\n"
+                "                    sudo pantheon gateway install --system  # Linux servers\n"
+                "     Check status:  pantheon cron status", Colors.DIM))
 
 
 def _format_lateness(seconds: float) -> str:
@@ -132,6 +132,17 @@ def _next_run_overdue_seconds(next_run_at: Any) -> Optional[float]:
     return (now().astimezone(UTC) - dt.astimezone(UTC)).total_seconds()
 
 
+def _effective_overdue_seconds(job: Optional[dict[str, Any]], next_run_at: Any) -> Optional[float]:
+    """Seconds past the job's effective due instant (nominal ``next_run_at`` plus any deterministic
+    spread offset), so a job intentionally held inside its jitter window is not flagged overdue."""
+    overdue_s = _next_run_overdue_seconds(next_run_at)
+    if overdue_s is None or job is None:
+        return overdue_s
+    from cron.occurrences import spread_offset_seconds
+
+    return overdue_s - spread_offset_seconds(job, next_run_at)
+
+
 def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     """``("Next run" | "Overdue", value)`` for one job.
 
@@ -139,7 +150,7 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
-    overdue_s = _next_run_overdue_seconds(stamp)
+    overdue_s = _effective_overdue_seconds(job, stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
         return ("Next run", stamp)
@@ -199,7 +210,7 @@ def cron_list(show_all: bool = False):
     from hermes_cli.profiles import get_active_profile_name
     if not jobs:
         print(color(f"No scheduled jobs in profile '{get_active_profile_name()}'.\n"
-                    "Create one with 'hermes cron create ...' or the /cron command in chat.", Colors.DIM))
+                    "Create one with 'pantheon cron create ...' or the /cron command in chat.", Colors.DIM))
         return
 
     _print_banner(f"Scheduled Jobs (profile: {get_active_profile_name()})")
@@ -258,6 +269,7 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
          if job.get("no_agent") else ""),
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
+        ("Jitter", f"up to {job['jitter_seconds']}s" if job.get("jitter_seconds") else ""),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
@@ -282,14 +294,14 @@ def _short_reason(text: Any, limit: int = 120) -> str:
 
 
 def _delivery_fix_hint(job: dict[str, Any]) -> str:
-    return (f"Check the target with `hermes cron status` or change it with "
-            f"`hermes cron edit {job.get('id', '<id>')} --deliver <target>`.")
+    return (f"Check the target with `pantheon cron status` or change it with "
+            f"`pantheon cron edit {job.get('id', '<id>')} --deliver <target>`.")
 
 
 def _missed_fire_issue(job: dict[str, Any], fire_err: dict[str, Any]) -> str:
     return (f"missed scheduled fire at {fire_err.get('at', '?')}: {_short_reason(fire_err['detail'])}. "
-            "The messaging gateway was unreachable. Run `hermes gateway restart`, then "
-            f"`hermes cron run {job.get('id', '<id>')}` to run it now.")
+            "The messaging gateway was unreachable. Run `pantheon gateway restart`, then "
+            f"`pantheon cron run {job.get('id', '<id>')}` to run it now.")
 
 
 def _job_warnings(job: dict[str, Any]) -> list[str]:
@@ -344,15 +356,17 @@ def cron_tick():
         # For the one-shot CLI surface, report cleanly instead of dumping a traceback; the gateway ticker
         # loop handles its own retry. See #87644.
         print(color(f"✗ Cron tick failed: {exc}", Colors.RED))
-        print("  Check `hermes cron status` and the gateway log for details.")
+        print("  Check `pantheon cron status` and the gateway log for details.")
         return 1
     return 0
 
 
-# Ledger ``delivery_outcome`` -> what happened to the run's message, as `cron runs` prints it.
+# What happened to the run's message, as `cron runs` prints it.
 _DELIVERY_OUTCOME_LABELS = {
     "delivered": ("delivered", Colors.GREEN),
     "failed": ("NOT delivered", Colors.RED),
+    "unknown": ("unknown (may have arrived)", Colors.YELLOW),
+    "unverified": ("failed or cut off (queue unreadable)", Colors.YELLOW),
     "queued": ("delivery pending", Colors.YELLOW),
     "not_configured": ("not delivered: no target", Colors.YELLOW),
     "suppressed": ("nothing sent", Colors.DIM),
@@ -369,14 +383,16 @@ def _delivery_outcome_label(outcome: Optional[str]) -> str:
 
 def cron_runs(job_id: Optional[str] = None, limit: int = 20):
     """Show indexed durable cron execution history, with what became of each run's message."""
+    from cron.delivery_outcome import reported_outcomes
     from cron.executions import list_executions
     records = list_executions(job_id=job_id, limit=limit)
     if not records:
         print("No cron execution attempts recorded.")
         return
+    outcomes = reported_outcomes(records)
     for record in records:
         print(f"{record.get('id', '?')}  {record.get('status', '?'):<9}  "
-              f"delivery={_delivery_outcome_label(record.get('delivery_outcome'))}  "
+              f"delivery={_delivery_outcome_label(outcomes[record['id']])}  "
               f"job={record.get('job_id', '?')}  source={record.get('source', '?')}  "
               f"{record.get('claimed_at', '?')}")
         if record.get("error"):
@@ -397,7 +413,7 @@ def cron_incidents(args) -> int:
     if action == "ack":
         incident_id = getattr(args, "incident_id", None)
         if not incident_id:
-            print(color("✗ Incident ID required: hermes cron incidents ack <incident_id>", Colors.RED))
+            print(color("✗ Incident ID required: pantheon cron incidents ack <incident_id>", Colors.RED))
             return 1
         if ack_incident(incident_id):
             print(color(f"✓ Incident {incident_id} acknowledged (closed).", Colors.GREEN))
@@ -428,13 +444,13 @@ def cron_incidents(args) -> int:
             if label != "Output" or value:
                 print(f"    {label + ':':<12}{value}")
         print()
-    print(color(f"  {len(incidents)} incident(s)  |  ack one with: hermes cron incidents ack <id>",
+    print(color(f"  {len(incidents)} incident(s)  |  ack one with: pantheon cron incidents ack <id>",
                 Colors.DIM))
     return 0
 
 
 _PERMISSION_HINT = ("  Hint: jobs.json may be owned by another user (e.g. rewritten by a root "
-                    "`docker exec hermes hermes cron ...`). Fix ownership to match the gateway "
+                    "`docker exec hermes pantheon cron ...`). Fix ownership to match the gateway "
                     "user, and prefer `docker exec -u <uid>:<gid>`.")
 _FD_EXHAUSTION_HINT = ("  Hint: the ticker hit file-descriptor exhaustion (EMFILE). The scheduler "
                        "now retries with backoff and attempts fd reclamation, but if the leak "
@@ -473,14 +489,14 @@ def _probe_then_list_jobs(*, include_disabled: bool, brief: bool = False):
 def _print_store_unwritable(report: dict, *, brief: bool = False) -> None:
     if brief:  # `cron list`: one line
         print(color(f"⚠ Cron store {report['store']} is NOT writable ({report['error']}) — scheduled jobs "
-                    f"are being skipped; {report['fix']}. See `hermes cron status`.", Colors.RED))
+                    f"are being skipped; {report['fix']}. See `pantheon cron status`.", Colors.RED))
         return
     print(color("⚠ Cron store is NOT writable — scheduled jobs are being skipped", Colors.RED))
     print(color(f"  {report['store']}: {report['error']} (last successful write {report['since']})", Colors.RED))
     print(color(f"  Fix: {report['fix']}. Each due job then fires once on the next tick.", Colors.YELLOW))
 
 
-def _print_ticker_health(pids: list, restart_command: str = "hermes gateway restart") -> None:
+def _print_ticker_health(pids: list, restart_command: str = "pantheon gateway restart") -> None:
     """Report builtin-ticker liveness for a gateway process known to be alive.
 
     The ticker THREAD can die silently or stay alive while every tick fails, so check both
@@ -505,14 +521,14 @@ def _print_ticker_health(pids: list, restart_command: str = "hermes gateway rest
         # Ticker never started (non-cron profile, gateway just started, or a config issue).
         _warn("⚠ Gateway is running but the cron ticker has not reported a heartbeat.")
         print("  Cron jobs will NOT fire until the ticker writes its first heartbeat.\n"
-              "  If the gateway just started, wait ~60s and re-run `hermes cron status`.\n"
+              "  If the gateway just started, wait ~60s and re-run `pantheon cron status`.\n"
               f"  If heartbeat never appears, restart: {restart_command}")
     elif not _ticker_age_is_fresh(hb_age):  # ticker thread is gone
         _warn("⚠ Gateway is running but the cron ticker looks STALLED — "
               f"no heartbeat for {int(hb_age)}s (expected every ~60s).")
         print(f"  Cron jobs may NOT be firing. Restart: {restart_command}")
     elif (skew := stale_code_yield_labels(last_error)) is not None:
-        # `hermes update` moved the checkout under a running gateway: its ticker yields every
+        # `pantheon update` moved the checkout under a running gateway: its ticker yields every
         # tick (heartbeat stays fresh, nothing dispatches) until the process is restarted (#117275).
         _warn("⚠ Gateway is running STALE code — its cron ticker yields every tick and "
               "fires NOTHING.")
@@ -593,7 +609,7 @@ def cron_status():
             if not gateway_alive_via_lock:
                 served_by_multiplexer = named_profile_served_by_running_multiplexer()
             if not gateway_alive_via_lock and not served_by_multiplexer:
-                # `hermes serve` / the Desktop backend ticks every local profile in-process: no
+                # `pantheon serve` / the Desktop backend ticks every local profile in-process: no
                 # gateway argv, lock or host record — only the heartbeat it writes here (#121881).
                 with contextlib.suppress(Exception):
                     from cron.jobs import get_ticker_heartbeat_age, ticker_heartbeat_writer_alive
@@ -601,7 +617,7 @@ def cron_status():
                                          and ticker_heartbeat_writer_alive())
         if host is not None:
             print(f"  Scheduler host: {host.describe()}")
-            # `hermes gateway restart` exits 78 for a served NAMED profile
+            # `pantheon gateway restart` exits 78 for a served NAMED profile
             # (_guard_named_profile_under_multiplexer): name the profile that LAUNCHED the host
             # process. On a standalone fleet that is this profile itself, not default (#120871).
             owner = None
@@ -609,13 +625,13 @@ def cron_status():
                 from hermes_cli.gateway import host_multiplexer_serving
                 owner = host_multiplexer_serving(active)
             host_profile = owner.profile_label if owner is not None else "default"
-            _print_ticker_health([host.pid], restart_command=f"hermes --profile {host_profile} gateway restart")
+            _print_ticker_health([host.pid], restart_command=f"pantheon --profile {host_profile} gateway restart")
         elif pids or gateway_alive_via_lock or served_by_multiplexer or in_process_ticker:
             if served_by_multiplexer:
                 print("  Scheduler host: the host gateway (multiplexing this profile)")
-                _print_ticker_health([], restart_command="hermes --profile default gateway restart")
+                _print_ticker_health([], restart_command="pantheon --profile default gateway restart")
             elif in_process_ticker:
-                print(f"  Scheduler host: an in-process ticker (hermes serve / Desktop backend) ticking profile '{active}'")
+                print(f"  Scheduler host: an in-process ticker (pantheon serve / Desktop backend) ticking profile '{active}'")
                 _print_ticker_health([], restart_command="restart the Hermes Desktop app (or its serve backend)")
             else:
                 _print_ticker_health(pids)
@@ -633,15 +649,15 @@ def cron_status():
                                 f"{_format_lateness(hb_age)} ago — jobs that came due "
                                 "since then have not fired.", Colors.YELLOW))
             print("\n  Start the ONE host gateway (it multiplexes every profile, this one included):\n"
-                  "    hermes --profile default gateway install   # user service\n"
-                  "    sudo hermes --profile default gateway install --system  # Linux servers: boot-time service\n"
-                  "    hermes --profile default gateway run       # Or run in foreground")
+                  "    pantheon --profile default gateway install   # user service\n"
+                  "    sudo pantheon --profile default gateway install --system  # Linux servers: boot-time service\n"
+                  "    pantheon --profile default gateway run       # Or run in foreground")
             if active not in ("default", "custom"):
                 print("\n  It serves this profile automatically. If a per-profile service or gateway\n"
                       "  from an older release is still installed, fold it in (preflight + dry run):\n"
-                      "      hermes --profile default gateway migrate --multiplex --dry-run\n"
-                      "      hermes --profile default gateway migrate --multiplex\n"
-                      "  Check: hermes cron status from this profile should show its ticker heartbeat.\n")
+                      "      pantheon --profile default gateway migrate --multiplex --dry-run\n"
+                      "      pantheon --profile default gateway migrate --multiplex\n"
+                      "  Check: pantheon cron status from this profile should show its ticker heartbeat.\n")
 
     print()
     _print_active_jobs_summary(active_jobs)
@@ -659,12 +675,19 @@ def _print_active_jobs_summary(jobs) -> None:
     # job its configured zone), so order by instant, never by ISO text; display the stored stamp.
     # `_parse_aware` hands back one shared ZoneInfo, and Python compares same-tzinfo datetimes
     # by wall clock (wrong across a DST fold) — normalise to UTC before ordering.
-    next_runs = [(parsed.astimezone(UTC), j["next_run_at"]) for j in jobs
-                 if (parsed := _parse_aware(j.get("next_run_at"))) is not None]
+    from datetime import timedelta
+    from cron.occurrences import spread_offset_seconds
+
+    next_runs = [
+        (parsed.astimezone(UTC) + timedelta(seconds=spread_offset_seconds(j, j["next_run_at"])),
+         j["next_run_at"], j)
+        for j in jobs
+        if (parsed := _parse_aware(j.get("next_run_at"))) is not None
+    ]
     print(f"  {len(jobs)} active job(s)")
     if next_runs:
-        earliest = min(next_runs, key=lambda run: run[0])[1]
-        overdue_by = _next_run_overdue_seconds(earliest)
+        _, earliest, earliest_job = min(next_runs, key=lambda run: run[0])
+        overdue_by = _effective_overdue_seconds(earliest_job, earliest)
         if overdue_by is not None and overdue_by > _OVERDUE_GRACE_SECONDS:
             # #114309: a dead scheduler leaves next_run_at stranded in the past; presenting it
             # as an upcoming "Next run" hides the outage. Same 15m grace as `cron doctor`
@@ -718,9 +741,9 @@ def _script_health_issue(script: str) -> Optional[str]:
 _OVERDUE_GRACE_SECONDS = 15 * 60
 
 
-def _next_run_overdue_issue(next_run: str) -> Optional[str]:
+def _next_run_overdue_issue(next_run: str, job: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Issue string when ``next_run_at`` is parked in the past."""
-    overdue_s = _next_run_overdue_seconds(next_run)
+    overdue_s = _effective_overdue_seconds(job, next_run)
     if overdue_s is None:
         return f"next_run_at is not a valid timestamp: {next_run!r}"
     if overdue_s <= _OVERDUE_GRACE_SECONDS:
@@ -752,7 +775,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        issue = _next_run_overdue_issue(next_run) if next_run else "active job has no next_run_at"
+        issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
         if issue:
             issues.append(issue)
     script = str(job.get("script") or "").strip()
@@ -798,7 +821,7 @@ def cron_doctor() -> int:
         for issue in issues:
             print(f"    - {issue}")
     print()
-    print(color("Review the findings above, then run `hermes cron doctor` again.", Colors.DIM))
+    print(color("Review the findings above, then run `pantheon cron doctor` again.", Colors.DIM))
     return 1
 
 
@@ -808,8 +831,9 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
-                   ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("wrap_response", "wrap_response"))
+                   ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
+                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"),
+                   ("title", "title"), ("about", "about"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -979,7 +1003,7 @@ def cron_resume(args) -> int:
 
 
 def cron_notepad(args) -> int:
-    """Handle ``hermes cron notepad <job_id> [get|set|delete|list]`` (per-job durable KV).
+    """Handle ``pantheon cron notepad <job_id> [get|set|delete|list]`` (per-job durable KV).
 
     A running cron agent updates its own notepad via its terminal tool; the scheduler injects
     non-empty notepads into the job prompt on each run.
@@ -1003,7 +1027,7 @@ def cron_notepad(args) -> int:
             return 0
         usage_args = "set <key> <value>" if action == "set" else f"{action} <key>"
         if key is None or (action == "set" and value is None):
-            print(color(f"Usage: hermes cron notepad <job_id> {usage_args}", Colors.RED))
+            print(color(f"Usage: pantheon cron notepad <job_id> {usage_args}", Colors.RED))
             return 1
         if action == "set":
             notepad.set_note(job_id, key, value)
@@ -1042,6 +1066,42 @@ def cron_cancel(args) -> int:
     return 0
 
 
+def cron_titles(args) -> int:
+    """Propose plain titles for every routine; ``--apply`` writes them (``--from``: reviewed titles)."""
+    from cron.jobs import list_jobs, update_job
+    from cron.routine_titles import load_reviewed, propose
+
+    reviewed = None
+    if getattr(args, "titles_from", None):
+        try:
+            reviewed = load_reviewed(Path(args.titles_from).expanduser())
+        except (OSError, ValueError) as exc:
+            print(color(f"Could not read {args.titles_from}: {exc}", Colors.RED))
+            return 1
+    rows = propose(list_jobs(include_disabled=True), reviewed=reviewed, ai=getattr(args, "ai", False))
+    if not getattr(args, "all", False):
+        rows = [row for row in rows if not row["current"] or row["source"] == "reviewed"]
+    # A name that already reads as the right title needs nothing written.
+    rows = [row for row in rows if row["proposed"] not in (row["current"], row["name"]) or row.get("about")]
+    if getattr(args, "json", False):
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+    else:
+        for row in rows:
+            print(f"{row['id']}  {row['name']!r}\n    -> {row['proposed']}  ({row['source']})")
+            if row.get("about"):
+                print(f"       {row['about']}")
+        if not rows:
+            print("Every routine already has a plain title.")
+    if not getattr(args, "apply", False):
+        if rows:
+            print("\nDry run. Re-run with --apply to write these titles.")
+        return 0
+    for row in rows:
+        update_job(row["id"], {"title": row["proposed"], **({"about": row["about"]} if row.get("about") else {})})
+    print(color(f"Wrote {len(rows)} title(s).", Colors.GREEN))
+    return 0
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1051,6 +1111,7 @@ _CRON_SUBCOMMANDS = {
     "runs": lambda a: cron_runs(getattr(a, "job_id", None), getattr(a, "limit", 20)) or 0,
     "incidents": lambda a: cron_incidents(a),
     "notepad": lambda a: cron_notepad(a),
+    "titles": lambda a: cron_titles(a),
     "create": lambda a: cron_create(a),
     "edit": lambda a: cron_edit(a),
     "pause": lambda a: _job_action("pause", a.job_id, "Paused"),
@@ -1071,5 +1132,5 @@ def cron_command(args):
     if handler is not None:
         return handler(args)
     print(f"Unknown cron command: {subcmd}\n"
-          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|remove|status|runs|doctor|tick]")
+          "Usage: pantheon cron [list|create|edit|pause|resume|run|cancel|remove|status|runs|doctor|tick]")
     sys.exit(1)

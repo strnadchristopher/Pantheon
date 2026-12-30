@@ -9,9 +9,12 @@ client's probe state (``pair-*.json``) and a screenshot (``pair-*.png``); the ga
 read over a second, plain bridge connection, and what the fake models were sent is read from their
 call logs. A failed step is recorded and the journey moves on; ``results.json`` has every check.
 """
+import contextlib
 import json
 import os
 import queue
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +27,8 @@ from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import real_pair_conclave
+from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
 RESULTS = []
@@ -53,7 +58,6 @@ def capture(out, shot):
 class Backend:
     def __init__(self, out):
         self.out = out
-        self.control = out
         self.home = Path(os.environ["HERMES_HOME"])
         self.proc = None
 
@@ -87,9 +91,17 @@ class Backend:
                 os.killpg(self.proc.pid, signal.SIGKILL)
                 self.proc.wait(timeout=10)
 
+    def signal(self, number):
+        os.killpg(self.proc.pid, number)
+
+    def kill(self):
+        """What a crash or the OOM killer does: no shutdown code runs."""
+        self.signal(signal.SIGKILL)
+        self.proc.wait(timeout=20)
+
     def calls(self, name):
         try:
-            return [json.loads(line) for line in (self.control / name).read_text().splitlines() if line.strip()]
+            return [json.loads(line) for line in (self.out / name).read_text().splitlines() if line.strip()]
         except OSError:
             return []
 
@@ -105,7 +117,7 @@ class Backend:
         return next((c for c in reversed(self.model_calls()) if typed in c["last_user"]), None)
 
     def set_control(self, name, value):
-        path = self.control / name
+        path = self.out / name
         if value is None:
             path.unlink(missing_ok=True)
         else:
@@ -132,7 +144,6 @@ class Gateway:
         self.stdin.flush()
         self.frames = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
-        self.events = []
         self.next = 0
         first = self.frames.get(timeout=30)
         if first.get("bridge") != "connected":
@@ -155,7 +166,6 @@ class Gateway:
                 if "error" in frame:
                     raise RuntimeError(f"{method}: {frame['error']}")
                 return frame["result"]
-            self.events.append(frame)
         raise RuntimeError(f"{method}: no reply")
 
     def rows(self, **params):
@@ -237,14 +247,6 @@ def soft_wait(window, accept, seconds=20):
         return None
 
 
-def r5(window):
-    return window.read()["state"]["pantheon"]
-
-
-def rows(window):
-    return {row["id"]: row for row in r5(window)["rows"]}
-
-
 def row_of(window, sid):
     return rows(window).get(sid)
 
@@ -255,14 +257,6 @@ def shot(window, out, name, settle=0.35, park=True):
     time.sleep(settle)
     window.png(out / f"pair-{name}.png")
     (out / f"pair-{name}.json").write_text(json.dumps(window.read(), indent=1), encoding="utf-8")
-
-
-def hover(window, name, settle=0.25):
-    from parity_driver import apply_rect
-    frame = window.wait(lambda f: name in f["anchors"], f"{name} not painted")
-    left, top, right, bottom = apply_rect(frame["anchors"][name])
-    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    time.sleep(settle)
 
 
 def new_chat(window):
@@ -319,12 +313,6 @@ def send(window, text, reply=True, seconds=40):
              and f["state"]["messages"][-1][0] == "assistant" and len(f["state"]["messages"]) >= before + 2
              and f["state"]["session"], f"no finished reply to: {text}", seconds)
     return window.read()["state"]["session"]
-
-
-def open_menu(window, sid):
-    hover(window, f"stored:{sid}")
-    window.click(f"more:{sid}")
-    window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("sid") == sid, "row menu did not open")
 
 
 def open_settings(window):
@@ -1203,6 +1191,714 @@ def session_links(j, check):
         shot(w, j.out, "session-links-streamed")
     finally:
         b.set_control("model.json", None)
+
+
+def stored_count(sid, text):
+    """How many saved user rows of the chat are exactly *text*."""
+    snapshot = gw("session.resume", session_id=sid, display_projection=False)
+    rows = [m for m in snapshot.get("messages", []) if m.get("role") == "user"]
+    return sum(_row_text(m).strip() == text for m in rows)
+
+
+def _row_text(message):
+    body = message.get("text") or message.get("content") or ""
+    return "".join(part.get("text", "") for part in body) if isinstance(body, list) else body
+
+
+def drop_connection(window):
+    """Kill the client's bridge, which is its whole connection to the gateway."""
+    children = subprocess.run(["pgrep", "-P", str(window.proc.pid), "-f", "real_pair_bridge|bridge.py"],
+                              capture_output=True, text=True, check=False, timeout=10).stdout.split()
+    assert children, "the client has no bridge process"
+    for pid in children:
+        subprocess.run(["pkill", "-KILL", "-P", pid], check=False, timeout=10)
+        with contextlib.suppress(ProcessLookupError):  # it follows its bridge out
+            os.kill(int(pid), signal.SIGKILL)
+
+
+@step
+def delivery(j, check):
+    """docs/delivery-contract.md with the real client and gateway: whatever breaks while a message or a
+    steer is on its way, it is saved once, shown once and reaches the model, and nobody presses Retry."""
+    w, b = j.window, j.backend
+
+    def landed(w, sid, text, how, seconds=90):
+        deadline = time.monotonic() + seconds
+        count = heard = shown = failed = 0
+        while time.monotonic() < deadline:
+            frame = w.read()
+            failed += "composer-send-failed" in frame["anchors"]
+            shown = sum(role == "user" and body == text for role, body in frame["state"]["messages"])
+            try:
+                count = stored_count(sid, text)
+            except (RuntimeError, queue.Empty, OSError):
+                count = 0
+            heard = any(any(text in user for user in call["users"]) for call in b.model_calls())
+            if count == 1 and heard and shown == 1 and not frame["state"]["running"]:
+                break
+            time.sleep(0.5)
+        time.sleep(4)  # a late second copy would land here
+        frame = w.read()
+        count = stored_count(sid, text)
+        shown = sum(role == "user" and body == text for role, body in frame["state"]["messages"])
+        check(f"{how}: saved exactly once", count == 1, f"{count} saved")
+        check(f"{how}: reached the model", heard)
+        check(f"{how}: shown exactly once", shown == 1, frame["state"]["messages"][-6:])
+        check(f"{how}: never asked for a manual Retry", not failed, failed)
+        check(f"{how}: nothing left waiting", not (frame["state"].get("optimisticSend") or {}).get("visible")
+              and all(tab["outbox"] == 0 for tab in frame["state"]["navigationTabs"]), frame["state"]["navigationTabs"])
+        shot(w, j.out, "delivery-" + how.replace(" ", "-"))
+
+    def frozen_send(w, text):
+        type_into_draft(w, text)
+        b.signal(signal.SIGSTOP)  # the send leaves the client and nobody reads it
+        press_send(w, text)
+        time.sleep(0.5)
+
+    new_chat(w)
+    sid = send(w, "Start the delivery chat")
+
+    text = "Sent as the connection dropped"
+    frozen_send(w, text)
+    drop_connection(w)
+    b.signal(signal.SIGCONT)
+    landed(w, sid, text, "connection dropped mid-send")
+
+    text = "Sent to a frozen gateway"
+    frozen_send(w, text)
+    time.sleep(25)
+    shot(w, j.out, "delivery-frozen-waiting")
+    b.signal(signal.SIGCONT)
+    landed(w, sid, text, "gateway frozen 25 s")
+
+    text = "Sent as the gateway was killed"
+    frozen_send(w, text)
+    b.kill()
+    time.sleep(2)
+    shot(w, j.out, "delivery-killed-waiting")
+    b.start()
+    landed(w, sid, text, "gateway killed mid-send")
+
+    for text, how, before in (("Steer just before the kill", "gateway killed after a steer", False),
+                              ("Steer into the kill", "gateway killed mid-steer", True)):
+        slow = f"Please take your time with this, {how}"
+        type_into_draft(w, slow)
+        press_send(w, slow)
+        w.wait(lambda f: f["state"]["running"], "the slow turn did not start")
+        time.sleep(1)
+        type_into_draft(w, text)
+        if before:
+            b.signal(signal.SIGSTOP)
+        press_send(w, text)
+        time.sleep(0.5 if before else 1.5)
+        b.kill()
+        b.start()
+        landed(w, sid, text, how)
+        check(f"{how}: the interrupted message is still saved once", stored_count(sid, slow) == 1,
+              stored_count(sid, slow))
+
+    text = "Sent as the app was killed"
+    frozen_send(w, text)
+    w.proc.kill()
+    w.proc.wait(timeout=10)
+    b.signal(signal.SIGCONT)
+    w = j.restart()
+    if w.read()["state"]["session"] != sid:
+        open_chat(w, sid)
+    landed(w, sid, text, "app killed mid-send")
+
+
+class Stillness:
+    """Every painted element's place, sampled while the connection breaks and comes back. A *move* is a
+    frame in which something on screen before and after it changed place or size by 1 px or more."""
+
+    def __init__(self, window):
+        self.window, self.frames, self.done = window, [], threading.Event()
+        self.thread = threading.Thread(target=self._sample, daemon=True)
+
+    def _sample(self):
+        last, began = None, time.monotonic()
+        while not self.done.wait(0.008):
+            try:
+                raw = self.window.observe.read_text(encoding="utf-8")
+                if raw == last:
+                    continue
+                frame = json.loads(raw)
+            except (OSError, ValueError):
+                continue
+            last = raw
+            self.frames.append((time.monotonic() - began, frame["state"]["boot"],
+                                {name: anchor["rect"] for name, anchor in frame["anchors"].items()},
+                                (frame["anchors"].get("connection-status") or {}).get("text")))
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join(timeout=5)
+
+    def report(self):
+        moves, gone, seen = [], set(), self.frames[0][2] if self.frames else {}
+        for (_, _, old, _), (at, boot, new, _) in zip(self.frames, self.frames[1:]):
+            moved = {name: [round((b - a) / 64, 1) for a, b in zip(old[name], new[name])]
+                     for name in old.keys() & new.keys()
+                     if name != "turn-progress-flow"  # the running light's own animation
+                     and any(abs(b - a) >= 64 for a, b in zip(old[name], new[name]))}
+            if moved:
+                moves.append({"at": round(at, 2), "boot": boot, "moved": moved})
+            gone |= seen.keys() - new.keys()
+        labels = [(round(at, 2), text["label"]) for at, _, _, text in self.frames if text]
+        return {"frames": len(self.frames), "moves": moves, "gone": sorted(gone), "labels": labels}
+
+
+@step
+def calm_reconnect(j, check):
+    """docs/delivery-contract.md §6: a blip shows nothing, a longer outage says so quietly, and the chat,
+    the draft and every control stay where they were until the gateway answers again."""
+    w, b = j.window, j.backend
+
+    def measured(how, broken, still):
+        held = w.read()["state"]["draft"]
+        with Stillness(w) as still_life:
+            time.sleep(0.3)
+            broken()
+            wait(w, lambda f: f["state"]["boot"] == "ready" and f["state"]["session"] == sid,
+                 f"{how}: the chat did not come back", 60)
+            time.sleep(3)
+        report = still_life.report()
+        (j.out / f"stillness-{how.replace(' ', '-')}.json").write_text(json.dumps(report, indent=1))
+        print(f"STEP {how}: {len(report['moves'])} moves, {len(report['gone'])} elements dropped out", flush=True)
+        if still:
+            # The notice stands in for the activity pill, in a row of fixed height, and grows its button.
+            moves = [move for move in report["moves"] if move["moved"].keys() - {"connection-status"}]
+            gone = [name for name in report["gone"]
+                    if name != "composer-activity-pill" and not name.startswith("session-activity/")]
+            check(f"{how}: nothing moved", not moves, moves[:3])
+            check(f"{how}: nothing dropped out", not gone, gone)
+        check(f"{how}: the draft is untouched", w.read()["state"]["draft"] == held)
+        return report
+
+    def outage():
+        b.kill()
+        for after, name in ((1.0, "blip"), (3.0, "reconnecting"), (14.0, "long")):
+            time.sleep(after)
+            shot(w, j.out, f"calm-{name}", settle=0, park=False)
+        b.start()
+
+    new_chat(w)
+    for text in ("Start the calm chat", "Tell me a little more", "And one last thing"):
+        sid = send(w, text)
+    type_into_draft(w, "A thought I have not sent")
+    w.ids.move(0, 0)
+    time.sleep(4)  # the last reply's own settling is not the outage's
+    shot(w, j.out, "calm-before")
+    report = measured("a dropped socket", lambda: drop_connection(w), True)
+    check("a dropped socket: no notice within the first 2 s", not report["labels"], report["labels"][:2])
+    report = measured("a gateway restart", outage, True)
+    first = report["labels"][0] if report["labels"] else None
+    check("a gateway restart: the notice waits 2 s", first is not None and first[0] >= 2, first)
+    check("a gateway restart: one steady notice", len({label for _, label in report["labels"]}) == 1,
+          sorted({label for _, label in report["labels"]}))
+    shot(w, j.out, "calm-after")
+
+    slow = "Please take your time with this calm one"
+    type_into_draft(w, slow)
+    press_send(w, slow)
+    w.wait(lambda f: f["state"]["running"], "the slow turn did not start")
+    type_into_draft(w, "Typed while it works")
+    time.sleep(1.5)
+    measured("a drop mid-turn", lambda: drop_connection(w), False)
+    shot(w, j.out, "calm-mid-turn")
+    wait(w, lambda f: not f["state"]["running"], "the slow turn did not finish", 60)
+    check("a drop mid-turn: the message is saved once", stored_count(sid, slow) == 1, stored_count(sid, slow))
+
+
+@step
+def quiet_notifications(j, check):
+    """The gateway's own gate end to end: a finished turn is silent, a question it leaves shows once, Yes from
+    the toast and from the system's notification reaches that chat, and a clear elsewhere removes it here."""
+    from notifications_acceptance import Scene
+    try:
+        gw("notifications.list")
+    except RuntimeError as refused:
+        print(f"STEP quiet_notifications: skipped, no notification gate here ({refused})", flush=True)
+        return
+    w = j.window
+    scene = Scene(w, j.out, j.out / "notice.log")
+    park = make_chat(w, "a chat to park on while others ask")
+
+    def notices(system=False):
+        return w.read()["state"]["notices"]["system" if system else "toasts"]
+
+    def asks(text, reply):
+        j.backend.set_control("model.json", {"reply": reply, "delay": 6})
+        sid = finish_hidden(w, j, text, park)
+        gateway_until(lambda r: sid in r and not r[sid]["running"] and r[sid]["message_count"] >= 2, 40)
+        j.backend.set_control("model.json", {})
+        return sid
+
+    def heard(sid):
+        said = gw("session.resume", session_id=sid, display_projection=False)["messages"]
+        return [_row_text(row) for row in said if row.get("role") == "user" and _row_text(row).startswith("Yes")]
+
+    def shows(system=False):
+        return soft_wait(w, lambda f: len(f["state"]["notices"]["system" if system else "toasts"]) == 1, 30)
+
+    def empty():
+        return soft_wait(w, lambda f: not f["state"]["notices"]["toasts"] and not f["state"]["notices"]["system"], 15)
+
+    with scene.service():
+        asks("tidy the changelog", "The changelog is tidy.")
+        time.sleep(5)
+        check("a finished turn shows nothing", not notices() and not notices(True), w.read()["state"]["notices"])
+
+        sid = asks("prepare the merge", "The branch is ready. Should I merge PR #131 into beta?")
+        check("a question it leaves shows one toast", shows() is not None, w.read()["state"]["notices"])
+        found = notices()[0]
+        check("the toast carries the gateway's words", found["title"].startswith("Needs You: ")
+              and found["body"] == "Should I merge PR #131 into beta?" and found["answers"] == 2, found)
+        check("the system shows nothing while the window is focused", not scene.system()["notified"], scene.system())
+        shot(w, j.out, "notice-toast")
+        w.click(f"notice-yes/{found['id']}")
+        check("the answered toast leaves", empty() is not None, w.read()["state"]["notices"])
+        gateway_until(lambda r: r[sid]["message_count"] >= 4, 40)
+        check("Yes reached that chat once", len(heard(sid)) == 1, heard(sid))
+
+        asks("prepare the tag", "The tag is ready. Should I push tag v9?")
+        check("a second question shows", shows() is not None, w.read()["state"]["notices"])
+        gw("notifications.clear", ids=[notices()[0]["id"]], reason="dismissed")
+        check("a clear from another client removes it here", empty() is not None, w.read()["state"]["notices"])
+
+        j.backend.set_control("model.json", {"reply": "The export is ready. Should I send it?", "delay": 8})
+        sid = finish_hidden(w, j, "prepare the export", park)
+        scene.focus(False)
+        check("not focused, the system shows it", shows(True) is not None, w.read()["state"]["notices"])
+        j.backend.set_control("model.json", {})
+        shown = scene.system()["notified"]
+        check("and only the system, once", len(shown) == 1 and not notices(), shown)
+        scene.press(shown[0]["number"], action="choice:yes")
+        check("the answered system notification leaves", empty() is not None, w.read()["state"]["notices"])
+        gateway_until(lambda r: r[sid]["message_count"] >= 4, 40)
+        check("the system's Yes reached that chat once", len(heard(sid)) == 1, heard(sid))
+        scene.focus(True)
+
+
+def _cron(code):
+    """Run *code* against this run's own job store, in a fresh interpreter; it prints JSON."""
+    done = subprocess.run([os.environ["REAL_PAIR_PYTHON"], "-B", "-c", "import json\nfrom cron import jobs\n" + code],
+                          cwd=os.environ["REAL_PAIR_TREE"], capture_output=True, text=True, timeout=60, check=True,
+                          env={**os.environ, "PYTHONPATH": os.environ["REAL_PAIR_TREE"]})
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@step
+def job_chat(j, check):
+    """A job's page has its own chat: it reads that job, changes it, is still there later, and is in no list."""
+    w = j.window
+    job = _cron("print(json.dumps(jobs.create_job(prompt='Collect the sample headlines.', schedule='every 2h',"
+                " name='Throwaway digest')['id']))")
+
+    def stored():
+        return _cron(f"print(json.dumps(jobs.get_job({job!r}), default=str))")
+
+    earlier = make_chat(w, "an ordinary chat")
+    before = stored()["schedule_display"]
+
+    def open_job():
+        w.click("sidebar-routines")
+        w.wait(lambda f: "routine-row" in f["anchors"], "the job is not listed")
+        w.click("routine-row")
+        return wait(w, lambda f: "job-chat" in f["anchors"] and "draft" in f["anchors"]
+                    and f["state"]["session"] not in (None, earlier), "the job's page has no chat")
+
+    def say(text):
+        w.click("draft")
+        w.ids.type_ascii(text)
+        w.state(draft=text)
+        press_send(w, text)
+        return wait(w, lambda f: ["user", text] in f["state"]["messages"] and not f["state"]["running"]
+                    and f["state"]["messages"][-1][0] == "assistant", f"no reply to: {text}", 60)
+
+    sid = open_job()["state"]["session"]
+    shot(w, j.out, "job-chat-new")
+    j.backend.set_control("model.json", {"reply": "It now runs every 6 hours.", "calls": [
+        ["this_job", {"action": "setup"}], ["cronjob_manage", {"action": "update", "job_id": job, "schedule": "every 6h"}]]})
+    say("run it every six hours")
+    read, changed = j.backend.model_calls("tools")[-1]["results"]
+    check("the chat read this job's setup", job in read and "sample headlines" in read, read[:400])
+    check("the chat changed this job", stored()["schedule_display"] != before and "360" in stored()["schedule_display"],
+          [stored()["schedule_display"], changed[:400]])
+    first = j.backend.chat_to("run it every six hours")["last_user"]
+    check("the model is told which job", job in first and "Throwaway digest" in first, first[-600:])
+    shot(w, j.out, "job-chat-changed")
+    j.backend.set_control("model.json", {})
+    say("thanks")
+    again = j.backend.chat_to("thanks")["last_user"]
+    check("and told once, not on every turn", job not in again, again[-600:])
+    check("it is in no chat list", sid not in gateway_rows(), sorted(gateway_rows()))
+    w.click("routine-back")
+    check("leaving gives the keys back", soft_wait(w, lambda f: f["state"]["session"] == earlier) is not None,
+          w.read()["state"]["session"])
+    w.click("close")
+    w = j.restart()
+    earlier = w.read()["state"]["session"]
+    found = open_job()["state"]["session"]
+    kept = soft_wait(w, lambda f: any("every six hours" in text for _, text in f["state"]["messages"]))
+    check("the same conversation is there after a restart", found == sid and kept is not None, [found, sid])
+    shot(w, j.out, "job-chat-kept")
+    w.click("draft")
+    w.ids.type_ascii("/new")
+    # Enter before the lookup settles is queued for the completion, not run.
+    wait(w, lambda f: f["state"]["draft"] == "/new" and f["state"]["slash"]["answered"] == "/new",
+         "the /new lookup did not settle")
+    w.ids.key("Return")
+    check("/new clears it in place", soft_wait(w, lambda f: not f["state"]["messages"] and "job-chat" in f["anchors"])
+          is not None, w.read()["state"]["messages"])
+    say("hello again")
+    check("the cleared chat still knows its job", job in j.backend.chat_to("hello again")["last_user"], None)
+    shot(w, j.out, "job-chat-reset")
+    w.click("routine-back")
+    w.click("close")
+    _cron(f"print(json.dumps(jobs.remove_job({job!r}), default=str))")
+
+
+@step
+def named_agents(j, check):
+    """A manager and the thread it starts each have a name, know it, and keep it."""
+    w, b = j.window, j.backend
+    folder = Path(os.environ["HOME"]) / "GitHub" / "named"
+    folder.mkdir(parents=True, exist_ok=True)
+    pid = gw("projects.create", name="Pantheon", folders=[str(folder)], primary_path=str(folder))["project"]["id"]
+    found = gw("projects.manager.resolve", project_id=pid)
+    boss, manager = found["manager_name"], found["session_id"]
+    check("the manager has a name", bool(boss), found)
+    # A project another client made is read when the app opens.
+    w = j.restart()
+    w.click("projects-menu")
+    w.click("projects-menu-item:Pantheon")
+    w.wait(lambda f: "pm-stage" in f["anchors"] and f["state"]["session"] == manager, "the project did not open")
+    w.click("draft")
+    w.wait(lambda f: f["state"]["draftFocused"], "the manager's composer did not take focus")
+    title = "Make Sidebar red when offline"
+    b.set_control("model.json", {"reply": "Started.", "when": "start the sidebar", "calls": [
+        ["project_thread", {"title": title, "brief": "Paint it red while offline."}]]})
+    type_into_draft(w, "start the sidebar")
+    press_send(w, "start the sidebar")
+    deadline = time.monotonic() + 60
+    while not (cards := gw("projects.board.list", project_id=pid)["cards"]) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    card = cards[0] if cards else {}
+    sid, agent = card.get("session_id"), card.get("agent_name")
+    check("its thread has another agent's name", agent and agent != boss, card)
+
+    def receipts():
+        return "".join("".join(c["results"]) for c in b.model_calls("tools"))
+
+    while str(agent) not in receipts() and time.monotonic() < deadline:
+        time.sleep(0.3)
+    check("the manager's thread receipt names the agent", str(agent) in receipts(), receipts()[-600:])
+    b.set_control("model.json", {})
+
+    def heard(typed):
+        deadline = time.monotonic() + 40
+        while (chat := b.chat_to(typed)) is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+        return chat["last_user"] if chat else ""
+
+    check("the thread agent is told its name", f"You are {agent}," in heard("Paint it red while offline."),
+          heard("Paint it red while offline.")[-600:])
+    type_into_draft(w, "who is working for you")
+    press_send(w, "who is working for you")
+    told = heard("who is working for you")
+    context = "".join(b.chat_to("who is working for you")["users"])
+    check("the manager is told its own name once, and its agent's", context.count(f"You are {boss},") == 1
+          and f'"agent": "{agent}"' in told, context[-1500:])
+    w.click(f"board-card:{title}")
+    w.wait(lambda f: "pm-thread-title" in f["anchors"], "the card did not open its thread")
+    shot(w, j.out, "named-agent-thread-pane", settle=1)
+    w.click("pm-thread-back")
+    w.wait(lambda f: "pm-thread" not in f["anchors"], "the thread did not close")
+    shot(w, j.out, "named-agent-project-page", settle=1)
+    w.ids.key("Escape")
+    w.wait(lambda f: not f["state"]["board"]["open"], "Escape did not close the project page")
+
+    def row(name):
+        return soft_wait(w, lambda f: any(r["id"] == sid and r["project"] == "Pantheon" and r["agent"] == agent
+                                          and r["title"] == name for r in f["state"]["pantheon"]["rows"]))
+
+    check("the sidebar has Project / Agent / Thread", row(title) is not None, row_of(w, sid))
+    open_chat(w, sid)
+    tile = next((t for t in w.read()["state"]["pantheon"]["tiles"] if t["sid"] == sid), {})
+    check("the header has Project / Agent / Thread",
+          (tile.get("project"), tile.get("agent"), tile.get("title")) == ("Pantheon", agent, title), tile)
+    shot(w, j.out, "named-agent-row-and-header")
+    open_menu(w, sid)
+    w.click("menu-rename")
+    w.wait(lambda f: f["state"]["pantheon"]["renaming"] == sid, "inline rename did not start")
+    w.ids.type_ascii("crimson sidebar")  # over the selected title
+    w.ids.key("Return")
+    stored = gateway_until(lambda r: r.get(sid, {}).get("title") == "crimson sidebar").get(sid, {})
+    check("a rename keeps the agent", (stored.get("title"), stored.get("agent_name")) == ("crimson sidebar", agent)
+          and row("crimson sidebar") is not None, [stored, row_of(w, sid)])
+    b.stop()
+    b.start()
+    kept, = gw("projects.board.list", project_id=pid)["cards"]
+    check("both names survive a gateway restart", (kept["agent_name"], kept["title"]) == (agent, "crimson sidebar")
+          and gw("projects.manager.resolve", project_id=pid)["manager_name"] == boss, kept)
+    w = j.restart()
+    check("and the reopened app shows them", row("crimson sidebar") is not None, row_of(w, sid))
+
+
+@step
+def agent_messages(j, check):
+    """Two project threads message each other; each shows the other's words under its name."""
+    b = j.backend
+    folder = Path(os.environ["HOME"]) / "GitHub" / "messages"
+    folder.mkdir(parents=True, exist_ok=True)
+    pid = gw("projects.create", name="Messages", folders=[str(folder)], primary_path=str(folder))["project"]["id"]
+    manager = gw("projects.manager.resolve", project_id=pid)["session_id"]
+    w = j.restart()
+    w.click("projects-menu")
+    w.click("projects-menu-item:Messages")
+    w.wait(lambda f: "pm-stage" in f["anchors"] and f["state"]["session"] == manager, "the project did not open")
+    w.click("draft")
+    w.wait(lambda f: f["state"]["draftFocused"], "the manager's composer did not take focus")
+    briefs = {"Voice": "Work on the voice part.", "Screen": "Work on the screen part."}
+    b.set_control("model.json", {"reply": "Started.", "when": "start both", "calls": [
+        ["project_thread", {"title": title, "brief": brief}] for title, brief in briefs.items()]})
+    type_into_draft(w, "start both")
+    press_send(w, "start both")
+
+    def heard(typed, seconds=60):
+        deadline = time.monotonic() + seconds
+        while (chat := b.chat_to(typed)) is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+        return chat["last_user"] if chat else ""
+
+    check("both threads started", all(heard(brief) for brief in briefs.values()), briefs)
+    cards = {card["title"]: card for card in gw("projects.board.list", project_id=pid)["cards"]}
+    voice, screen = cards["Voice"], cards["Screen"]
+    w.ids.key("Escape")
+    w.wait(lambda f: not f["state"]["board"]["open"], "Escape did not close the project page")
+
+    def tell(sender, to, typed, text):
+        b.set_control("model.json", {"reply": "Sent.", "when": typed, "calls": [
+            ["desktop_project", {"action": "message", "name": to["agent_name"], "text": text}]]})
+        open_chat(w, sender["session_id"])
+        w.click("draft")
+        type_into_draft(w, typed)
+        press_send(w, typed)
+        got = heard(text)
+        check(f"{to['title']} is told an agent wrote it, not the user", "not from the user" in got
+              and sender["agent_name"] in got, got[-600:] or b.model_calls("tools")[-1:])
+        open_chat(w, to["session_id"])
+
+        def shown(frame):
+            return [a["text"] for name, a in frame["anchors"].items()
+                    if name.startswith("agent-message/") and a.get("text")]
+
+        frame = soft_wait(w, lambda f: {"text": text, "sender": sender["agent_name"], "project": None} in shown(f))
+        check(f"{to['title']} shows it under the sender's name", frame is not None, shown(w.read()))
+        shot(w, j.out, f"agent-message-to-{to['title'].lower()}", settle=1)
+
+    tell(voice, screen, "ask about the port", "Which port does the screen use?")
+    tell(screen, voice, "answer about the port", "The screen uses port 9.")
+    b.set_control("model.json", {})
+
+
+@step
+def agent_messages_across(j, check):
+    """Agents in two projects message and answer, the recipient idle and then mid-turn. Both threads show
+    both sides, live and after the gateway and the app restart, and nothing asks for the user."""
+    from parity_driver import apply_rect
+    b = j.backend
+    cards = {}
+    for name, task in (("Alpha", "Build the alpha parser"), ("Beta", "Build the beta importer")):
+        folder = Path(os.environ["HOME"]) / "GitHub" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        pid = gw("projects.create", name=name, folders=[str(folder)])["project"]["id"]
+        card = gw("projects.board.save", project_id=pid, id=name, body=task)["card"]
+        gw("projects.board.act", project_id=pid, id=name, action="triage", revision=card["revision"])
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            card, = gw("projects.board.list", project_id=pid)["cards"]
+            if card["session_id"] and card["status"] not in ("todo", "triage", "running"):
+                break
+            time.sleep(0.5)
+        cards[name] = card
+    alpha, beta = (cards[name]["session_id"] for name in ("Alpha", "Beta"))
+    names = {alpha: cards["Alpha"]["agent_name"], beta: cards["Beta"]["agent_name"]}
+    homes = {alpha: "Alpha", beta: "Beta"}
+    check("each project has a thread with a named agent", all(names) and all(names.values()), cards)
+    w = j.restart()
+
+    def say(to, text):
+        return [["desktop_project", {"action": "message", "name": to, "text": text}]]
+
+    def texts(frame, prefix):
+        return [a["text"] for name, a in frame["anchors"].items() if name.startswith(prefix) and a.get("text")]
+
+    def shows(sid, other, text, sent):
+        """The row in *sid*'s open thread for *text*, named after the other agent and its project."""
+        prefix = f"agent-message-sent/{other}" if sent else "agent-message/"
+        who = {"to" if sent else "sender": names[other], "project": homes[other], "text": text}
+        match = lambda f: any(who.items() <= row.items() for row in texts(f, prefix))
+        side = "sent" if sent else "received"
+        found = soft_wait(w, match, 5)
+        for _ in range(12):  # only rows in view are painted, and the thread opens at its end
+            if found:
+                break
+            left, top, right, bottom = apply_rect(w.read()["anchors"]["transcript-viewport"])
+            w.ids.move_in_client(w.window, round((left + right) / 2), round((top + bottom) / 2))
+            for pressed in (True, False):
+                w.ids.xtest.XTestFakeButtonEvent(w.ids.display, 4, pressed, 0)
+            w.ids.lib.XFlush(w.ids.display)
+            found = soft_wait(w, match, 0.5)
+        check(f"{homes[sid]} shows what it {side}: {text}", found is not None, texts(w.read(), "agent-message"))
+
+    def alone(sid):
+        """*sid* in the only pane, so every row read is its own."""
+        new_chat(w)
+        open_chat(w, sid)
+
+    def said(sid, text):
+        rows = gw("session.resume", session_id=sid)["messages"]
+        return any(row.get("role") == "assistant" and text in _row_text(row) for row in rows)
+
+    def until(sid, text, seconds=60):
+        deadline = time.monotonic() + seconds
+        while not (done := said(sid, text)) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        return done
+
+    b.set_control("model.json", [
+        {"when": "START-IDLE", "calls": say(beta, "QUESTION-IDLE which schema?"), "reply": "Asked Beta."},
+        {"when": "QUESTION-IDLE", "calls": say(alpha, "ANSWER-IDLE version two"), "reply": "Answered Alpha."},
+        {"when": "ANSWER-IDLE", "reply": "Alpha has it, idle."}])
+    alone(alpha)
+    type_into_draft(w, "START-IDLE")
+    press_send(w, "START-IDLE")
+    check("the answer reached an idle recipient's sender", until(alpha, "Alpha has it, idle."))
+    shows(alpha, beta, "ANSWER-IDLE version two", False)
+    shows(alpha, beta, "QUESTION-IDLE which schema?", True)
+    shot(w, j.out, "across-idle-alpha", settle=1)
+    alone(beta)
+    shows(beta, alpha, "ANSWER-IDLE version two", True)
+    shows(beta, alpha, "QUESTION-IDLE which schema?", False)
+    shot(w, j.out, "across-idle-beta", settle=1)
+
+    b.set_control("model.json", [
+        {"when": "BUSY", "delay": 14, "reply": "Beta finished its long turn."},
+        {"when": "START-MID", "calls": say(beta, "QUESTION-MID which port?"), "reply": "Asked Beta again."},
+        {"when": "QUESTION-MID", "calls": say(alpha, "ANSWER-MID port nine"), "reply": "Answered Alpha again."},
+        {"when": "ANSWER-MID", "reply": "Alpha has it, mid-turn."}])
+    type_into_draft(w, "BUSY")
+    press_send(w, "BUSY")
+    wait(w, lambda f: f["state"]["running"], "Beta's long turn did not start")
+    gw("prompt.submit", session_id=alpha, input_id=str(uuid.uuid4()), text="START-MID")
+    waiting = soft_wait(w, lambda f: f["state"]["running"] and "queued-preview/0" in f["anchors"], 10)
+    check("a message to a busy agent waits above its composer", waiting is not None,
+          sorted(k for k in w.read()["anchors"] if "queued" in k))
+    shot(w, j.out, "across-mid-queued", settle=0.3)
+    check("the answer came after the busy turn", until(alpha, "Alpha has it, mid-turn."))
+    order = [_row_text(row) for row in gw("session.resume", session_id=beta)["messages"]]
+    at = [next((i for i, text in enumerate(order) if part in text), -1)
+          for part in ("Beta finished its long turn.", "QUESTION-MID")]
+    check("the message did not cut into the running turn", 0 <= at[0] < at[1], at)
+    shows(beta, alpha, "ANSWER-MID port nine", True)
+    shows(beta, alpha, "QUESTION-MID which port?", False)
+    check("nothing is left waiting", soft_wait(w, lambda f: "queued-preview/0" not in f["anchors"], 5) is not None)
+    shot(w, j.out, "across-mid-beta", settle=1)
+
+    notices = w.read()["state"]["notices"]
+    check("no notification was shown", not notices["toasts"] and not notices["system"], notices)
+    groups = {group["key"]: group["count"] for group in gw("home.attention")["groups"]}
+    check("nothing needs the user", groups.get("needs_you") == 0, groups)
+
+    b.set_control("model.json", {})
+    b.stop()
+    b.start()
+    w = j.restart()
+    for sid, other, asked, answered in ((alpha, beta, True, False), (beta, alpha, False, True)):
+        alone(sid)
+        for text, sent in (("ANSWER-MID port nine", answered), ("QUESTION-MID which port?", asked),
+                           ("ANSWER-IDLE version two", answered), ("QUESTION-IDLE which schema?", asked)):
+            shows(sid, other, text, sent)
+        shot(w, j.out, f"across-reloaded-{homes[sid].lower()}", settle=1)
+
+
+@step
+def conclave(j, check):
+    real_pair_conclave.conclave(j, check, sys.modules[__name__])
+
+
+@step
+def artifacts(j, check):
+    """What several threads made is on one page, and a report asked for in a thread opens from both places."""
+    w, b = j.window, j.backend
+    made = j.out / "tmp" / "made"
+    made.mkdir(parents=True, exist_ok=True)
+    shutil.copy(Path(os.environ["REAL_PAIR_TREE"]) / "apps/desktop-gpui/assets/brand/pantheon-mark.png", made / "mockup.png")
+    (made / "tides.html").write_text("<title>Tide table</title><h1>Tides</h1>")
+    threads = []
+
+    def ask(text):
+        w.click("new-chat")
+        w.state(session=None)
+        return send(w, text)
+
+    for text, name in (("draw the mockup", "mockup.png"), ("build the tide page", "tides.html")):
+        b.set_control("model.json", {"reply": f"Here it is.\n\nMEDIA:{made / name}"})
+        threads.append(ask(text))
+    b.set_control("model.json", {"reply": "Here is the report.\n\nMEDIA:{report}", "calls": [["create-report", {
+        "title": "Search answers four times faster", "summary": "The index now fits in memory.",
+        "stats": [{"label": "Search time", "value": 40, "before": 160, "unit": "ms", "better": "lower"}],
+        "sections": [
+            {"heading": "What changed", "text": "The index is read once.", "chart": {
+                "type": "bar", "title": "Search time by run", "unit": "ms", "labels": ["Before", "After"],
+                "series": [{"name": "p50", "values": [160, 40]}], "source": "bench output in this thread"}},
+            {"heading": "How it looks", "images": [{"path": str(made / "mockup.png"), "caption": "The new page"}]}]}]]})
+    sid = ask("create a report")
+    threads.append(sid)
+    result = b.model_calls("tools")[-1]["results"][-1]
+    path = re.search(r'"report": "([^"]+)"', result.replace('\\\\"', '"'))
+    path = path.group(1) if path else ""
+    page = Path(path).read_text(encoding="utf-8") if path else ""
+    check("create-report wrote one page with the chart and the picture in it",
+          "Search answers four times faster" in page and "<svg" in page and "data:image/png;base64," in page, result[:400])
+    shot(w, j.out, "report-in-thread")
+    opened = lambda f: f["state"]["files"]["opened"] == [path, False]
+    link = next((k for k in w.read()["anchors"] if k.startswith("media-")), None)
+    if link:
+        w.click(link)
+    check("the report opens from its thread", link and soft_wait(w, opened, 5) is not None,
+          [link, w.read()["state"]["files"], sorted(k for k in w.read()["anchors"] if "media" in k)])
+    w.click("sidebar-artifacts")
+    cards = lambda f: sorted(k for k in f["anchors"] if k.startswith("artifact-card-"))
+    frame = soft_wait(w, lambda f: len(cards(f)) >= 3, 30)
+    check("the page shows what all three threads made", frame is not None, cards(w.read()))
+    shutil.rmtree(made)
+    shot(w, j.out, "artifacts", settle=2)
+    w.click("artifact-card-1")
+    kept = soft_wait(w, lambda f: (f["state"]["files"]["opened"] or [""])[0].endswith("tides.html"), 5)
+    kept = kept and kept["state"]["files"]["opened"][0]
+    check("a page opens from its kept copy after its file is gone", kept and Path(kept).is_file()
+          and str(made) not in kept, kept)
+    w.click("artifact-card-0")
+    check("the report opens from Artifacts", soft_wait(w, opened, 5) is not None, w.read()["state"]["files"])
+    w.click("artifact-card-2")
+    check("the picture opens in the app after its file is gone", soft_wait(
+        w, lambda f: f["state"]["files"]["preview"] == "image", 10) is not None, w.read()["state"]["files"])
+    shot(w, j.out, "artifact-picture")
+    w.ids.key("Escape")
+    soft_wait(w, lambda f: "file-viewer" not in f["anchors"], 5)
+    w.click("artifact-thread-1")
+    check("a card leads to its thread", soft_wait(w, lambda f: f["state"]["session"] == threads[1]
+                                                  and "page" not in f["anchors"]) is not None,
+          [w.read()["state"]["session"], threads])
+    b.set_control("model.json", {})
 
 
 def main(binary, out):

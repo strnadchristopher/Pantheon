@@ -86,3 +86,20 @@ def test_the_menu_guidance_makes_block_guide_optional(genui):
     assert nudge.visual_nudge("make me a budget dashboard", "local") == nudge.MENU_REMINDER
     assert "Call show_blocks once" in nudge.MENU_REMINDER and "only for a block" in nudge.MENU_REMINDER
     assert genui["tools.block_guide"].BLOCK_GUIDE_SCHEMA["description"].startswith("Optional")
+
+
+@pytest.mark.parametrize("message", [
+    "hows progress", "ok, execute the plan", "did the photo import finish?", "show me the logs", "status report please",
+    "I reported this already, is it fixed?", "it's not a visual setting", "write that report for the other agent",
+])
+def test_work_and_status_messages_are_not_told_to_draw(genui, message):
+    assert genui["hooks.visual_nudge"].visual_nudge(message, "desktop") is None
+
+
+@pytest.mark.parametrize("message", [
+    "make me a budget dashboard", "compare these two phones", "plan a weekend trip to Lisbon", "chart my spending",
+    "show me a timeline of the launch", "give me an overview of the market", "find me pictures of Kyoto? show pictures of it",
+])
+def test_requests_for_something_drawn_still_are(genui, message):
+    nudge = genui["hooks.visual_nudge"]
+    assert nudge.visual_nudge(message, "desktop") == nudge.MENU_REMINDER

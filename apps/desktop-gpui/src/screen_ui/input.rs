@@ -1,4 +1,4 @@
-use super::{Input, Workspace, probe, rfb};
+use super::{Input, Palette, ScreenOp, Workspace, probe, rfb};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -19,10 +19,21 @@ pub(super) fn screen_point(
     ))
 }
 
+/// Shortcuts mean the same on both ends: a Mac's Command is the Linux screen's Control.
+pub(super) fn remote_modifiers(mut modifiers: Modifiers) -> Modifiers {
+    if cfg!(target_os = "macos") {
+        modifiers.control |= std::mem::take(&mut modifiers.platform);
+    }
+    modifiers
+}
+
+const CORNER: f32 = 10.;
+
 impl Workspace {
     pub(super) fn screen_surface(
         &self,
         image: Arc<RenderImage>,
+        palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let dimensions = image.size(0);
@@ -30,14 +41,11 @@ impl Workspace {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let placement = bounds.clone();
         let probe = self.probe.clone();
+        let driving = self.screen.can_drive();
+        let ring = if driving { palette.brand } else { palette.line };
         let mut surface = div()
             .id("screen-input")
             .size_full()
-            .child(
-                img(ImageSource::Render(image))
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            )
             .child(
                 canvas(
                     move |box_bounds, _, _| {
@@ -45,21 +53,55 @@ impl Workspace {
                     },
                     {
                         let bounds = bounds.clone();
-                        move |_, (), _, _| {
+                        move |_, (), window, _| {
+                            let fitted = bounds.get();
+                            window.paint_shadows(
+                                fitted,
+                                Corners::all(px(CORNER)),
+                                &[BoxShadow {
+                                    color: gpui::black().opacity(if palette.dark {
+                                        0.45
+                                    } else {
+                                        0.18
+                                    }),
+                                    offset: point(px(0.), px(8.)),
+                                    blur_radius: px(24.),
+                                    spread_radius: px(0.),
+                                }],
+                            );
+                            // The edge says who has control: a hairline, or the brand ring.
+                            let edge = if driving { px(2.) } else { px(1.) };
+                            window.paint_quad(
+                                fill(fitted.dilate(edge), ring).corner_radii(px(CORNER) + edge),
+                            );
                             if let Some(probe) = probe {
-                                probe.record("screen-image".into(), bounds.get(), None, None);
+                                probe.record("screen-image".into(), fitted, None, None);
                             }
                         }
                     },
                 )
                 .absolute()
                 .inset_0(),
+            )
+            .child(
+                img(ImageSource::Render(image))
+                    .size_full()
+                    .rounded(px(CORNER))
+                    .object_fit(ObjectFit::Contain),
             );
         let Some(focus) = &self.screen.focus else {
             return surface;
         };
-        if !self.screen.can_drive() {
-            return surface;
+        surface = surface.track_focus(focus);
+        if !driving {
+            // A click on the screen is the plainest way to ask for it. That click is not sent on.
+            return surface.when(self.screen.can_take(), |surface| {
+                surface
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.screen_button_act(ScreenOp::TakeOver, window, cx)
+                    }))
+            });
         }
         let view = self.screen.view;
         let epoch = self.screen.status.as_ref().map(|status| status.lease.epoch);
@@ -71,7 +113,6 @@ impl Workspace {
                 && app.current_overlay().is_none()
         };
         surface = surface
-            .track_focus(focus)
             .on_key_up(cx.listener(move |app, event: &KeyUpEvent, window, cx| {
                 if active(app, window) {
                     app.screen_key(&event.keystroke, false, cx);
@@ -176,7 +217,7 @@ impl Workspace {
         self.send_screen_input(inputs, cx);
     }
 
-    fn focus_screen_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_screen_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focus) = self.screen.focus.clone() else {
             return;
         };
@@ -208,13 +249,27 @@ impl Workspace {
 
     fn screen_key(&mut self, key: &Keystroke, down: bool, cx: &mut Context<Self>) {
         let mut inputs = self.screen.sync_modifiers(key.modifiers);
+        let held = self.screen.modifiers;
+        if down
+            && held.control
+            && key.key == "v"
+            && !self.screen.keys.contains_key("v")
+            && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+        {
+            let Some(text) = Input::cut_text(&text) else {
+                // Pasting whatever the screen's clipboard held before would be worse than nothing.
+                self.screen.error =
+                    Some("The clipboard has characters this screen can't receive.".into());
+                self.send_screen_input(inputs, cx);
+                cx.notify();
+                return;
+            };
+            inputs.push(text);
+        }
         let keysym = if down {
             self.screen.keys.get(&key.key).copied().or_else(|| {
-                let keysym = rfb::keysym(
-                    &key.key,
-                    key.key_char.as_deref(),
-                    key.modifiers.control || key.modifiers.alt,
-                )?;
+                let keysym =
+                    rfb::keysym(&key.key, key.key_char.as_deref(), held.control || held.alt)?;
                 self.screen.keys.insert(key.key.clone(), keysym);
                 Some(keysym)
             })
@@ -241,7 +296,7 @@ impl Workspace {
         }
     }
 
-    fn send_screen_input(&mut self, inputs: Vec<Input>, cx: &mut Context<Self>) {
+    pub(super) fn send_screen_input(&mut self, inputs: Vec<Input>, cx: &mut Context<Self>) {
         if let Some(stream) = &self.screen.stream
             && !stream.send(inputs)
         {

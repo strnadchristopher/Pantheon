@@ -165,7 +165,7 @@ docs/superpowers/*
 
 # Desktop/bootstrap install marker written into the managed checkout root by the
 # bootstrap installer. It is Hermes-managed runtime state, never a code change —
-# ignore it so `hermes update`'s `git stash push --include-untracked` does not
+# ignore it so `pantheon update`'s `git stash push --include-untracked` does not
 # treat it as a local edit and autostash it on every run (#38529).
 .hermes-bootstrap-complete
 
@@ -184,7 +184,7 @@ docs/superpowers/*
 # memory/profile/pairing roots, the pre-update backups (the very copies a
 # swept state.db is restored from) and the secret vault are Hermes-managed
 # runtime state, never code changes. (`*-snapshots/` above already covers state-snapshots/.)
-# Ignore them so `hermes update`'s `git stash push --include-untracked` cannot
+# Ignore them so `pantheon update`'s `git stash push --include-untracked` cannot
 # sweep the live state.db/-wal into the stash and unlink it under the running
 # gateway (#110648). Nested installs keep all of this under $HERMES_HOME outside
 # the checkout, where the `.hermes/` rule above already applies.
@@ -259,11 +259,11 @@ docs/superpowers/*
 .hermes-sandbox-e2e*/
 
 # Interrupted-update breadcrumb + recovery lock written next to the shared venv
-# by `hermes update` / launch-time self-heal. Runtime state, never a code change
+# by `pantheon update` / launch-time self-heal. Runtime state, never a code change
 # — ignore so `git status` stays clean and update's autostash skips them.
 .update-incomplete
 .update-incomplete.lock
-# Kernel lock `hermes update` holds on the checkout (hermes_cli/update_lock.py).
+# Kernel lock `pantheon update` holds on the checkout (hermes_cli/update_lock.py).
 .hermes-update.lock
 .hermes-update-zip-swap.lock
 
@@ -274,7 +274,7 @@ docs/superpowers/*
 
 # Installer-written method stamp in the managed checkout root (scripts/install.sh).
 # Runtime metadata only — never a code change. Ignore so `git status` stays clean
-# and `hermes update`'s untracked autostash does not treat it as a local edit (#66189 / #54855).
+# and `pantheon update`'s untracked autostash does not treat it as a local edit (#66189 / #54855).
 /.install_method
 install-stamp.json
 
@@ -301,7 +301,7 @@ infographic/
 infographics/
 infograficos/
 infografico/
-# Runtime marker written by hermes update when a lazy dependency refresh is
+# Runtime marker written by pantheon update when a lazy dependency refresh is
 # interrupted; consumed by launch-time recovery. Never commit it (was tracked
 # by accident via 3a69e34702, removed in the #72002 salvage).
 .lazy-refresh-incomplete

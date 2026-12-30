@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from gateway.agent_identity import agent_name, agents_for, manager_name
 from gateway.project_board_sessions import shelved_sessions, visible_rows
 from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
@@ -143,7 +144,9 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     facts = {key: (pid or (inferred.get(key) or {}).get('id'), unread) for key, (pid, unread) in facts.items()}
     badges = project_badges(home, (pid for pid, _ in facts.values()))
     manager_bindings = managers(store)
+    agents = agents_for(authority, [sid for row in rows for sid in (row['session_id'], row.get('resolved_id'))])
     for row in rows:
+        row['agent_name'] = agents.get(row['session_id']) or agents.get(row.get('resolved_id'))
         pid, unread = facts.get(row['session_id'], (None, False))
         row['project'] = badges.get(pid) if pid else None
         row['unread'] = unread
@@ -205,6 +208,8 @@ def info_fields(authority, session_id: str) -> dict:
         out.update(route_tier=row.get('tier'), route_reason=row.get('reason') or None)
     with contextlib.suppress(Exception):
         out['session_project'] = session_project(authority, session_id)
+        out['agent_name'] = agent_name(authority, session_id)
+        out['manager_name'] = manager_name(authority, is_project_manager(authority_persistence(authority), session_id))
     return out
 
 
@@ -241,15 +246,11 @@ def _apply_annotations(history: list, saved: dict) -> list:
     return out
 
 
-def annotate_history(authority, session_id: str, history: list) -> list:
-    """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed."""
-    return _apply_annotations(history, _load_submissions(authority, _lineage(session_id, history)))
-
-
 def annotate_history_and_display(authority, session_id: str, history: list,
                                  build_display) -> tuple[list, Optional[list]]:
-    """``annotate_history`` of *history*, and of ``build_display(annotated history)`` when *build_display* is
-    given (else ``None``). The submissions are read once when the display rows name the same lineage."""
+    """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed: in *history*,
+    and in ``build_display(annotated history)`` when *build_display* is given (else ``None``). The
+    submissions are read once when the display rows name the same lineage."""
     lineage = _lineage(session_id, history)
     saved = _load_submissions(authority, lineage)
     annotated = _apply_annotations(history, saved)
@@ -375,6 +376,7 @@ def _publish(authority, session_id: str, payload: dict, event_type: str = 'sessi
 def _gather(authority, session_id: str, config: dict) -> dict:
     """Everything the helper prompts read, in one off-loop pass."""
     from agent import auto_route
+    from gateway.project_intent import facts_of
     from hermes_cli import projects_db as pdb
     from persistence.conversation.messages import TranscriptRead
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
@@ -382,7 +384,7 @@ def _gather(authority, session_id: str, config: dict) -> dict:
     record = store.sessions.get(session_id)
     projects, cached_repos = [], []
     with contextlib.suppress(Exception), _projects(home) as conn:
-        projects = [p.to_dict() for p in pdb.list_projects(conn)]
+        projects = [facts_of(p) for p in pdb.list_projects(conn)]
         cached_repos = [r['root'] for r in pdb.list_discovered_repos(conn)]
     titles = []
     with contextlib.suppress(Exception):
@@ -445,6 +447,22 @@ def project_block(project: dict) -> str:
     return '\n'.join(lines)
 
 
+def _capable_choice(config: dict, choice, seat, offered):
+    """``choice`` on a seat that can run its model: the quota-picked seat stays when it can, else the
+    tier's model moves to a seat that can (Fable to the plan that has it), else the tier steps down."""
+    from dataclasses import replace
+    from agent import auto_route
+    from hermes_cli.seat_capability import seat_for
+    from hermes_cli import fork_subscriptions as subscriptions
+    while choice.tier is not None and choice.provider in subscriptions.CLAUDE_SEATS:
+        moved = seat_for(config, choice.model, choice.provider)
+        if moved is not None:
+            return replace(choice, provider=moved.seat)
+        lower = auto_route.TIERS[choice.tier]['lower']
+        choice = auto_route.pick_route(lower, seat, offered, choice.reason) if lower else replace(choice, tier=None)
+    return choice
+
+
 async def _apply_route(connection, ref, config: dict, assessment, quota) -> Optional[dict]:
     """Pin the tier's model on the session's seat. Returns the info fields to publish, or None."""
     from agent import auto_route, helper_model
@@ -458,10 +476,11 @@ async def _apply_route(connection, ref, config: dict, assessment, quota) -> Opti
     offered = await asyncio.to_thread(helper_model._catalog_models, config, block=False)
     choice = auto_route.pick_route(assessment.tier if assessment else None, seat, offered,
                                    assessment.reason if assessment else '')
+    choice = await asyncio.to_thread(_capable_choice, config, choice, seat, offered)
     if choice.tier is None:
         await asyncio.to_thread(assist.update, home, ref.session_id, auto_state='fallback')
         return None
-    if (choice.model, choice.effort) != (model, effort):
+    if (choice.provider, choice.model, choice.effort) != (provider, model, effort):
         from gateway.session_mutations import mutate_session
         record = await asyncio.to_thread(authority_persistence(connection.authority).sessions.get, ref.session_id)
         try:
@@ -500,6 +519,8 @@ async def prepare_submit(connection, ref, params: dict) -> dict:
         source = await asyncio.to_thread(_policy_source, authority, ref.session_id)
     except Exception:  # health: allow BLE001 -- an unreadable policy is no GUI chat
         source = None
+    if not params.get('display_kind'):
+        await correct_seat(connection, ref)
     if source not in _GUI_SOURCES or params.get('display_kind') or params.get('api_text') or params.get('finite'):
         return params
     home = _home(authority)
@@ -513,6 +534,45 @@ async def prepare_submit(connection, ref, params: dict) -> dict:
     except Exception:  # health: allow BLE001 -- an assist never costs the user their message
         logger.warning('session assist failed for %s; admitting the prompt as typed', ref.session_id, exc_info=True)
         return params
+
+
+def _seat_correction(authority, session_id):
+    """``(seat, model, note)`` when the chat's seat cannot run its model and another seat can, else None."""
+    from gateway.session_policy import profile_config
+    from hermes_cli import fork_subscriptions as subscriptions
+    from hermes_cli.seat_capability import seat_for, switch_note
+    provider, model, _ = _frozen_route(authority, session_id)
+    if provider not in subscriptions.CLAUDE_SEATS or not model:
+        return None
+    moved = seat_for(profile_config(authority), model, provider)
+    if moved is None or not moved.switched:
+        return None
+    return moved.seat, model, switch_note(moved.seat, model)
+
+
+async def correct_seat(connection, ref) -> None:
+    """Before a message is admitted on an idle chat, move a seat that cannot run the chat's model (a
+    refusal learned on an earlier turn, a resumed chat, another client's pick) to one that can, and
+    tell the viewer in one quiet line. The per-turn resolver already runs the turn on a capable seat;
+    this makes the chat itself say so. Never blocks the message."""
+    authority = connection.authority
+    try:
+        if authority._handle(ref).execution_state == 'running':
+            return  # a follow-up joins the running turn, which already resolved its seat
+        found = await asyncio.to_thread(_seat_correction, authority, ref.session_id)
+        if found is None:
+            return
+        seat, model, note = found
+        from gateway.session_mutations import mutate_session
+        record = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
+        await mutate_session(authority, connection.actor, ref, {
+            'session_id': ref.session_id, 'request_id': f'seat-{uuid.uuid4().hex}', 'operation': 'model',
+            'expected_revision': record.runtime_revision, 'expected_generation': record.runtime_generation,
+            'payload': {'model': model, 'provider': seat}})
+    except Exception:  # health: allow BLE001 -- the turn's own resolver still picks a capable seat
+        logger.info('seat correction for %s skipped', ref.session_id, exc_info=True)
+        return
+    _publish(authority, ref.session_id, {'provider': seat, 'model': model, 'route_notice': note})
 
 
 def _with_text(params: dict, original: str, sent: str) -> dict:
@@ -642,4 +702,7 @@ def after_admission(connection, ref, text='') -> None:
     with contextlib.suppress(Exception):
         authority_persistence(connection.authority).sessions.set_read(ref.session_id, True)
     from gateway.project_board_sessions import sync_membership
-    sync_membership(connection.authority, ref.session_id, text if isinstance(text, str) else '')
+    try:
+        sync_membership(connection.authority, ref.session_id, text if isinstance(text, str) else '')
+    except Exception:  # health: allow BLE001 -- the prompt is already admitted; board filing must not refuse it
+        logger.warning('board filing failed for admitted prompt in %s', ref.session_id, exc_info=True)

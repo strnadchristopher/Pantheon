@@ -41,7 +41,12 @@ async def test_discard_after_resume_into_a_cold_conversation_resolves_its_lost_t
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', '42')
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     monkeypatch.setattr('gateway.run._hermes_home', tmp_path)
+    # A lost chat message settles itself at recovery (#164405). This test pins /discard for a lost
+    # turn that still pauses the chat (e.g. a batch holding a Desktop or API row): keep it unknown.
+    monkeypatch.setattr('gateway.session_unattended_unknown.is_chat_message', lambda row: False)
     runner = GatewayRunner(GatewayConfig(multiplex_profiles=False, sessions_dir=tmp_path / 'sessions'))
     adapter = _StubAdapter(PlatformConfig(enabled=True, token='fixture', typing_indicator=False), Platform.TELEGRAM)
     sent = []

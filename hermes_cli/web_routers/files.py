@@ -1534,7 +1534,7 @@ def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:
 @router.get("/api/fs/read-data-url")
 async def fs_read_data_url(
     path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
-    preview: Optional[Literal['thumb', 'video']] = None, second: int = 0,
+    preview: Optional[Literal['thumb', 'card', 'video']] = None, second: int = 0,
 ):
     from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
     from .artifact_media import render

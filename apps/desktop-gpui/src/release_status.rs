@@ -7,7 +7,7 @@ use hermes_desktop_gpui::{
 use native_update::{Phase, next_check_delay};
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU8, AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -18,6 +18,8 @@ pub struct NativeUpdate {
     pub busy: bool,
     /// The real preparation stage while `busy`, written by the background task.
     pub phase: Option<Phase>,
+    /// Whole percent of the archive received while downloading.
+    pub percent: Option<u8>,
     /// The stage the last preparation failed in, so the bar can show where it stopped.
     pub failed_at: Option<Phase>,
     /// Update app was pressed: the current channel is being checked before any download.
@@ -386,6 +388,7 @@ impl Workspace {
         let update = &mut self.native_update;
         update.busy = true;
         update.phase = Some(Phase::Downloading);
+        update.percent = None;
         update.failed_at = None;
         update.error = None;
         update.details = false;
@@ -394,6 +397,9 @@ impl Workspace {
         let shared = Arc::new(AtomicU8::new(Phase::Downloading as u8));
         let reported = shared.clone();
         let finished = shared.clone();
+        let size = release.asset.as_ref().map(|asset| asset.size);
+        let bytes = Arc::new(AtomicU64::new(0));
+        let received = bytes.clone();
         let task = cx.background_executor().spawn(async move {
             let report = move |phase: Phase| {
                 reported.store(phase as u8, Ordering::Release);
@@ -401,7 +407,9 @@ impl Workspace {
                     std::thread::sleep(hold);
                 }
             };
-            let prepared = native_update::prepare_update_with(&release, &report);
+            let prepared = native_update::prepare_update_with(&release, &report, &|n| {
+                received.store(n, Ordering::Relaxed)
+            });
             if let (Some(hold), Ok(_)) = (hold, &prepared) {
                 std::thread::sleep(hold);
             }
@@ -418,13 +426,16 @@ impl Workspace {
                     .timer(Duration::from_millis(120))
                     .await;
                 let phase = reached(&shared);
+                let percent =
+                    size.map(|size| (bytes.load(Ordering::Relaxed) * 100 / size.max(1)) as u8);
                 let more = app.update(cx, |app, cx| {
                     let update = &mut app.native_update;
                     if !update.busy {
                         return false;
                     }
-                    if update.phase != Some(phase) {
+                    if update.phase != Some(phase) || update.percent != percent {
                         update.phase = Some(phase);
+                        update.percent = percent;
                         cx.notify();
                     }
                     true
@@ -454,7 +465,6 @@ impl Workspace {
                     let channel = app.update_channel();
                     app.watch_release_status_after(Some(next_check_delay(channel, false)), cx);
                 } else {
-                    drop(result);
                     app.restart_release_watch(cx);
                 }
                 cx.notify();

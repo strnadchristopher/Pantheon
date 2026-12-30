@@ -7,9 +7,9 @@ Opt-in native client for local and remote canonical Hermes gateways, pinned to G
 Work in a fresh worktree cut from `origin/beta` and open the pull request against `beta`. Beta is the test channel: `beta-release.yml` builds and publishes after the merge, so a beta PR needs a quick check, not a release rehearsal. Stable is where the long checks gate (`fork-release.yml`).
 
 ```sh
-apps/desktop-gpui/scripts/where "the words of the request"  # find the code first
-scripts/quick-check                                          # only what the diff touches
-git push origin HEAD                                         # pre-push checks only the diff against its target
+scripts/where --in apps/desktop-gpui "the words of the request"  # find the code first
+scripts/quick-check                                              # only what the diff touches
+git push origin HEAD                                             # pre-push checks only the diff against its target
 gh pr create --base beta
 ```
 
@@ -23,6 +23,10 @@ apps/desktop-gpui/scripts/lane verify                        # run exactly those
 ```
 
 `lane verify` reads the diff since the branch's target and picks `check`, `test` and the `PARITY_*` journeys that reach each changed file from `scripts/journeys`. A new file under `src/` needs a row there, or verify exits 3. Exit 4 means every failing step also fails on beta (`lane red` lists them): the change didn't cause it, and it didn't prove the change either. A result only counts for the platform it ran on (`LANE_TARGET`). `lane check|test|accept PARITY_*=1` still run single steps. `scripts/archie.sh` remains for pinned Archie runs and packaging.
+
+### Point at an element instead of describing it
+
+In a debug build, or a release built with `--features click-to-source`, press Ctrl+Shift+C (Cmd+Shift+C on macOS) and click an element. Its `apps/desktop-gpui/src/<file>.rs:<line>` goes in the message box and on the clipboard, and nothing is sent. Escape cancels. Published builds leave it out. A shared builder needs `#[track_caller]`, or every pick lands on the builder instead of the line that called it.
 
 ## Run on Archie
 
@@ -129,7 +133,7 @@ For the drafted conversation, the producer verifies the dark Portal fixture, the
 | Stream and complete | Compact input, held reply chunk, Stop and completed text/code. |
 | Focused, blurred, refocused draft and palette | Real input, expanded-by-content editor, measured blur geometry, append-at-end refocus and keyboard palette focus. Includes a separate restart exercise for the draft store. |
 | Capabilities, Connections, Agents, and return | The page covers the existing chat frame, with a reserved close row and focus restoration. Page bodies are limited to scoped plugin inventory, selected local owner readiness, or scoped profile projections. |
-| Library and Routines | Closeable native frames signal unavailable page data. The driver leaves these scenes incomplete. |
+| Library and Jobs | Closeable native frames signal unavailable page data. The driver leaves these scenes incomplete. |
 | Tile layouts, portrait, flip, fullscreen, sidebar drag, saved workspaces | Fork geometry algorithms, live GPUI boxes and real controls. The native driver opens two new tiles from one settled chat. The Electron case reaches three visible chats with one action. Saved workspaces restore session order and layout parameters while retaining existing tabs. |
 | Compact window resize and Portal light/dark | Actual X11 client resize and shaped reply line counts. Appearance selection drives the light/dark frames. |
 | Tray restore | Optional Linux helper plus private watcher, a real X11 close request and StatusNotifierItem activation. |
@@ -275,7 +279,7 @@ The offline full check stopped at the uncached `as-raw-xcb-connection` dependenc
 
 The archived reference fixtures choose artwork `none`. In that branch, `portal-artwork.css` substitutes the artwork ground for the Portal skin seed. The dark ground is the Vanilla mix, with a transparent image and overlayer. The light ground is `--portal-artwork-ground-light` from `tokens/color.css`, which resolves to `#f2f2f2`. Native used the light skin seed `#ededed` in this branch, so the first proven light discrepancy was the bare canvas. The shared canvas now uses the light artwork ground.
 
-The dark CSS and native formulas agree before rasterization. In floating-point byte units they give canvas `(12.75, 12.75, 26.544)`, sidebar veil alpha `0.9559`, and bare veiled canvas `(5.6623, 5.6623, 31.1724)`. CSS draws the grain from the 256×256 source PNG at a 128 px repeat above the translucent sidebar background. Native draws that asset at the same size over the same veil. Artwork image selection and placement apply when CSS chooses a picture. These swatches exercise the archived no-artwork branch.
+Pantheon's dark surfaces are now a neutral black, so dark native swatches deliberately differ from the CSS reference in hue; the opacities still match. Before that change the dark CSS and native formulas agreed before rasterization. In floating-point byte units they gave canvas `(12.75, 12.75, 26.544)`, sidebar veil alpha `0.9559`, and bare veiled canvas `(5.6623, 5.6623, 31.1724)`. CSS draws the grain from the 256×256 source PNG at a 128 px repeat above the translucent sidebar background. Native draws that asset at the same size over the same veil. Artwork image selection and placement apply when CSS chooses a picture. These swatches exercise the archived no-artwork branch.
 
 An independent byte check of `intro-tray-verified/native` against `intro-ab/electron` and `draft-transcript/native` against `draft-ab/electron` found 21,600 changed pixels and a summed channel error of 105,333 in `[110,450,245,610)` in each scene. The entire sidebar rectangle, with controls, accounts for 42.07% in welcome, 58.65% in empty and 59.24% in draft. The archived footer already has a one-byte difference per RGB channel on the canvas outside the sidebar, so sidebar grain cannot explain the entire dark bias. In the empty patch both outputs repeat exactly at 128 px and track the same 2×2 source alpha neighborhoods anchored at the panel origin (81, 7). Electron red equals the floored mean alpha byte plus 4 at all 21,600 positions. Native red minus the same floored mean is 6 at 21,265 positions and 7 at 335. This is evidence for a shared grain phase and a paint or quantization difference. The fully composed archives leave the first divergent dark paint step unresolved.
 
@@ -313,8 +317,8 @@ printf '%s\n' "$swatches"
 Omit `--compositor` and its arguments for a direct X11-only run. The native fixture uses the application's canvas, veil and grain paint and starts without a gateway or profile. Electron loads the real CSS and assets into two empty documents. Each row shows canvas, canvas plus veil, canvas plus veil and grain, then a blend control next to opaque `#808080`. The blend control is 50% white over black, about 128 for encoded source-over or 188 for linear-light source-over encoded to sRGB. The report records exact differences, signed channel means and mismatches at the 128 px repeat. If a delta appears first at the bare canvas, inspect canvas encoding or quantization. If it appears first at the veil or grain, inspect the corresponding blend or sprite stage. The second report measures any change between the direct X11 window capture and the Gamescope output from the same launch. Some XWayland/Vulkan configurations do not expose the client image to X11 readback. In that case the compositor comparison still runs and the direct capture is reported as unavailable.
 
 Markdown editing uses Ctrl/Cmd+B, I, K and E (or backtick) for bold, italic,
-links and code on the selection or current word. Ctrl/Cmd+D toggles the left sidebar and
-Ctrl/Cmd+Shift+D toggles the right sidebar. Ctrl/Cmd+K opens the command palette
+links and code on the selection or current word. Ctrl/Cmd+D toggles the sidebar.
+Ctrl/Cmd+K opens the command palette
 from an empty editor. Ctrl/Cmd+P opens it from any editor state. Native plugin commands use the same palette.
 
 ### Verify workspace motion

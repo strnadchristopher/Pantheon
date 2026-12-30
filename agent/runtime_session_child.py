@@ -11,8 +11,8 @@ from functools import partial
 from agent.runtime_session_store import RuntimeSessionStore, call_off_event_loop
 
 _REFUSALS = {
-    'delegation_capacity': 'the gateway owner refused another subagent: this execution already runs '
-                           'delegation.max_concurrent_children of them',
+    'delegation_capacity': 'the gateway owner refused another subagent: this execution already has as many '
+                           'running or queued as delegation.max_concurrent_children allows',
     'delegation_depth_exceeded': 'the gateway owner refused a subagent this deep (delegation.max_spawn_depth)',
 }
 
@@ -54,4 +54,7 @@ def reserve_child_store(parent, *, persistence=None):
     # Every child RPC hops off a running loop, not only this reservation: the child is built, run
     # and closed inside delegate_task's callback, and its constructor already reads the store
     # (ContextCompressor.bind_session_state), which WorkerRPC refuses on Relay's loop.
-    return ChildSessionStore(partial(call_off_event_loop, parent.rpc), scope, outbox)
+    child_store = ChildSessionStore(partial(call_off_event_loop, parent.rpc), scope, outbox)
+    # Same owner as the parent, so the same tool.dispatch support.
+    child_store.records_tool_dispatch = parent.records_tool_dispatch
+    return child_store

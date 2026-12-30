@@ -2,6 +2,7 @@
 //! list that fills the pane and scrolls inside itself. Nothing here ever
 //! touches the stage.
 use super::{button, column, muted, row};
+use crate::scrollbar::Scrolls;
 use crate::{probe, shell_widgets::tooltip, theme::Palette, workspace::Workspace};
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::error_log::{ErrorEntry, ago};
@@ -81,7 +82,6 @@ impl Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(scroll)
                             .children(self.errors.newest_first().enumerate().map(
                                 |(index, entry)| {
                                     error_row(index, entry, now, p, cx).children(probe::region(
@@ -90,7 +90,8 @@ impl Workspace {
                                         None,
                                     ))
                                 },
-                            )),
+                            ))
+                            .scrollbar_on(scroll, p),
                     )
                     .when(more, |list| {
                         list.child(

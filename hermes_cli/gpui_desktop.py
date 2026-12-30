@@ -1,4 +1,4 @@
-"""``hermes desktop``: launch the installed Pantheon GPUI desktop client.
+"""``pantheon desktop``: launch the installed Pantheon GPUI desktop client.
 
 Pantheon ships one desktop client, the native GPUI app (``apps/desktop-gpui``), installed from the
 fork's GitHub release by ``install-gpui.sh`` / ``install-gpui.ps1`` and updated from inside the app.

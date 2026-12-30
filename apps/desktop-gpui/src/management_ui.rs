@@ -1,8 +1,9 @@
-use super::{Operation, Overlay, Workspace};
+use super::{Operation, Overlay, Workspace, page_ui, routine_ask_ui};
 use crate::{
     editor::Editor,
     pages::Page,
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -314,6 +315,14 @@ impl Workspace {
                 self.open_routines(cx);
                 return;
             }
+            Page::Artifacts => {
+                self.open_artifacts(cx);
+                return;
+            }
+            Page::Results => {
+                self.open_results(cx);
+                return;
+            }
             Page::Library => unreachable!(),
             Page::Machines => return,
         };
@@ -420,7 +429,7 @@ impl Workspace {
     }
 
     pub(super) fn start_routine_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.routines.can_create() {
+        if !self.routines.can_start() {
             return;
         }
         let origin = self.tile().stored.clone();
@@ -434,6 +443,10 @@ impl Workspace {
             .routine_script
             .update(cx, |editor, cx| editor.set_text(String::new(), cx));
         self.start_form(Form::Routine, window, cx);
+    }
+
+    pub(super) fn management_form_closed(&self) -> bool {
+        self.management.form.is_none()
     }
 
     pub(super) fn close_routine_form(&mut self) {
@@ -615,7 +628,13 @@ impl Workspace {
         })
     }
 
-    pub fn management_page(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub fn management_page(
+        &self,
+        page: Page,
+        width: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if page == Page::Machines {
             return self.machines_page(palette, cx);
         }
@@ -624,7 +643,9 @@ impl Workspace {
             Page::Capabilities => self.capability_inventory(palette, cx),
             Page::Connections => self.connection_inventory(palette, cx),
             Page::Agents => self.agent_inventory(palette, cx),
-            Page::Routines => self.routines_panel(true, palette, cx),
+            Page::Routines => self.routines_panel(width, palette, cx),
+            Page::Artifacts => self.artifacts_panel(width, palette, cx),
+            Page::Results => self.results_panel(width, palette, cx),
             Page::Library | Page::Machines => unreachable!(),
         };
         column()
@@ -776,7 +797,7 @@ impl Workspace {
                 .collect();
             body = body.children(self.available_plugin_rows(&installed, &matches, palette, cx));
         }
-        self.management_scroll(body, "capability-inventory")
+        self.management_scroll(body, "capability-inventory", palette)
     }
 
     fn connection_inventory(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -922,7 +943,7 @@ impl Workspace {
                         })
                 }))
         });
-        self.management_scroll(body, "connection-inventory")
+        self.management_scroll(body, "connection-inventory", palette)
     }
 
     fn agent_inventory(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -1013,10 +1034,10 @@ impl Workspace {
             .min_h_0()
             .items_start()
             .child(roster.h_full())
-            .child(self.management_scroll(detail, "agent-details"))
+            .child(self.management_scroll(detail, "agent-details", palette))
     }
 
-    fn management_scroll(&self, body: Div, id: &'static str) -> Div {
+    fn management_scroll(&self, body: Div, id: &'static str, palette: Palette) -> Div {
         column().flex_1().min_w_0().min_h_0().child(
             column()
                 .id(id)
@@ -1024,7 +1045,8 @@ impl Workspace {
                 .min_h_0()
                 .overflow_y_scroll()
                 .items_center()
-                .child(body.w_full().max_w(px(980.)).px(px(24.)).py(px(16.))),
+                .child(body.w_full().max_w(px(980.)).px(px(24.)).py(px(16.)))
+                .scrollbar(palette),
         )
     }
 
@@ -1040,6 +1062,13 @@ impl Workspace {
                     .py(px(6.))
                     .rounded(px(5.))
                     .bg(palette.composer)
+                    // On the sessions' surface the composer's fill all but disappears.
+                    .when(routine, |field| {
+                        field
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.05 }))
+                    })
                     .children(probe::region(&self.probe, key, None))
                     .child(input.clone()),
             )
@@ -1076,55 +1105,64 @@ impl Workspace {
                 ],
             ),
             Form::RemoveConnection(_) => ("Remove MCP server", Vec::new()),
-            Form::Routine => (
-                "New routine",
-                vec![
+            Form::Routine => {
+                let mut fields = vec![
                     field("Name", "management-name", &state.name),
                     field("Schedule", "management-detail", &state.detail),
+                ];
+                if !state.routine_script_only {
+                    fields.push(field(
+                        "Prompt",
+                        "management-instructions",
+                        &state.instructions,
+                    ));
+                }
+                fields.push(field(
                     if state.routine_script_only {
-                        column()
+                        "Script path"
                     } else {
-                        field("Prompt", "management-instructions", &state.instructions)
+                        "Script path for gating (optional)"
                     },
-                    field(
-                        if state.routine_script_only {
-                            "Script path"
-                        } else {
-                            "Script path for gating (optional)"
-                        },
-                        "management-routine-script",
-                        &state.routine_script,
-                    ),
-                ],
-            ),
+                    "management-routine-script",
+                    &state.routine_script,
+                ));
+                ("New job", fields)
+            }
         };
         let body = column()
             .max_w(px(600.))
             .gap(px(16.))
-            .child(
-                div()
-                    .text_size(crate::theme::scaled(if routine { 18. } else { 32. }))
-                    .when(!routine, |title| title.font_family("Oswald"))
-                    .child(title),
-            )
+            .when(!routine, |body| {
+                body.child(
+                    div()
+                        .text_size(crate::theme::scaled(32.))
+                        .font_family("Oswald")
+                        .child(title),
+                )
+            })
             .children(fields)
             .when(routine, |body| {
                 body.child(
-                    crate::shell_widgets::switch(
-                        "management-script-only",
-                        "Script only · No model calls",
-                        state.routine_script_only,
-                        palette,
-                    )
-                    .probe(probe::region(&self.probe, "management-script-only", None))
-                    .on_toggle(self.act(cx, |app, _, cx| {
-                        app.management.routine_script_only = !app.management.routine_script_only;
-                        cx.notify();
-                    })),
+                    div().mx(px(-page_ui::SWITCH_INSET)).child(
+                        crate::shell_widgets::switch(
+                            "management-script-only",
+                            "Script only · No model calls",
+                            state.routine_script_only,
+                            palette,
+                        )
+                        .probe(probe::region(&self.probe, "management-script-only", None))
+                        .on_toggle(self.act(cx, |app, _, cx| {
+                            app.management.routine_script_only =
+                                !app.management.routine_script_only;
+                            cx.notify();
+                        })),
+                    ),
                 )
-                .when(self.routines.error.is_some(), |body| {
-                    body.child(self.routine_status(false, palette, cx))
-                })
+                .children(
+                    self.routines
+                        .error
+                        .and_then(|_| self.routine_status(palette, cx)),
+                )
             })
             .when_some(
                 if let Form::RemoveConnection(name) = form {
@@ -1143,7 +1181,12 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .child(
-                        button("cancel-management", "Cancel", palette).on_click(cx.listener(
+                        if routine {
+                            super::board_ui::secondary("cancel-management", "Cancel", palette)
+                        } else {
+                            button("cancel-management", "Cancel", palette)
+                        }
+                        .on_click(cx.listener(
                             move |app, _, window, cx| {
                                 if !app.management.busy && !(routine && app.routines.creating()) {
                                     app.management.form = None;
@@ -1164,7 +1207,7 @@ impl Workspace {
                             cx,
                         )
                         .when(!busy && self.routines.can_create(), |button| {
-                            button.bg(palette.brand).text_color(palette.on_brand)
+                            routine_ask_ui::lead(button, palette)
                         })
                     } else {
                         button(
@@ -1185,6 +1228,17 @@ impl Workspace {
                         .on_click(cx.listener(|app, _, _, cx| app.submit_management(cx)))
                     }),
             );
-        self.management_scroll(body, "management-editor")
+        if routine {
+            return column()
+                .flex_1()
+                .min_h_0()
+                .child(page_ui::page_header(
+                    row().child(page_ui::page_title(title)),
+                ))
+                .child(
+                    page_ui::page_scroll("routine-editor", column().child(body)).scrollbar(palette),
+                );
+        }
+        self.management_scroll(body, "management-editor", palette)
     }
 }

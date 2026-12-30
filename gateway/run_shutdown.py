@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
 import logging
 import os
 import shlex
@@ -74,7 +73,7 @@ def _resolve_gateway_exit_verdict(runner, signal_initiated_shutdown: bool) -> bo
     return True
 
 # Windows has no bash/setsid chain: a tiny detached Python watcher waits for the gateway PID to
-# exit (bounded), then spawns ``hermes gateway restart``.
+# exit (bounded), then spawns ``pantheon gateway restart``.
 _WINDOWS_RESTART_WATCHER = """
 import os, subprocess, sys, time
 from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway
@@ -197,6 +196,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         started_at: Optional[float] = None
         active_agents: dict = dataclasses.field(default_factory=dict)
         timed_out: bool = False
+        # Turns still running when the drain timed out, ``{key: (conversation, turn_token)}``: the only
+        # ones a restart counts as stuck. Taken before the interrupt, while each marker is still held.
+        stuck_strikes: dict = dataclasses.field(default_factory=dict)
         drain_elapsed: float = 0.0
         # API-server runs still live when the adapters were released; the adapter map is empty by the
         # time the SessionDB close gate runs, so the count has to be taken before ``adapters.clear()``.
@@ -799,7 +801,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
         logger.warning(
             "%s paused after %d consecutive failures (%s) — fix the underlying issue then run `/platforms "
-            "resume %s` to retry, or `hermes gateway restart` to restart the gateway.",
+            "resume %s` to retry, or `pantheon gateway restart` to restart the gateway.",
             platform.value, info.get("attempts", 0), info["pause_reason"], platform.value,
         )
 
@@ -1298,45 +1300,15 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         from gateway.run import _hermes_home
         return _hermes_home / self._STUCK_LOOP_FILE
 
-    @staticmethod
-    def _read_json_counts(path: Path) -> Optional[dict]:
-        """Parsed counter dict, or None when the file is missing/unreadable (no exists() pre-check needed)."""
-        try:
-            return json.loads(path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            return None
-
-    def _increment_restart_failure_counts(self, active_session_keys: set) -> None:
-        """Increment persisted restart-failure counters for active sessions; drop the rest (loop broken)."""
+    def _increment_restart_failure_counts(self, strikes) -> None:
         from gateway.stuck_loop_counts import increment_restart_failure_counts
-        increment_restart_failure_counts(self._stuck_loop_counts_path(), active_session_keys)
+        increment_restart_failure_counts(self._stuck_loop_counts_path(), strikes)
 
     def _suspend_stuck_loop_sessions(self) -> int:
         """Suspend sessions active across too many restarts (startup, AFTER crash-turn recovery)."""
-        path = self._stuck_loop_counts_path()
-        if not path.exists():
-            return 0
-        counts = self._read_json_counts(path)
-        if counts is None:
-            return 0
-        suspended = 0
-        for session_key in [k for k, v in counts.items() if v >= self._STUCK_LOOP_THRESHOLD]:
-            with suppress(Exception):
-                entry = self.session_store._entries.get(session_key)
-                if entry and not entry.suspended:
-                    entry.suspended = True
-                    suspended += 1
-                    logger.warning(
-                        "Auto-suspended stuck session %s (active across %d consecutive restarts — likely a stuck loop)",
-                        session_key, counts[session_key],
-                    )
-        if suspended:
-            with suppress(Exception):
-                self.session_store._save()
-        # Clear the file — counters start fresh after suspension
-        with suppress(Exception):
-            path.unlink(missing_ok=True)
-        return suspended
+        from gateway.stuck_loop_counts import suspend_stuck_loop_sessions
+        return suspend_stuck_loop_sessions(
+            self._stuck_loop_counts_path(), self.session_store, self._STUCK_LOOP_THRESHOLD)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _clear_restart_failure_count(self, session_key: str) -> None:
         """Clear a completed session's restart-failure counter off-loop (atomic_json_write fsyncs)."""
@@ -1418,7 +1390,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         from hermes_cli._startup_fast import project_root_str
         project_root = Path(project_root_str())
         # Console python (NOT pythonw.exe) under CREATE_NO_WINDOW: the watcher owns one hidden console its
-        # `hermes gateway restart` child inherits; a console-less watcher makes every descendant allocate a
+        # `pantheon gateway restart` child inherits; a console-less watcher makes every descendant allocate a
         # visible conhost (#54220/#56747).
         from hermes_cli._launchers import runtime_command
         if hermes_cmd[1:] == ["-m", "hermes_cli.main"]:  # bootstrap drops PYTHONPATH: bind the respawn to this checkout too
@@ -1557,7 +1529,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
 
     def _describe_active_work(self) -> list:
         """One dict per in-flight work unit the restart wait is holding for, so an observer
-        (``hermes update``, ``hermes gateway status``) can name it instead of printing a bare count.
+        (``pantheon update``, ``pantheon gateway status``) can name it instead of printing a bare count.
 
         ``kind`` ∈ ``chat`` (session turn), ``cron`` (job id + external worker pid when the run was handed to a
         restart-safe scope), ``managed`` (session + worker pid when a worker holds it), ``api`` / ``deferred``
@@ -1657,12 +1629,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 logger.info(fmt, phase, n)
 
         def _kill_processes() -> None:
+            from gateway.force_update import kept_processes
             from terminal_backends.process_registry import process_registry
             # Host shutdown: kill even persist_on_release jobs or they become
             # PPID=1 orphans (#41225/#46778); an explicit source reaches them.
-            _count_step(
-                "Shutdown (%s): killed %d tool subprocess(es)",
-                lambda: process_registry.kill_all(source="gateway_shutdown"))
+            _count_step("Shutdown (%s): killed %d tool subprocess(es)", lambda: process_registry.kill_all(
+                source="gateway_shutdown", exclude_ids=kept_processes(process_registry)))
 
         def _mark_cron_interrupted() -> list:
             # kill_all() is global: a cron job mid-dispatch lost its tool subprocess and its agent thread may
@@ -1814,6 +1786,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             "interrupting remaining work.", ctx.drain_elapsed, self._running_agent_count(),
             self._active_cron_job_count(), self._active_api_run_count(), ctx.deferred_count(),
         )
+        stuck_keys = list(self._snapshot_running_agents())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        ctx.stuck_strikes = dict.fromkeys(stuck_keys)
+        if stuck_keys:  # must never abort the teardown; a bare key still counts, just undeduplicated
+            from gateway.session_lifecycle import crash_turn_max_age
+            with _log_suppressed(logging.DEBUG, "Stuck-turn snapshot failed: %s"):
+                ctx.stuck_strikes.update(await self.async_session_store.turn_strikes(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    crash_turn_max_age(), keys=stuck_keys))
         # Mark resume_pending BEFORE interrupting so the next message auto-resumes (stuck sessions
         # still escalate via .restart_failure_counts). CURRENT _running_agents, not the drain snapshot.
         await GatewayRunner._mark_running_sessions_resume_pending(self, "mark_resume_pending")
@@ -2025,8 +2004,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.info("Skipping .clean_shutdown marker — drain timed out with interrupted agents; "
                         "next startup will recover their interrupted turns.")
         # Stuck-loop counter: sessions active across 3 consecutive restarts are auto-suspended next boot.
-        if ctx.active_agents:
-            self._increment_restart_failure_counts(set(ctx.active_agents.keys()))
+        # Only turns the drain could not finish count; on a clean stop clear any leftover file so
+        # prior subthreshold strikes do not carry across an intervening clean restart.
+        if ctx.stuck_strikes or (callable(getattr(self, "_stuck_loop_counts_path", None)) and self._stuck_loop_counts_path().exists()):
+            self._increment_restart_failure_counts(ctx.stuck_strikes)
         if self._restart_requested and self._restart_command_source is None:
             # One writer for the marker (gateway/restart_notice.py): the CLI restart stamps the same
             # file, and a rename on either side must not strand the other's write.

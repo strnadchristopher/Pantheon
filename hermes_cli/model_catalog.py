@@ -341,7 +341,7 @@ def get_default_model_from_cache(provider: str) -> str | None:
 
 def seed_cache_from_checkout(project_root: Path | str) -> bool:
     """Overwrite the disk cache with the checkout's ``website/static/api/model-catalog.json``.
-    After ``hermes update`` that file IS the newest catalog, so the picker stays current even when
+    After ``pantheon update`` that file IS the newest catalog, so the picker stays current even when
     the remote fetch is bot-gated. Validated, then written via the same atomic writer."""
     src = Path(project_root) / "website" / "static" / "api" / "model-catalog.json"
     try:
@@ -354,10 +354,5 @@ def seed_cache_from_checkout(project_root: Path | str) -> bool:
         logger.debug("model catalog seed from checkout skipped: invalid manifest at %s", src)
         return False
     _write_disk_cache(data)
-    reset_cache()  # drop the in-process copy so the next read picks up the seed
+    clear_fetch_backoff()  # drop the in-process copy so the next read picks up the seed
     return True
-
-
-def reset_cache() -> None:
-    """Clear fetch-failure backoff for an explicit refresh."""
-    clear_fetch_backoff()

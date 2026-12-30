@@ -8,7 +8,7 @@ real install's unit to point at the scratch directory, and the real gateway fail
 
 The rule: a definition that pins a home is written only by a process acting for that home. Uninstall
 already refused a unit pinning another home (``_systemd_unit_belongs_to_current_home``); the writers now
-refuse the same way. ``hermes gateway install --force-unit-path`` is the explicit repoint.
+refuse the same way. ``pantheon gateway install --force-unit-path`` is the explicit repoint.
 """
 
 from __future__ import annotations
@@ -83,8 +83,16 @@ def definition_belongs_to_home(definition_path: Path, home: Path, action: str) -
     print(f"✗ Refusing to {action} {definition_path}: it runs HERMES_HOME={raw}, "
           f"but this process has HERMES_HOME={home}.")
     print("  That file is another install's gateway. Use that install, or pass --force-unit-path")
-    print("  to `hermes gateway install` if you really mean to repoint it at this home.")
+    print("  to `pantheon gateway install` if you really mean to repoint it at this home.")
     return False
+
+
+def release_pinned(unit_path: Path) -> bool:
+    """A release drop-in decides what this unit runs. ``pantheon-switch`` owns that choice, so no CLI
+    command may rewrite the base unit underneath it as a side effect."""
+    from hermes_cli.fork_runtime_services import DROPIN
+
+    return (unit_path.parent / f"{unit_path.name}.d" / DROPIN).is_file()
 
 
 def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_user: str | None = None) -> bool:
@@ -92,6 +100,8 @@ def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_us
     process would pin there (``run_as_user``'s for an explicit ``--system --run-as-user`` install)."""
     from hermes_cli import gateway as gw
 
+    if release_pinned(unit_path):
+        return False
     home = service_home_for_unit(unit_path, system)
     if system and run_as_user:
         try:

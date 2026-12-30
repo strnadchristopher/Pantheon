@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission
 from persistence.authority.vocabulary import STEERING, admission_fingerprint, retry_input
+from session_rules.turns import STEER_ADMISSIONS_METADATA_KEY
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
 
@@ -37,6 +38,11 @@ def _identity_key(principal_id: str, session_id: str, request_id: str) -> tuple[
 def _terminal_key(admission_id: str) -> tuple[str, str]:
     """Meta key of a terminal admission tombstone; session retirement writes it."""
     return ("terminal_admission", "" + admission_id)
+
+
+def _wait_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of a claim's recorded wait (``record_wait``)."""
+    return ("admission_wait", admission_id)
 
 
 def _result_key(admission_id: str) -> tuple[str, str]:
@@ -135,6 +141,23 @@ def require_session(tables: Mapping[str, Any], session_id: Any) -> dict[str, Any
     return row
 
 
+def current_claim(authority: Mapping[str, Any], tables: Mapping[str, Any], epoch: int, admission_id: Any, generation: Any) -> dict[str, Any]:
+    """The admission row while ``(epoch, generation)`` is its live claim (``settle``'s fence), else a stale-generation refusal."""
+    row = admission(authority, admission_id)
+    target = row["target_session_id"]
+    require_session(tables, target)
+    if (row["status"] != "started" or row["owner_epoch"] != epoch or type(generation) is not int or row["generation"] != generation
+            or session_runtime(authority, target)["generation"] != generation):
+        raise stale("admission", admission_id)
+    return row
+
+
+def drop_wait(authority: dict[str, Any], *admission_ids: str) -> None:
+    """Drop each admission's recorded wait (``record_wait``), if any."""
+    for admission_id in admission_ids:
+        authority["meta"].pop(_wait_key(admission_id), None)
+
+
 def rows_by_seq(authority: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(authority["admissions"].values(), key=lambda row: row["seq"])
 
@@ -152,6 +175,13 @@ def max_message_id(tables: Mapping[str, Any]) -> int:
     """The highest message id over every session, 0 when there is none."""
     transcripts = tables.get("messages", {}).get("transcripts", {})
     return max((row.id for transcript in transcripts.values() for row in transcript.rows), default=0)
+
+
+def steer_was_read(tables: Mapping[str, Any], admission_id: str) -> bool:
+    """Whether a saved steer row names the admission."""
+    transcripts = tables.get("messages", {}).get("transcripts", {})
+    return any(admission_id in (row.message.display_metadata or {}).get(STEER_ADMISSIONS_METADATA_KEY, ())
+               for transcript in transcripts.values() for row in transcript.rows)
 
 
 def retire_workers(authority: dict[str, Any], row: Mapping[str, Any], owner_epoch: Any) -> None:

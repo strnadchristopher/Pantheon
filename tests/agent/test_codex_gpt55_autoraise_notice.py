@@ -42,6 +42,7 @@ def _config(*, show_notice: bool) -> dict:
             "protect_first_n": 3,
             "protect_last_n": 20,
             "codex_gpt55_autoraise": True,
+            "max_prompt_tokens": 0,  # the default cap would bind first and hide the raised ratio
             "codex_gpt55_autoraise_notice": show_notice,
         },
         "prompt_caching": {"cache_ttl": "5m"},

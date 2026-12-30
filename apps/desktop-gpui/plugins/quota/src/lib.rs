@@ -175,6 +175,8 @@ impl Plugin for Quota {
     fn contributions(&self) -> &'static [Contribution] {
         CONTRIBUTIONS
     }
+    /// Also the interval's poll: it re-reads the plugin's precomputed cache
+    /// (`status --cached`, no provider I/O). Only Refresh runs `quota refresh`.
     fn load(&self, _: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
         Ok(vec![request("data", rpc.quota::<CliReply>(false)?)])
     }
@@ -186,11 +188,6 @@ impl Plugin for Quota {
                 .unwrap_or(60)
                 .clamp(5, 3600),
         )
-    }
-    /// The interval re-reads the plugin's precomputed cache (`status --cached`,
-    /// no provider I/O). Only the user's Refresh runs `quota refresh`.
-    fn poll(&self, view: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
-        self.load(view, rpc)
     }
     fn render(&self, view: &View) -> Node {
         let mut root = Node::new("quota", Kind::Column, "").children([

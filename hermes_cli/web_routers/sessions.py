@@ -112,7 +112,7 @@ def _prune_plan(body: SessionPrune) -> tuple[Optional[float], Optional[str], dic
 
 
 def _prune_sessions(body: SessionPrune):
-    """Delete ended sessions matching filters (mirrors `hermes sessions prune`)."""
+    """Delete ended sessions matching filters (mirrors `pantheon sessions prune`)."""
     from hermes_cli.config import get_hermes_home
     effective_older_than, source, fields = _prune_plan(body)
     profile_home = _cron_profile_home(body.profile)[1] if body.profile else get_hermes_home()
@@ -277,7 +277,7 @@ def _resolve_session_id(store, session_id: str) -> Optional[str]:
             detail=(
                 "Session store is corrupt (database disk image is malformed). "
                 "Sessions cannot be read until it is repaired — run "
-                "`hermes doctor` for diagnosis."),
+                "`pantheon doctor` for diagnosis."),
         ) from exc
     except StoreReplaced:
         # Same 503 payload as the analytics reads (#110054).
@@ -678,7 +678,7 @@ async def delete_empty_sessions_endpoint(profile: Optional[str] = None):
 
 @manage_router.get("/api/sessions/stats")
 async def get_session_stats(profile: Optional[str] = None):
-    """Session-store statistics (mirrors `hermes sessions stats`)."""
+    """Session-store statistics (mirrors `pantheon sessions stats`)."""
     def _stats(store):
         count = store.sessions.count_sessions
         out = {
@@ -868,11 +868,13 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
                 return {**message, "content": _coerce_message_text(message["content"], image_urls=False)}
             return message
 
+    from session_rules.voice_transcripts import without_voice_transcript
+
     projected_messages = []
     for message in messages:
         if message.get('display_kind') == HOME_HISTORY_DIGEST:
             continue
-        message = _with_tool_call_labels(message)
+        message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
         if coerce is not None:
             message = coerce(message)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).

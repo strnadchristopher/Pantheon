@@ -14,7 +14,7 @@ Box manages cloud files, sharing, search, and metadata.
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/productivity/box` |
+| Source | Optional — install with `pantheon skills install official/productivity/box` |
 | Path | `optional-skills/productivity/box` |
 | Version | `1.0.0` |
 | Author | Chris Kim (iskysun96), Hermes Agent |

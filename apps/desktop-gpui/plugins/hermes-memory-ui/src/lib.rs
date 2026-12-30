@@ -39,6 +39,31 @@ fn field(view: &View, key: &str, default: &str) -> String {
         .map(string)
         .unwrap_or_else(|| default.into())
 }
+/// The filter inputs as (key, label, default); with `query`, the only keys `field` accepts.
+const FILTERS: [(&str, &str, &str); 4] = [
+    ("search", "Search memory", ""),
+    ("limit", "Limit", "500"),
+    ("min_trust", "Minimum trust", "0"),
+    ("category", "Category", ""),
+];
+const PROVIDER_FILTERS: [(&str, &str, &str); 5] = [
+    ("provider_limit", "Provider result limit", "25"),
+    ("temporal_weight", "Mnemosyne temporal weight (0–1)", "0.2"),
+    ("query_timeout", "ByteRover timeout (seconds)", "60"),
+    ("session_source", "Session source (blank for all)", ""),
+    ("session_sort", "Session sort (newest / oldest)", "newest"),
+];
+/// The provider queries as (route, label); the only routes `query` accepts.
+const QUERY_ROUTES: [(&str, &str); 8] = [
+    ("session-search", "Search sessions"),
+    ("byterover/query", "Query ByteRover"),
+    ("hindsight/contents", "Hindsight contents"),
+    ("hindsight/recall", "Hindsight recall"),
+    ("hindsight/reflect", "Hindsight reflect"),
+    ("mnemosyne/contents", "Mnemosyne contents"),
+    ("mnemosyne/recall", "Mnemosyne recall"),
+    ("mnemosyne/prefetch", "Mnemosyne prefetch"),
+];
 impl Plugin for Memory {
     fn id(&self) -> &'static str {
         "hermes-memory-ui"
@@ -77,12 +102,7 @@ impl Plugin for Memory {
                 "Read-only provider state and visible memory collections",
             ),
         ]);
-        for (key, label, default) in [
-            ("search", "Search memory", ""),
-            ("limit", "Limit", "500"),
-            ("min_trust", "Minimum trust", "0"),
-            ("category", "Category", ""),
-        ] {
+        for (key, label, default) in FILTERS {
             root.children.push(
                 Node::new(
                     key,
@@ -132,13 +152,7 @@ impl Plugin for Memory {
             )
             .action("field", json!({"key":"query"})),
         );
-        for (key, label, default) in [
-            ("provider_limit", "Provider result limit", "25"),
-            ("temporal_weight", "Mnemosyne temporal weight (0–1)", "0.2"),
-            ("query_timeout", "ByteRover timeout (seconds)", "60"),
-            ("session_source", "Session source (blank for all)", ""),
-            ("session_sort", "Session sort (newest / oldest)", "newest"),
-        ] {
+        for (key, label, default) in PROVIDER_FILTERS {
             root.children.push(
                 Node::new(
                     key,
@@ -151,16 +165,7 @@ impl Plugin for Memory {
                 .action("field", json!({"key":key})),
             );
         }
-        for (route, label) in [
-            ("session-search", "Search sessions"),
-            ("byterover/query", "Query ByteRover"),
-            ("hindsight/contents", "Hindsight contents"),
-            ("hindsight/recall", "Hindsight recall"),
-            ("hindsight/reflect", "Hindsight reflect"),
-            ("mnemosyne/contents", "Mnemosyne contents"),
-            ("mnemosyne/recall", "Mnemosyne recall"),
-            ("mnemosyne/prefetch", "Mnemosyne prefetch"),
-        ] {
+        for (route, label) in QUERY_ROUTES {
             root.children
                 .push(Node::button(route, label, "query", json!(route)));
         }
@@ -173,20 +178,7 @@ impl Plugin for Memory {
         match a.name.as_str() {
             "field" => {
                 let key = a.value["key"].as_str().ok_or("Missing field")?;
-                if ![
-                    "query",
-                    "search",
-                    "limit",
-                    "category",
-                    "min_trust",
-                    "provider_limit",
-                    "temporal_weight",
-                    "query_timeout",
-                    "session_source",
-                    "session_sort",
-                ]
-                .contains(&key)
-                {
+                if key != "query" && !FILTERS.iter().chain(&PROVIDER_FILTERS).any(|f| f.0 == key) {
                     return Err("Unknown memory filter".into());
                 }
                 Ok(vec![local(key, &a.value["value"])])
@@ -194,18 +186,7 @@ impl Plugin for Memory {
             "refresh" => self.load(v, rpc),
             "query" => {
                 let route = a.value.as_str().ok_or("Missing query route")?;
-                if ![
-                    "session-search",
-                    "byterover/query",
-                    "hindsight/contents",
-                    "hindsight/recall",
-                    "hindsight/reflect",
-                    "mnemosyne/contents",
-                    "mnemosyne/recall",
-                    "mnemosyne/prefetch",
-                ]
-                .contains(&route)
-                {
+                if !QUERY_ROUTES.iter().any(|r| r.0 == route) {
                     return Err("Unknown memory operation".into());
                 }
                 let key = if route.ends_with("contents") {

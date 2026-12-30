@@ -319,7 +319,7 @@ struct CachedTranscript {
     prefix_etag: Option<String>,
     message_count: usize,
     display_messages: Vec<Value>,
-    artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
+    artifacts: Vec<hermes_desktop_gpui::chat_files::Artifact>,
     todo_state: Value,
 }
 
@@ -361,7 +361,6 @@ impl ClientCache {
             // Keep cached display_messages, artifacts, and todo_state unchanged.
         } else if snap["delta"] == true {
             let base_disp = snap["base_display_count"].as_u64().unwrap_or(0) as usize;
-            let base_msg = snap["base_message_count"].as_u64().unwrap_or(0) as usize;
             assert_eq!(base_disp, updated.display_messages.len());
             if let Some(rows) = snap["display_messages"].as_array() {
                 updated.display_messages.extend(rows.iter().cloned());
@@ -376,12 +375,11 @@ impl ClientCache {
                 .unwrap_or_default();
             let tail_msgs: Vec<Message> =
                 serde_json::from_value(snap["messages"].clone()).unwrap_or_default();
-            let tail_artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts_with_display(
+            let tail_artifacts = hermes_desktop_gpui::chat_files::collect_artifacts_with_display(
                 &tail_msgs,
                 &tail_disp_msgs,
-                base_msg,
             );
-            hermes_desktop_gpui::right_sidebar::merge_artifacts(
+            hermes_desktop_gpui::chat_files::merge_artifacts(
                 &mut updated.artifacts,
                 tail_artifacts,
             );
@@ -398,9 +396,8 @@ impl ClientCache {
                 .collect();
             let rows: Vec<Message> =
                 serde_json::from_value(snap["messages"].clone()).unwrap_or_default();
-            updated.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts_with_display(
-                &rows, &disp_msgs, 0,
-            );
+            updated.artifacts =
+                hermes_desktop_gpui::chat_files::collect_artifacts_with_display(&rows, &disp_msgs);
             updated.todo_state = snap["todo_state"].clone();
         }
         self.transcripts.insert(sid.to_owned(), updated.clone());
@@ -955,7 +952,7 @@ fn benchmark_gpui_wire_bytes_workflow() {
             .unwrap();
             let full_artifacts = {
                 let rows: Vec<Message> = serde_json::from_value(full["messages"].clone()).unwrap();
-                hermes_desktop_gpui::right_sidebar::collect_artifacts(&rows)
+                hermes_desktop_gpui::chat_files::collect_artifacts(&rows)
             };
             let cached = cache.transcripts.get(sid).expect("cached transcript");
             assert_eq!(

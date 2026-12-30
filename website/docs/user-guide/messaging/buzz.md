@@ -8,7 +8,7 @@ Files sent **to** the agent are fetched back off the relay with the agent's auth
 
 Inbound messages arrive over a persistent NIP-42-authenticated Nostr WebSocket subscription by default (near-instant delivery), with automatic fallback to CLI polling when the WebSocket can't be established. Outbound messages always go through the `buzz` CLI. Control it with `transport` / `BUZZ_TRANSPORT`: `auto` (default), `websocket` (require WS, fail otherwise), or `poll`. If your relay membership uses NIP-OA owner attestation, set `BUZZ_AUTH_TAG` to the four-string auth tag JSON.
 
-> Run `hermes gateway setup` and pick **Buzz** for a guided walk-through.
+> Run `pantheon gateway setup` and pick **Buzz** for a guided walk-through.
 
 ## Prerequisites
 
@@ -148,10 +148,10 @@ retrieval through the Buzz CLI is not handled by this native public-URL path.
 ## Run the gateway
 
 ```bash
-hermes gateway start
+pantheon gateway start
 ```
 
-Check status with `hermes gateway status` — Buzz connection state is reported there, including for env-only setups.
+Check status with `pantheon gateway status` — Buzz connection state is reported there, including for env-only setups.
 
 ## Notes and limitations
 

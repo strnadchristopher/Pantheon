@@ -5,12 +5,7 @@ registry entry, exactly the credentials native Desktop sends for that auth mode:
 
 - token-mode remote/cloud: ``X-Hermes-Session-Token`` (``electron/main.ts`` fetchJson), plus the
   entry's extra headers (Cloudflare Access and the like);
-- a row carrying the machine link (``cloudAccountId``/``cloudMachineId``) of an account this
-  gateway holds, whatever its kind: an oauth one signs in with ``Authorization: Bearer <machine
-  pass>`` (:mod:`hermes_cli.cloud_agents.passes`), a hand-saved token one keeps its session token.
-  A ``background`` request (no user asked for it) to such a machine while it sleeps is refused
-  (:class:`passes.MachineAsleep`): it would wake it; a user's request always goes through;
-- other oauth-mode remote/cloud: ``Authorization: Bearer <access token>``, refreshed through the remote's
+- oauth-mode remote/cloud: ``Authorization: Bearer <access token>``, refreshed through the remote's
   ``/auth/native/refresh`` when at/near expiry (:mod:`hermes_cli.gateway_connections_oauth`), plus
   the extra headers. After the remote answers 401, call again with ``rejected_token`` to force one
   rotation (``oauth-rest-request.ts``: only a structured 401 earns it);
@@ -30,7 +25,6 @@ import httpx
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
-from hermes_cli.cloud_agents import passes
 
 SESSION_TOKEN_HEADER = "X-Hermes-Session-Token"
 _TICKET_TIMEOUT_S = 8.0
@@ -43,17 +37,12 @@ def _entry(connection_id: str) -> dict:
     return entry
 
 
-def _remote_target(entry: dict, rejected_token: str, background: bool) -> tuple[str, dict[str, str]]:
+def _remote_target(entry: dict, rejected_token: str) -> tuple[str, dict[str, str]]:
     if entry.get("authMode") == "oauth":
-        # A Cloud row of an account this gateway holds: a machine pass minted for that account.
-        machine_pass = passes.target(entry, rejected_token, background)
-        if machine_pass is not None:
-            return machine_pass
         # The token comes back with the address it was issued by and that read's extra headers:
         # one snapshot, never this entry's (possibly older) URL paired with a newer sign-in.
         grant = oauth.ensure_access_token(entry["id"], rejected_token=rejected_token)
         return grant.base_url, {**grant.headers, "Authorization": f"Bearer {grant.access_token}"}
-    passes.check_dialable(entry, background)
     snap = store.dial_snapshot(entry["id"])
     if snap["url"] is None or snap["entry"].get("kind") not in ("remote", "cloud") \
             or snap["entry"].get("authMode") == "oauth":
@@ -64,7 +53,7 @@ def _remote_target(entry: dict, rejected_token: str, background: bool) -> tuple[
     return snap["url"], headers
 
 
-def _ssh_target(entry: dict, _rejected_token: str, _background: bool) -> tuple[str, dict[str, str]]:
+def _ssh_target(entry: dict, _rejected_token: str) -> tuple[str, dict[str, str]]:
     from hermes_cli import gateway_connections_ssh as ssh
 
     tunnel = ssh.ensure_tunnel(entry)
@@ -74,10 +63,8 @@ def _ssh_target(entry: dict, _rejected_token: str, _background: bool) -> tuple[s
 _BY_KIND = {"remote": _remote_target, "cloud": _remote_target, "ssh": _ssh_target}
 
 
-def resolve_target(connection_id: str, *, rejected_token: str = "",
-                   background: bool = False) -> tuple[str, dict[str, str]]:
+def resolve_target(connection_id: str, *, rejected_token: str = "") -> tuple[str, dict[str, str]]:
     """``(base_url, headers)`` to reach *connection_id* as a normal client of that gateway.
-    *background*: no user asked for this request (a roster or keeper poll).
 
     Raises :class:`store.NoSuchConnection` (404), :class:`store.ConnectionStoreError` (400: the
     local entry, or a remote with no URL), :class:`oauth.NotSignedIn` (the user must sign in),
@@ -89,7 +76,7 @@ def resolve_target(connection_id: str, *, rejected_token: str = "",
         raise store.ConnectionStoreError("The local connection is this gateway itself; it is not relayed.")
     if entry.get("kind") != "ssh" and not entry.get("url"):
         raise store.ConnectionStoreError(f'"{entry.get("label")}" has no gateway address.')
-    return target(entry, rejected_token, background)
+    return target(entry, rejected_token)
 
 
 def _post_ticket(base_url: str, headers: dict[str, str]) -> httpx.Response:
@@ -136,7 +123,7 @@ def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None) ->
 
 def _plugin_ticket_unsupported(response: httpx.Response) -> bool:
     """True when *response* shows the remote gateway predates ``socket=plugin`` (or serves a
-    non-Webapp surface like ``hermes serve`` / SSH, whose GET-only SPA catch-all answers 405 to
+    non-Webapp surface like ``pantheon serve`` / SSH, whose GET-only SPA catch-all answers 405 to
     ``POST /api/webapp/socket-ticket``), as opposed to a modern Webapp refusing a missing profile
     (404 ``Profile ... not found``)."""
     if response.status_code == 405:
@@ -162,7 +149,7 @@ def mint_plugin_ws_ticket(
 ) -> Optional[str]:
     """Mint a scoped one-use plugin socket ticket on *connection_id*'s gateway when it supports
     ``POST /api/webapp/socket-ticket?socket=plugin``, or ``None`` when the remote predates that
-    endpoint or serves a non-Webapp surface (such as SSH ``hermes serve``). Retains
+    endpoint or serves a non-Webapp surface (such as SSH ``pantheon serve``). Retains
     :func:`mint_ws_ticket`'s one forced OAuth refresh on a 401 and *for_base_url* address-change
     check."""
     base_url, headers = _ticket_target(connection_id, "", for_base_url)

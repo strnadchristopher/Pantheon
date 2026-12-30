@@ -25,6 +25,7 @@ from parity_driver import USAGE_OFFER_ANCHORS, X11, Window, apply_rect, require
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
 SESSION_ROWS = 96  # > one 80-row page, so Load more is exercised
 ROW_HEIGHT = 40
+PILLS_HEIGHT = 18  # what the project and agent pills add over a title
 ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
                 "nav-routines", "rail-updates", "rail-notifications", "rail-settings")
 # The MVP shell hides the rail; its icons live in the sidebar.
@@ -46,16 +47,20 @@ def rows(frame):
 
 def check_rows(frame, view):
     found = rows(frame)
+
+    def expected(name):
+        return ROW_HEIGHT + PILLS_HEIGHT * (name.replace("stored:", "pills:", 1) in frame["anchors"])
+
     require(len(found) >= 20, f"{view}: only {len(found)} synthetic rows painted")
     sidebar_left, _, sidebar_right, _ = apply_rect(frame["anchors"]["sidebar"])
     ordered = sorted(found.items(), key=lambda item: item[1][1])
     for name, (left, top, right, bottom) in ordered:
         # The absolute probe is inside the button's two 1px borders.
         outer_height = bottom - top + 2
-        require(abs(outer_height - ROW_HEIGHT) <= 0.5, f"{view}: {name} is {outer_height:.1f}px tall")
+        require(abs(outer_height - expected(name)) <= 0.5, f"{view}: {name} is {outer_height:.1f}px tall")
         require(sidebar_left <= left and right <= sidebar_right + 1, f"{view}: {name} escapes the sidebar")
     for (above, rect_a), (below, rect_b) in pairwise(ordered):
-        require(rect_b[1] - rect_a[1] >= ROW_HEIGHT - 0.5, f"{view}: {below} overlaps {above}")
+        require(rect_b[1] - rect_a[1] >= expected(above) - 0.5, f"{view}: {below} overlaps {above}")
 
 
 def check_status(frame, view):
@@ -131,6 +136,14 @@ def quota_calls(log):
         return []
 
 
+def quota_refresh(window, out, log):
+    window.click(QUOTA_CHIPS[0])
+    window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
+    window.click("plugin-control/refresh")
+    window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
+    window.png(out / "shell-quota-refreshed.png")
+
+
 def set_appearance(window, appearance="Dark", glass=False):
     """Use the shell-owned controls for all lanes' look checks."""
     window.click("sidebar-settings")
@@ -146,28 +159,40 @@ def set_appearance(window, appearance="Dark", glass=False):
     time.sleep(0.2)
 
 
+def write_palette(out, colors):
+    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
+    require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
+    palette.parent.mkdir(parents=True, exist_ok=True)
+    palette.write_text(json.dumps(colors), encoding="utf-8")
+
+
 def activity_journey(window, out, log):
     """Activity lane: deterministic event stages, no real backend or private content."""
     # This is a disposable fixture HOME. Never read the desktop's wallpaper palette.
-    fixture_home = Path(os.environ["HOME"])
-    require(fixture_home.is_relative_to(out), "activity theme fixture escaped its private home")
-    palette_path = fixture_home / ".local/share/wal-glass/palette.json"
-    palette_path.parent.mkdir(parents=True, exist_ok=True)
-    palette_path.write_text(json.dumps({"background": "#151b1d", "surface": "#1d2528", "foreground": "#f3f4ef",
-        "accent": "#a9c8bb", "selection_text": "#101715", "selection_contrast": 9.0, "worst_case_body_contrast": 9.0}))
+    write_palette(out, {"background": "#151b1d", "surface": "#1d2528", "foreground": "#f3f4ef",
+        "accent": "#a9c8bb", "selection_text": "#101715", "selection_contrast": 9.0, "worst_case_body_contrast": 9.0})
 
     def capture(name):
         window.ids.move(0, 0)
         time.sleep(0.12)
         window.png(out / name)
 
-    def open_tracker(evidence=False):
+    def open_tracker():
         window.click("composer-activity-pill")
-        window.wait(lambda f: "activity-scroll" in f["anchors"], "activity panel did not open")
+        window.wait(lambda f: "activity-process-watch" in f["anchors"], "process evidence did not open")
         time.sleep(0.25)
-        if evidence and "activity-switch" in window.read()["anchors"]:
-            window.click("activity-switch")
-            window.wait(lambda f: "activity-process-watch" in f["anchors"], "process evidence did not open")
+        require(not any(k.startswith("session-card/") for k in window.read()["anchors"]),
+                "the activity tracker still lists subagents")
+
+    def open_subagents():
+        window.click(f"subagent-bar/{window.read()['state']['activeKey']}")
+        window.wait(lambda f: "subagent-list" in f["anchors"], "the subagent list did not open")
+        time.sleep(0.3)
+
+    def close_subagents():
+        window.ids.key("Escape")
+        window.wait(lambda f: "subagent-list" not in f["anchors"] and f["state"]["draftFocused"],
+                    "Escape did not close the subagent list and return to the draft")
 
     def close_tracker():
         window.ids.key("Escape")
@@ -178,7 +203,7 @@ def activity_journey(window, out, log):
         return rect[3] - rect[1]
 
     def stack_toggle(anchor, key, wanted):
-        # The composer resizes and the right sidebar slides; click the row once it rests.
+        # The composer resizes; click the row once it rests.
         rest = []
         window.wait(lambda f: rest.append(f["anchors"].get(anchor)) or (rest[-1] is not None and rest[-3:] == [rest[-1]] * 3),
                     f"{anchor} did not settle")
@@ -204,11 +229,14 @@ def activity_journey(window, out, log):
     frame = window.wait(lambda f: [c["title"] for c in f["state"]["activityStack"]["cards"]]
                         == ["Lifecycle review", "Verify session recovery after…"],
                         "session cards did not show the title, then the short fallback")
-    open_tracker()
+    bar = frame["anchors"][f"subagent-bar/{frame['state']['activeKey']}"]["text"]["label"]
+    require(bar == "2 Active Subagents", f"the bar reads {bar!r}")
+    capture("subagent-bar-closed.png")
+    open_subagents()
     check_session_cards(window.read(), ["reader", "tester"])
     capture("activity-two-subagents.png")
     capture("session-cards-two.png")
-    close_tracker()
+    close_subagents()
     # Each card says what its worker is doing, in the transcript's words.
     actions = [c["action"] for c in frame["state"]["activityStack"]["cards"]]
     require(actions == ["Reading ui.rs…", "Reading logs on archie…"], f"cards read {actions}")
@@ -232,31 +260,6 @@ def activity_journey(window, out, log):
     capture("running-turn-thinking-expanded.png")
     set_expand_thinking(window, False)
     require(window.read()["state"]["messages"][0][0] == "user", "tool events appeared before admission's user row")
-    window.click("draft")
-    window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
-    window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
-    time.sleep(0.2)
-    stack_toggle("activity-made-changes", "review", True)
-    window.wait(lambda f: "rightbar-file-2" in f["anchors"], "Made changes did not open the right sidebar")
-    # Keep the compact activity stack while the complete file list is docked.
-    stack_toggle("activity-made-changes", "review", False)
-    require(all(name in window.read()["anchors"] for name in ("code", "draft", "composer-activity-pill", "rightbar-file-0")),
-            "combined chat is missing transcript, composer, activity, or Changes")
-    capture("integration-combined-dark.png")
-    theme(True)
-    open_tracker()
-    check_session_cards(window.read(), ["reader", "tester"])
-    capture("activity-glass-two-subagents.png")
-    capture("session-cards-two-glass.png")
-    capture("integration-combined-glass.png")
-    close_tracker()
-    require("rightbar-file-0" in window.read()["anchors"], "combined glass capture lost Changes")
-    window.click("rightbar-close")
-    theme(False)
-    window.click("draft")
-    window.ids.key("a", "Control_L")
-    window.ids.key("BackSpace")
-    window.state(draft="")
 
     stack_toggle("activity-todos", "todos", True)
     time.sleep(0.2)
@@ -264,7 +267,7 @@ def activity_journey(window, out, log):
     stack_toggle("activity-todos", "todos", False)
     # Background commands and Stop controls are reachable from Activity evidence.
     require("activity-process-watch" not in window.read()["anchors"], "command leaked into the composer")
-    open_tracker(evidence=True)
+    open_tracker()
     anchors = window.read()["anchors"]
     require("activity-process-watch" in anchors and "activity-stop-process-watch" in anchors,
             "the background process has no row with Stop in Activity evidence")
@@ -276,31 +279,30 @@ def activity_journey(window, out, log):
     time.sleep(0.3)
     capture("activity-made-changes.png")
     stack_toggle("activity-made-changes", "review", False)
-    window.click("rightbar-close")
 
     stage.write_text("three")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 3, "third child did not start")
-    time.sleep(0.35)  # Let the review sidebar finish closing before clicking the moving tracker.
-    open_tracker()
+    time.sleep(0.35)  # Let the review list finish closing before clicking the moving bar.
+    open_subagents()
     window.wait(lambda f: "session-card/reviewer" in f["anchors"], "a third worker did not add a card")
     time.sleep(0.25)
     frame = window.read()
     check_session_cards(frame, ["reader", "reviewer", "tester"])
-    require(frame["state"]["activityStack"]["thrallTree"] == [["reader", 0], ["reviewer", 1], ["tester", 0]],
-            f"nested Thrall is not under its parent: {frame['state']['activityStack']['thrallTree']}")
+    require(frame["state"]["activityStack"]["subagentTree"] == [["reader", 0], ["reviewer", 1], ["tester", 0]],
+            f"nested subagent is not under its parent: {frame['state']['activityStack']['subagentTree']}")
     reader, reviewer = (apply_rect(frame["anchors"][f"session-card/{i}"]) for i in ("reader", "reviewer"))
-    require(14 <= reviewer[0] - reader[0] <= 18 and reader[3] < reviewer[1],
-            f"nested Thrall is not indented directly under its parent: {reader} vs {reviewer}")
+    require(14 <= reviewer[0] - reader[0] <= 18 and reader[3] <= reviewer[1] + 0.5,
+            f"nested subagent is not indented directly under its parent: {reader} vs {reviewer}")
     capture("activity-three-subagents.png")
     window.click("activity-stop-subagent-reader")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 2, "subagent stop was not confirmed")
     time.sleep(0.25)
     # The reviewer's parent stopped: it moves to the top level, after the older tester.
     check_session_cards(window.read(), ["tester", "reviewer"])
-    require(window.read()["state"]["activityStack"]["thrallTree"] == [["tester", 0], ["reviewer", 0]],
-            "a Thrall whose parent stopped did not move to the top level")
+    require(window.read()["state"]["activityStack"]["subagentTree"] == [["tester", 0], ["reviewer", 0]],
+            "a subagent whose parent stopped did not move to the top level")
     capture("activity-subagent-stopped.png")
-    # A pill follows its worker in the parent's pane.
+    # A row opens its worker in the parent's pane.
     state = window.read()["state"]
     parent, tabs = state["session"], state["tabs"]
     window.click("session-card/tester")
@@ -311,6 +313,26 @@ def activity_journey(window, out, log):
     capture("subagent-tile-header.png")
     window.click("child-session-back")
     window.state(session=parent, tabs=tabs, childSession=None)
+
+    window.click("draft")
+    window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
+    window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
+    time.sleep(0.2)
+    require(all(name in window.read()["anchors"] for name in ("code", "draft", "composer-activity-pill")),
+            "combined chat is missing transcript, composer or activity")
+    capture("integration-combined-dark.png")
+    theme(True)
+    open_subagents()
+    check_session_cards(window.read(), ["tester", "reviewer"])
+    capture("activity-glass-two-subagents.png")
+    capture("session-cards-two-glass.png")
+    capture("integration-combined-glass.png")
+    close_subagents()
+    theme(False)
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.state(draft="")
 
     stage.write_text("tools-done")
     window.wait(lambda f: sum(role == "tool" for role, _ in f["state"]["messages"]) == 2,
@@ -331,11 +353,14 @@ def activity_journey(window, out, log):
     window.ids.key("f", "Control_L", "Alt_L")
     window.wait(lambda f: f["state"]["fullscreen"] is not None, "reopened pane did not focus")
     time.sleep(0.25)
-    open_tracker()
+    open_subagents()
     capture("activity-reopened-subagents.png")
-    close_tracker()
+    # They finish while the list is open: list and bar leave, and the keys return to the draft.
     stage.write_text("finished")
     window.wait(lambda f: not f["state"]["running"] and "activity-result" in f["anchors"], "finished report did not hydrate")
+    window.wait(lambda f: f["state"]["draftFocused"]
+                and not any(k.startswith("subagent-") for k in f["anchors"]),
+                "the list or bar outlived the last subagent")
     time.sleep(0.3)
     capture("activity-result-collapsed.png")
     window.click("activity-result")
@@ -355,7 +380,6 @@ def activity_journey(window, out, log):
     window.click(line)
     window.wait(lambda f: any(k.startswith("transcript-tool-body/") for k in f["anchors"]),
                 "the tool line did not unfold its details")
-    require("rightbar-panel" not in window.read()["anchors"], "a tool line opened a sidebar")
     time.sleep(0.3)
     capture("activity-tools-grouped.png")
     window.click(line)
@@ -364,7 +388,7 @@ def activity_journey(window, out, log):
     time.sleep(0.4)
     (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
     # Exercise confirmed process stop; the exited row remains inspectable.
-    open_tracker(evidence=True)
+    open_tracker()
     window.click("activity-stop-process-watch")
     window.wait(lambda f: f["state"]["activityStack"]["runningProcesses"] == 0, "process stop was not confirmed")
     capture("activity-process-stopped.png")
@@ -373,255 +397,29 @@ def activity_journey(window, out, log):
 
 def reset_journey_chat(window):
     """Each lane starts with its original single empty tile; stored fixture chats survive."""
+    def close():
+        # The tile's own button where there is one: the build host's test display can drop
+        # modifier keys, and the shortcut then types a w.
+        button = next((name for name in window.read()["anchors"] if name.startswith("tile-close-")), None)
+        if button:
+            window.click(button)
+        else:
+            window.ids.key("w", "Control_L", "Alt_L")
+
     window.ready()
     while window.read()["state"]["tabs"] > 1:
         count = window.read()["state"]["tabs"]
-        window.ids.key("w", "Control_L", "Alt_L")
+        close()
         window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
-    window.ids.key("w", "Control_L", "Alt_L")
+    close()
     window.state(session=None, draft="", fullscreen=None)
-# Rightbar lane: each capture exercises a real GPUI control against the scoped fixture.
-def rightbar_theme(window, out, glass):
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps({"background":"#181515", "surface":"#292525", "foreground":"#f5f6f8", "accent":"#a8a8a8", "selection_text":"#06090a", "selection_contrast":8, "worst_case_body_contrast":14}))
+
+
+def walglass_theme(window, out, glass):
+    write_palette(out, {"background":"#181515", "surface":"#292525", "foreground":"#f5f6f8", "accent":"#a8a8a8", "selection_text":"#06090a", "selection_contrast":8, "worst_case_body_contrast":14})
     set_appearance(window, "Walglass" if glass else "Dark", glass)
 
 
-def rightbar_journey(window, out):
-    set_appearance(window)
-    reveal_row(window, "stored:synthetic-096")
-    window.click("stored:synthetic-096")
-    window.wait(lambda f: f["state"].get("session") == "synthetic-096", "rightbar chat not open")
-    window.click("rightbar-toggle")
-    window.wait(lambda f: "rightbar-item-3" in f["anchors"], "artifact rows missing")
-    time.sleep(0.3)
-    window.png(out / "rightbar-artifacts.png")
-    rightbar_theme(window, out, True)
-    window.png(out / "rightbar-artifacts-glass.png")
-    window.click("rightbar-item-3")
-    window.wait(lambda f: "rightbar-image" in f["anchors"], "inline image preview missing")
-    time.sleep(0.3)
-    window.png(out / "rightbar-image-glass.png")
-    rightbar_theme(window, out, False)
-    window.png(out / "rightbar-image.png")
-    window.click("rightbar-item-1")
-    window.wait(lambda f: "rightbar-preview" in f["anchors"] and "rightbar-image" not in f["anchors"], "code preview missing")
-    window.png(out / "rightbar-code.png")
-    window.click("rightbar-changes")
-    window.wait(lambda f: "rightbar-error" in f["anchors"], "changes error did not render")
-    window.png(out / "rightbar-error.png")
-    window.click("rightbar-refresh")
-    window.wait(lambda f: "rightbar-file-2" in f["anchors"], "changed file tree missing")
-    window.png(out / "rightbar-changes.png")
-    window.click("rightbar-file-0")
-    window.wait(lambda f: "rightbar-preview" in f["anchors"], "diff missing")
-    window.png(out / "rightbar-diff.png")
-    rightbar_theme(window, out, True)
-    window.png(out / "rightbar-diff-glass.png")
-    rightbar_theme(window, out, False)
-    window.click("rightbar-revert")
-    window.wait(lambda f: "rightbar-confirm-revert" in f["anchors"], "revert confirmation missing")
-    window.png(out / "rightbar-confirm.png")
-    window.click("rightbar-cancel-revert")
-    window.wait(lambda f: "rightbar-confirm-revert" not in f["anchors"], "revert confirmation did not cancel")
-    window.click("rightbar-stage")
-    window.wait(lambda f: "rightbar-commit-open" in f["anchors"], "stage did not update repository state")
-    window.click("rightbar-file-0")
-    window.wait(lambda f: "rightbar-preview" in f["anchors"], "staged file diff unavailable")
-    window.png(out / "rightbar-staged-diff.png")
-    window.click("rightbar-file-2")
-    window.wait(lambda f: "rightbar-preview-error" in f["anchors"], "diff error did not render")
-    window.click("rightbar-file-2")
-    window.wait(lambda f: "rightbar-preview-error" not in f["anchors"] and "rightbar-preview" in f["anchors"], "diff retry did not recover")
-    if window.read()["state"]["tabs"] == 1:
-        window.ids.key("Return", "Control_L", "Alt_L")
-        window.wait(lambda f: f["state"]["tabs"] == 2, "two-tile layout missing")
-        window.ids.key("Tab", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-file-0" in f["anchors"], "changes did not follow focused tile")
-    time.sleep(0.3)
-    window.png(out / "rightbar-two-tiles.png")
-    window.ids.key("Tab", "Control_L")
-    window.wait(lambda f: f["state"].get("session") != "synthetic-096" and "rightbar-file-0" not in f["anchors"], "panel retained the other tile’s changes")
-    window.png(out / "rightbar-other-tile.png")
-    window.ids.key("Tab", "Control_L", "Shift_L")
-    window.wait(lambda f: f["state"].get("session") == "synthetic-096" and "rightbar-file-0" in f["anchors"], "panel did not restore the focused tile’s changes")
-    window.click("activity-made-changes")
-    window.wait(lambda f: f["state"]["activityStack"].get("reviewFiles") == 3, "activity review did not open before commit")
-    messages_before_commit = window.read()["state"]["messages"]
-    window.click("rightbar-commit-open")
-    window.click("rightbar-commit-editor")
-    window.ids.type_ascii("Polish release panel")
-    window.ids.key("Return")
-    window.wait(lambda f: "rightbar-file-0" not in f["anchors"] and "rightbar-commit-editor" not in f["anchors"], "commit did not finish")
-    require(window.read()["state"]["messages"] == messages_before_commit, "commit message leaked into the chat")
-    window.wait(lambda f: f["state"]["activityStack"].get("changedFiles") == 0 and f["state"]["activityStack"].get("reviewFiles") == 0, "activity summary or expanded review stayed stale after committing in Changes")
-    window.png(out / "rightbar-committed.png")
-    window.click("rightbar-artifacts")
-    window.wait(lambda f: "rightbar-item-0" in f["anchors"], "panel did not follow active tile")
-    frame = window.read()
-    width_before = apply_rect(frame["anchors"]["rightbar-panel"])[2] - apply_rect(frame["anchors"]["rightbar-panel"])[0]
-    left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-sash"])
-    x, y = round((left + right) / 2), round((top + bottom) / 2)
-    window.ids.move_in_client(window.window, x, y)
-    window.ids.button(True)
-    window.ids.move_in_client(window.window, x - 40, y)
-    window.ids.button(False)
-    window.wait(lambda f: apply_rect(f["anchors"]["rightbar-panel"])[2] - apply_rect(f["anchors"]["rightbar-panel"])[0] > width_before + 30, "rightbar sash did not resize")
-    prefs = list((window.private / "state").glob("right-sidebar-*.json"))
-    window.wait(lambda _f: len(prefs) == 1 and json.loads(prefs[0].read_text())["width"] > width_before + 30,
-                "rightbar width was not saved")
-    window.click("rightbar-close")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "panel did not collapse")
-    time.sleep(0.3)
-    window.png(out / "rightbar-collapsed.png")
-    require(json.loads(prefs[0].read_text())["open"] is False, "collapsed preference was not saved")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-artifacts" in f["anchors"], "rightbar keyboard shortcut did not open")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "rightbar keyboard shortcut did not close")
-    # Return to one tile so the shell journey keeps its original geometry assertions.
-    window.ids.key("Tab", "Control_L")
-    window.ids.key("w", "Control_L", "Alt_L")
-    window.wait(lambda f: f["state"]["tabs"] == 1, "temporary tile did not close")
-
-
-QUOTA_RINGS = ("rightbar-quota-ring-0-5h", "rightbar-quota-ring-0-week", "rightbar-quota-ring-1-week",
-               "rightbar-quota-ring-2-5h", "rightbar-quota-ring-2-week")
-RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-quota")
-
-
-def rightbar_width(frame):
-    left, _, right, _ = apply_rect(frame["anchors"]["rightbar-panel"])
-    return right - left
-
-
-def set_rightbar_width(window, target):
-    """Drag the sash; the panel clamps to 280-640px and to the window. A drag starts
-    from the saved width, which can exceed the shown one, so correct until it lands."""
-    frame = window.read()
-    for _ in range(4):
-        delta = round(rightbar_width(frame) - target)
-        if abs(delta) <= 1:
-            break
-        left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-sash"])
-        x, y = round((left + right) / 2), round((top + bottom) / 2)
-        window.ids.move_in_client(window.window, x, y)
-        window.ids.button(True)
-        window.ids.move_in_client(window.window, x + delta, y)
-        window.ids.button(False)
-        window.ids.move(0, 0)
-        time.sleep(0.4)
-        before, frame = frame, window.read()
-        if rightbar_width(frame) == rightbar_width(before):
-            break  # clamped
-    return frame
-
-
-def check_rightbar_header(frame, where):
-    """Every tab is inside the panel, in order and clear of Refresh and Close.
-    Returns the width the header's controls need (tabs + controls + both paddings)."""
-    anchors = frame["anchors"]
-    missing = [name for name in RIGHTBAR_TABS + ("rightbar-close",) if name not in anchors]
-    require(not missing, f"{where}: header controls missing: {missing}")
-    require("rightbar-praxis" not in anchors and "rightbar-routines" not in anchors,
-            f"{where}: an obsolete tab returned")
-    panel = apply_rect(anchors["rightbar-panel"])
-    tabs = [apply_rect(anchors[name]) for name in RIGHTBAR_TABS]
-    controls = [apply_rect(anchors[name]) for name in ("rightbar-refresh", "rightbar-quota-refresh", "rightbar-close")
-                if name in anchors]
-    for name, rect in zip(RIGHTBAR_TABS + ("controls",) * len(controls), tabs + controls):
-        require(panel[0] - 1 <= rect[0] and rect[2] <= panel[2] + 1, f"{where}: {name} {rect} escapes the panel {panel}")
-        require(rect[2] - rect[0] >= 20, f"{where}: {name} is squeezed to {rect[2] - rect[0]:.0f}px")
-    for (a, b) in pairwise(tabs + sorted(controls)):
-        require(a[2] <= b[0] + 1, f"{where}: header controls overlap: {a} {b}")
-    return (tabs[-1][2] - panel[0]) + (panel[2] - min(c[0] for c in controls))
-
-
-def quota_header_journey(window, out):
-    """The three-tab header at the widest, default and floor widths, for the Quota
-    tab (icon Refresh) and the Changes tab (text Refresh where it fits)."""
-    original = rightbar_width(window.read())
-    needs = {}
-    # Each HeaderFit step at its own lower edge (least room), plus default and floor.
-    for name, target in (("wide", 640), ("labels-edge", 492), ("normal", 354), ("tight-edge", 352),
-                         ("narrow", 280)):
-        frame = set_rightbar_width(window, target)
-        width = rightbar_width(frame)
-        require(abs(width - target) <= 2 or target == 640, f"rightbar did not reach {target}px: {width}")
-        needs[name] = {"width": width, "quota": check_rightbar_header(frame, f"{name} Quota")}
-        window.png(out / f"rightbar-header-{name}.png")
-        window.click("rightbar-changes")
-        window.wait(lambda f: "rightbar-refresh" in f["anchors"], "Changes header did not paint")
-        time.sleep(0.2)
-        needs[name]["changes"] = check_rightbar_header(window.read(), f"{name} Changes")
-        if name == "narrow":
-            shell_hover(window, "rightbar-quota", settle=1.2)
-            window.png(out / "rightbar-header-narrow-tooltip.png")
-            window.ids.move(0, 0)
-        window.click("rightbar-quota")
-        window.wait(lambda f: "rightbar-quota-body" in f["anchors"], "Quota did not return")
-    (out / "rightbar-header-fit.json").write_text(json.dumps(needs, indent=1), encoding="utf-8")
-    set_rightbar_width(window, original)
-
-
-def quota_tab_journey(window, out, log):
-    """Quota tab: fork.subscriptions failure, disabled and synthetic accounts (Claude with
-    both windows, OpenAI weekly-only, one stale), a ring tooltip, and the saved tab."""
-    stage = log.with_name("fork-quota-stage")
-    try:
-        stage.write_text("fail")
-        window.click("rightbar-toggle")
-        window.wait(lambda f: "rightbar-quota" in f["anchors"], "right sidebar has no Quota tab")
-        time.sleep(0.4)  # let the 180ms open animation settle before aiming at the tab
-        window.click("rightbar-quota")
-        window.wait(lambda f: "rightbar-quota-error" in f["anchors"], "a failed quota read showed no error")
-        window.png(out / "rightbar-quota-error.png")
-        stage.write_text("off")
-        window.click("rightbar-quota-refresh")
-        window.wait(lambda f: "rightbar-quota-empty" in f["anchors"] and "rightbar-quota-error" not in f["anchors"],
-                    "disabled quota did not show its empty state")
-        stage.write_text("accounts")
-        window.click("rightbar-quota-refresh")
-        frame = window.wait(lambda f: all(name in f["anchors"] for name in QUOTA_RINGS), "quota rings did not paint")
-        require("rightbar-quota-ring-1-5h" not in frame["anchors"], "OpenAI shows a 5h ring it does not have")
-        for name in QUOTA_RINGS:
-            left, top, right, bottom = apply_rect(frame["anchors"][name])
-            require(abs((right - left) - (bottom - top)) <= 1, f"{name} is not round")
-        prefs = list((window.private / "state").glob("right-sidebar-*.json"))
-        require(len(prefs) == 1 and json.loads(prefs[0].read_text())["tab"] == "Quota", "Quota tab was not saved")
-        quota_header_journey(window, out)
-        window.ids.move(0, 0)
-        time.sleep(0.4)
-        window.png(out / "shell-quota-tab.png")
-        (out / "shell-quota-tab.json").write_text(json.dumps(window.read()), encoding="utf-8")
-        shell_hover(window, "rightbar-quota-ring-0-5h", settle=1.2)
-        window.png(out / "shell-quota-tab-hover.png")
-        window.ids.move(0, 0)
-        # At the 1024px floor the panel narrows: the header must keep Close inside it.
-        window.resize("narrow")
-        frame = window.wait(lambda f: f["viewport"][0] == viewports()["narrow"][0] and "rightbar-close" in f["anchors"],
-                            "narrow quota tab did not repaint")
-        time.sleep(0.3)
-        frame = window.read()
-        check_rightbar_header(frame, "1024px window")
-        require(apply_rect(frame["anchors"]["rightbar-close"])[2] <= frame["viewport"][0], "Close is outside the window")
-        window.png(out / "shell-quota-tab-narrow.png")
-        window.resize("wide")
-        window.wait(lambda f: f["viewport"][0] == viewports()["wide"][0], "wide viewport did not return")
-        # Closing and reopening returns to the saved Quota tab.
-        window.click("rightbar-close")
-        window.wait(lambda f: "rightbar-toggle" in f["anchors"], "right sidebar did not close")
-        window.ids.key("d", "Control_L", "Shift_L")
-        window.wait(lambda f: "rightbar-quota-ring-0-5h" in f["anchors"], "reopening did not restore the Quota tab")
-        time.sleep(0.4)  # Let the reopen animation settle before targeting the tab.
-        window.click("rightbar-artifacts")
-        window.wait(lambda f: "rightbar-quota-body" not in f["anchors"], "Artifacts did not replace Quota")
-        window.click("rightbar-close")
-        window.wait(lambda f: "rightbar-toggle" in f["anchors"], "right sidebar did not close after Quota")
-    finally:
-        stage.unlink(missing_ok=True)
 # --- shell lane ---------------------------------------------------------------
 # A valid Walglass palette (contrast fields as wal-glass writes them).
 SHELL_WALGLASS = {"background": "#1b1f2a", "surface": "#262b38", "foreground": "#e8e6e3",
@@ -655,13 +453,8 @@ def click_setting(window, name):
         rect = apply_rect(frame["anchors"][name])
         if top <= rect[1] and rect[3] <= bottom - 4:
             break
-        window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
         wheel = 5 if rect[3] > bottom - 4 else 4  # X11 wheel: 5 scrolls down, 4 up
-        for _ in range(2):
-            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, wheel, True, 0)
-            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, wheel, False, 0)
-            window.ids.lib.XFlush(window.ids.display)
-            time.sleep(0.05)
+        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 2, wheel)
         time.sleep(0.15)
     else:
         raise RuntimeError(f"{name} never scrolled into the Settings sheet")
@@ -698,9 +491,7 @@ def shell_lane(window, out):
     click_setting(window, "setting-blur")
     shell_look(window, blur=True, background="Blurred")
     # A real wallpaper palette appears: choosing Walglass re-reads it.
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps(SHELL_WALGLASS), encoding="utf-8")
+    write_palette(out, SHELL_WALGLASS)
     click_setting(window, "appearance-walglass")
     shell_look(window, appearance="Walglass", walglassMissing=False, transparent=True)
     require(window.read()["state"]["archieGlass"], "Walglass palette did not load")
@@ -848,10 +639,6 @@ def shell_tiles(window, out):
 SIDEBAR_FULL = 340  # theme::SIDEBAR at the default width
 
 
-def r3_shot(window, out, name, settle=0.35):
-    shell_shot(window, out, name, settle)
-
-
 def r3_look(window, appearance, glass):
     """Appearance and glass via Settings; any painting is put back to Glass/Plain first."""
     window.click("sidebar-settings")
@@ -865,21 +652,17 @@ def r3_look(window, appearance, glass):
     time.sleep(0.2)
 
 
-def r3_sidebar(window):
-    return window.read()["state"]["shell"]
-
-
 def r3_icons(window, out):
     sheet = window.observe.with_suffix(".icon-sheet")
     sheet.touch()
     try:
         window.wait(lambda f: "icon-sheet" in f["anchors"], "icon contact sheet did not paint")
-        r3_shot(window, out, "icons-sheet")
+        shell_shot(window, out, "icons-sheet")
         r3_look(window, "Dark", False)
         window.wait(lambda f: "icon-sheet" in f["anchors"], "icon contact sheet did not repaint")
-        r3_shot(window, out, "icons-sheet-dark")
+        shell_shot(window, out, "icons-sheet-dark")
         r3_look(window, "Light", False)
-        r3_shot(window, out, "icons-sheet-light")
+        shell_shot(window, out, "icons-sheet-light")
         r3_look(window, "Walglass", True)
     finally:
         sheet.unlink(missing_ok=True)
@@ -911,7 +694,7 @@ def r3_sidebar_push(window, out):
     require(sidebar and tiles, "sidebar or tiles missing")
     require(all(tile[0] >= sidebar[2] - 1 for tile in tiles), f"a tile sits under the sidebar: {sidebar} {tiles}")
     open_left = min(tile[0] for tile in tiles)
-    r3_shot(window, out, "sidebar-open")
+    shell_shot(window, out, "sidebar-open")
 
     window.ids.key("d", "Control_L")
     frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0 and not f["state"]["shell"]["sidebarMoving"],
@@ -919,7 +702,7 @@ def r3_sidebar_push(window, out):
     _, tiles = r3_layout(frame)
     require(min(tile[0] for tile in tiles) < open_left - SIDEBAR_FULL + 40, "tiles did not take the sidebar's room")
     require(not frame["state"]["shell"]["sidebarOpen"], "closed state not observed")
-    r3_shot(window, out, "sidebar-closed")
+    shell_shot(window, out, "sidebar-closed")
     # Persisted locally with the workspace (drafts state).
     def saved_closed(_frame):
         for path in (window.private / "state").rglob("*.json"):
@@ -944,17 +727,17 @@ def r3_sidebar_push(window, out):
         frame = window.read()
         sidebar, tiles = r3_layout(frame)
         require(all(tile[0] >= sidebar[2] - 1 for tile in tiles), "tiles overlap the sliding sidebar")
-        r3_shot(window, out, "sidebar-mid", settle=0.1)
+        shell_shot(window, out, "sidebar-mid", settle=0.1)
     finally:
         hold.unlink(missing_ok=True)
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL and not f["state"]["shell"]["sidebarMoving"],
                 "sidebar did not finish opening")
     # Dark (plain) too.
     r3_look(window, "Dark", False)
-    r3_shot(window, out, "sidebar-open-dark")
+    shell_shot(window, out, "sidebar-open-dark")
     window.ids.key("d", "Control_L")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "dark sidebar did not close")
-    r3_shot(window, out, "sidebar-closed-dark")
+    shell_shot(window, out, "sidebar-closed-dark")
     window.ids.key("d", "Control_L")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL, "dark sidebar did not reopen")
     r3_look(window, "Walglass", True)
@@ -970,14 +753,14 @@ def r3_sidebar_push(window, out):
     frame = window.read()
     sidebar, tiles = r3_layout(frame)
     require(760 - sidebar[2] >= 399, f"sessions narrower than 400px: {sidebar}")
-    r3_shot(window, out, "sidebar-760")
+    shell_shot(window, out, "sidebar-760")
     # Below that the sidebar slides over the sessions, without dimming them.
     window.resize("shell-narrow")
     window.wait(lambda f: not f["state"]["shell"]["sidebarPushes"], "600px window still pushes")
     window.ids.key("d", "Control_L")
     frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] > 280 and not f["state"]["shell"]["sidebarMoving"],
                         "narrow sidebar did not slide over")
-    r3_shot(window, out, "sidebar-narrow")
+    shell_shot(window, out, "sidebar-narrow")
     window.ids.key("Escape")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "Escape did not close the narrow sidebar")
     window.resize("wide")
@@ -991,7 +774,7 @@ def r3_brand(window, out):
     button, label = (apply_rect(frame["anchors"][name]) for name in ("new-chat", "new-chat-label"))
     # 10px padding + 16px icon + 10px space (the probe sits inside the 1px border).
     require(label[0] - button[0] >= 35, f"New chat label crowds its icon: {button} {label}")
-    r3_shot(window, out, "brand")
+    shell_shot(window, out, "brand")
     shell_hover(window, "new-chat" if "new-chat" in window.read()["anchors"] else "sidebar-settings", settle=0.6)
     window.png(out / "shell-newchat.png")
     window.ids.move(0, 0)
@@ -1005,14 +788,14 @@ def r3_backgrounds(window, out):
                               ("glass", "plain", "hero", "conclave", "liveness", "janitor", "talk-like-me", "measured")),
                 "background tiles missing")
     time.sleep(0.4)
-    r3_shot(window, out, "settings-backgrounds")
+    shell_shot(window, out, "settings-backgrounds")
     window.click("backdrop-conclave")
     # Applies in the frame after the click, before any reply could matter.
     shell_look(window, backdrop="Conclave", background="Opaque")
     window.wait(lambda f: "backdrop-veil" in f["anchors"] and "setting-transparent" not in f["anchors"],
                 "Veil control did not replace the window switches")
     time.sleep(0.4)
-    r3_shot(window, out, "settings-backgrounds-chosen")
+    shell_shot(window, out, "settings-backgrounds-chosen")
     window.click("backdrop-veil-48")
     shell_look(window, backdropVeil=48)
     window.ids.key("Escape")
@@ -1037,7 +820,7 @@ def r3_backgrounds(window, out):
         window.ids.key("Escape")
         window.ready()
         time.sleep(0.6)
-        r3_shot(window, out, f"bg-{key}")
+        shell_shot(window, out, f"bg-{key}")
         window.click("sidebar-settings")
         window.state(overlay="appearance")
         window.click("appearance-dark")
@@ -1045,7 +828,7 @@ def r3_backgrounds(window, out):
         window.ids.key("Escape")
         window.ready()
         time.sleep(0.4)
-        r3_shot(window, out, f"bg-{key}-dark")
+        shell_shot(window, out, f"bg-{key}-dark")
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     window.click("appearance-light")
@@ -1053,7 +836,7 @@ def r3_backgrounds(window, out):
     window.ids.key("Escape")
     window.ready()
     time.sleep(0.4)
-    r3_shot(window, out, "bg-liveness-light")
+    shell_shot(window, out, "bg-liveness-light")
     # A live turn: its duration carries the clock icon.
     tabs = window.read()["state"]["tabs"]
     window.ids.key("Return", "Control_L", "Alt_L")
@@ -1069,9 +852,9 @@ def r3_backgrounds(window, out):
     window.wait(lambda f: bool(f["state"]["session"]) and not f["state"]["running"]
                 and "turn-duration" in f["anchors"], "the live turn did not finish with a duration")
     time.sleep(0.3)
-    r3_shot(window, out, "bg-turn-duration-light")
+    shell_shot(window, out, "bg-turn-duration-light")
     r3_look(window, "Walglass", True)
-    r3_shot(window, out, "turn-duration-glass")
+    shell_shot(window, out, "turn-duration-glass")
 
 
 def shell_r3_journey(window, out):
@@ -1085,26 +868,25 @@ def shell_r3_journey(window, out):
 
 # --- ux lane ------------------------------------------------------------------
 def check_session_cards(frame, ids):
-    """The tracker gives each live child a pill with its current action."""
+    """The subagent list gives each live child a row with its current action."""
     anchors = frame["anchors"]
     rects = [apply_rect(anchors[f"session-card/{ident}"]) for ident in ids]
     shown = sorted(name for name in anchors if name.startswith("session-card/"))
     require(shown == sorted(f"session-card/{ident}" for ident in ids), f"unexpected cards: {shown}")
     for ident, (_, top, _, bottom) in zip(ids, rects):
-        require(52 <= bottom - top <= 58, f"pill {ident} has an unexpected height: {bottom - top}")
+        require(abs(bottom - top - 48) <= 1, f"row {ident} has an unexpected height: {bottom - top}")
         action = anchors[f"session-card/{ident}"].get("text", {}).get("action", "")
-        require(action, f"pill {ident} shows no current action")
+        require(action, f"row {ident} shows no current action")
     for (_, _, _, bottom), (_, top, _, _) in pairwise(rects):
-        require(top > bottom, f"adjacent pills overlap: {bottom} vs {top}")
+        require(top >= bottom - 0.5, f"adjacent rows overlap: {bottom} vs {top}")
     require(not any(name.startswith("praxis-") for name in anchors), "the removed activity dock came back")
     require(not any(key.startswith("child:") for key in frame["state"]["activityStack"]["expanded"]),
             "a session card expanded")
 
 
 def ux_journey(window, out):
-    """Usability pass: the Settings sheet scrolls to its end, the closed right
-    sidebar leaves no rail, and chat rows reveal their actions on hover.
-    Kept short: the whole run must finish inside the runner's 240s timeout."""
+    """Usability pass: the Settings sheet scrolls to its end, and chat rows reveal
+    their actions on hover. Kept short: the whole run must finish inside the runner's 240s timeout."""
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     window.click("settings-tab-3")
@@ -1121,36 +903,6 @@ def ux_journey(window, out):
     window.png(out / "ux-settings-scrolled.png")
     window.ids.key("Escape")
     window.ready()
-
-    frame = window.read()
-    require("rightbar-panel" not in frame["anchors"], "the closed right sidebar still paints a rail")
-    toggle = apply_rect(frame["anchors"]["rightbar-toggle"])
-    # A lone chat's header is the top 48px band; the opener sits at its right end.
-    require(toggle[3] <= 52 and toggle[2] >= frame["viewport"][0] - 80,
-            f"the right sidebar opener is not at the header's right end: {toggle}")
-    shell_hover(window, "rightbar-toggle", settle=0.8)
-    window.png(out / "ux-rightbar-closed.png")
-    window.click("rightbar-toggle")
-    window.wait(lambda f: "rightbar-artifacts" in f["anchors"] and "rightbar-toggle" not in f["anchors"],
-                "the header opener did not open the right sidebar")
-    # The opener vanished under the pointer: the keyboard must still work.
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "focus was stranded after opening the right sidebar")
-    # A second click where the panel's close button was must not close the chat.
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-close" in f["anchors"], "the right sidebar did not reopen")
-    time.sleep(0.4)  # let the 180ms open animation settle
-    frame = window.read()
-    left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-close"])
-    spot = ((left + right) / 2, (top + bottom) / 2)
-    window.click("rightbar-close")
-    frame = window.wait(lambda f: "rightbar-toggle" in f["anchors"], "the right sidebar did not close")
-    under = [name for name, rect in frame["anchors"].items()
-             if name.startswith(("tile-close-", "rightbar-toggle"))
-             and apply_rect(rect)[0] <= spot[0] <= apply_rect(rect)[2]
-             and apply_rect(rect)[1] <= spot[1] <= apply_rect(rect)[3]]
-    require(not any(name.startswith("tile-close-") for name in under),
-            f"closing the right sidebar leaves the pointer on Close chat: {under}")
 
     # Any chat row will do: the transcript fixtures sit above the synthetic ones by now.
     victim = shell_visible_rows(window.read(), prefix="stored:")[0]
@@ -1186,10 +938,7 @@ def send_journey(window, out):
     reset_journey_chat(window)
     window.resize("wide")
     set_appearance(window, "Dark", True)
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    require(palette.is_relative_to(out), "palette must stay inside the fixture")
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps(SHELL_WALGLASS), encoding="utf-8")
+    write_palette(out, SHELL_WALGLASS)
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     slider = "walglass-transparency"
@@ -1278,16 +1027,30 @@ def ready_for_journey(window):
 
 # Focused lanes that each start from a fresh chat and run their module's journey(window, out, log), in this order.
 FRESH_CHAT_LANES = {
+    "PARITY_CLICK_TO_SOURCE": "click_to_source_acceptance",
     "PARITY_ACTIVE_CHATS_ONLY": "active_chats_acceptance",
+    "PARITY_SIDEBAR_GROUPS_ONLY": "sidebar_groups_acceptance",
+    "PARITY_NOTIFICATIONS_ONLY": "notifications_acceptance",
     "PARITY_TURN_RETRY_ONLY": "turn_retry_acceptance",
+    "PARITY_USAGE_HOLD_ONLY": "usage_hold_acceptance",
     "PARITY_MEDIA_ONLY": "media_acceptance",
     "PARITY_GENUI_ROUNDS_ONLY": "genui_rounds_acceptance",
     "PARITY_GENUI_APP_ONLY": "genui_app_acceptance",
+    "PARITY_GENUI_GALLERY_ONLY": "genui_gallery_acceptance",
     "PARITY_GOAL_ONLY": "goal_acceptance",
     "PARITY_FIVE_ONLY": "five_acceptance",
     "PARITY_REVIVE_ONLY": "revive_acceptance",
     "PARITY_VOICEUX_ONLY": "voiceux_acceptance",
     "PARITY_MODEL_SWITCH_ONLY": "model_switch_acceptance",
+}
+# The same, but the journey starts on the chat the client opened with.
+SAME_CHAT_LANES = {
+    "PARITY_EMPTY_TAB_ONLY": "empty_tab_acceptance",
+    "PARITY_HOME_ONLY": "shared_home_acceptance",
+    "PARITY_SESSION_CANVAS": "session_canvas_acceptance",
+    "PARITY_SESSION_REF": "session_ref_acceptance",
+    "PARITY_PANE_PASTE": "pane_paste_acceptance",
+    "PARITY_PRAXIS_VOICE": "praxis_voice_acceptance",
 }
 
 
@@ -1313,36 +1076,11 @@ def focused_chat_journey(window, out, log):
             importlib.import_module(module).journey(window, out, log)
             window.png(out / "shell-quota-refreshed.png")
             return True
-    if os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
-        from empty_tab_acceptance import journey as empty_tab
-        empty_tab(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_HOME_ONLY") == "1":
-        from shared_home_acceptance import journey as shared_home
-        shared_home(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_SESSION_CANVAS") == "1":
-        from session_canvas_acceptance import journey as session_canvas
-        session_canvas(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_SESSION_REF") == "1":
-        from session_ref_acceptance import journey as session_ref
-        session_ref(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_PANE_PASTE") == "1":
-        from pane_paste_acceptance import journey as pane_paste
-        pane_paste(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_PRAXIS_VOICE") == "1":
-        from praxis_voice_acceptance import journey as praxis_voice
-        praxis_voice(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
+    for flag, module in SAME_CHAT_LANES.items():
+        if os.environ.get(flag) == "1":
+            importlib.import_module(module).journey(window, out, log)
+            window.png(out / "shell-quota-refreshed.png")
+            return True
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
@@ -1371,8 +1109,16 @@ def focused_update_journey(window, out):
         from update_refresh_acceptance import exercise
         exercise(window, out)
         return True
+    if os.environ.get("PARITY_BACKEND_UPDATE_ONLY") == "1":
+        from backend_update_acceptance import exercise
+        exercise(window, out)
+        return True
     if os.environ.get("PARITY_APP_UPDATE_ONLY") == "1":
         from app_update_acceptance import exercise
+        exercise(window, out)
+        return True
+    if os.environ.get("PARITY_FORCE_UPDATE_ONLY") == "1":
+        from force_update_acceptance import exercise
         exercise(window, out)
         return True
     if os.environ.get("PARITY_UPDATER_ONLY") == "1":
@@ -1384,9 +1130,14 @@ def focused_update_journey(window, out):
 
 def turn_activity_focus(window, out, log, mode):
     """Turn-activity iteration (thinking, tool lines, subagent cards). `activity` runs the
-    activity journey alone, `all` runs it after the transcript journey, anything else runs the
-    transcript journey alone. The env name predates the rename."""
-    if mode != "activity":
+    activity journey alone, `calls` only a tool call's details, `all` runs activity after the
+    transcript journey, anything else runs the transcript journey alone. The env name predates
+    the rename."""
+    if mode == "calls":
+        from transcript_details_acceptance import tool_calls_journey
+        set_appearance(window, "Dark", False)
+        tool_calls_journey(window, out)
+    elif mode != "activity":
         from transcript_details_acceptance import transcript_details_journey
         reset_journey_chat(window)
         transcript_details_journey(window, out)
@@ -1399,18 +1150,24 @@ def turn_activity_focus(window, out, log, mode):
 #   board: its own journey ends on a relaunched window it closes itself.
 #   manager: the project view, its Project Manager beside the board (`project-manager-v1`).
 #   oracle: Oracle's conversation beside the overview (`home-overview-v1`); it opens its own chat.
+#   attention: Oracle beside its attention panel (`home_attention`); it opens its own chat.
 # Each value is the journey's module and whether the chat is reset first.
 PROJECT_JOURNEYS = {
+    "PARITY_SCROLLBAR_ONLY": ("scrollbar_acceptance", True),
     "PARITY_PROJECT_BOARD_ONLY": ("project_board_acceptance", True),
     "PARITY_CARD_REFS_ONLY": ("project_board_acceptance", True),
     "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
     "PARITY_ORACLE_OVERVIEW_ONLY": ("oracle_overview_acceptance", False),
+    "PARITY_ORACLE_ATTENTION_ONLY": ("oracle_attention_acceptance", False),
+    "PARITY_APPROVALS_ONLY": ("approvals_acceptance", True),
+    "PARITY_CREDENTIALS_ONLY": ("credentials_acceptance", True),
+    "PARITY_PAGES_ONLY": ("pages_acceptance", True),
+    "PARITY_CHAT_FILES_ONLY": ("chat_files_acceptance", True),
 }
 
 
 def focused_project_journey(window, out, log):
     """Run the one project journey its flag selects; false when none is selected."""
-    import importlib
     for flag, (module, reset) in PROJECT_JOURNEYS.items():
         if os.environ.get(flag) == "1":
             if reset:
@@ -1464,26 +1221,18 @@ def journey(window, out, log):
         set_appearance(window)
         window.click("stored:synthetic-096")
         window.wait(lambda f: f["state"].get("session") == "synthetic-096", "chat not open")
-        window.click("rightbar-toggle")
-        window.wait(lambda f: "rightbar-item-1" in f["anchors"], "media rows missing")
-        time.sleep(0.6)
-        window.png(out / "media-list.png")
-        window.click("rightbar-item-0")
-        window.click("rightbar-video-play")
-        window.wait(lambda f: "rightbar-video-pause" in f["anchors"], "video not playing")
-        window.wait(lambda f: "rightbar-video-advanced" in f["anchors"], "video never advanced past one second")
+
+        def video(frame):
+            return next((n for n in frame["anchors"] if n.startswith("media-fallback/")), None)
+        window.click(video(window.wait(video, "the video's card did not paint")))
+        window.click("file-viewer-video-play")
+        window.wait(lambda f: "file-viewer-video-pause" in f["anchors"], "video not playing")
+        window.wait(lambda f: "file-viewer-video-advanced" in f["anchors"], "video never advanced past one second")
         window.png(out / "media.png")
-        window.click("rightbar-video-pause")
-        window.wait(lambda f: "rightbar-video-play" in f["anchors"], "video not paused")
-        window.click("rightbar-item-1")
-        window.wait(lambda f: "rightbar-image" in f["anchors"], "photo missing")
-        return
-    if os.environ.get("PARITY_RIGHTBAR_ONLY") == "1":
-        # The right sidebar alone: its panel, then the tab strip at every header fit.
-        reset_journey_chat(window)
-        rightbar_journey(window, out)
-        reset_journey_chat(window)
-        quota_tab_journey(window, out, log)
+        window.click("file-viewer-video-pause")
+        window.wait(lambda f: "file-viewer-video-play" in f["anchors"], "video not paused")
+        window.ids.key("Escape")
+        window.wait(lambda f: "file-viewer" not in f["anchors"], "Escape did not close the video")
         return
     if mode := os.environ.get("PARITY_PRAXIS_ONLY"):
         turn_activity_focus(window, out, log, mode)
@@ -1501,20 +1250,12 @@ def journey(window, out, log):
     if os.environ.get("PARITY_INTEGRATION_ONLY") == "1":
         from integration_acceptance import journey as integration_journey
         integration_journey(window, out, log)
-        window.click(QUOTA_CHIPS[0])
-        window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
-        window.click("plugin-control/refresh")
-        window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
-        window.png(out / "shell-quota-refreshed.png")
+        quota_refresh(window, out, log)
         return
     if os.environ.get("PARITY_PLUGIN_FOCUS") == "1":
         from plugins_acceptance import plugins_journey
         plugins_journey(window, out, log)
-        window.click(QUOTA_CHIPS[0])
-        window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
-        window.click("plugin-control/refresh")
-        window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
-        window.png(out / "shell-quota-refreshed.png")
+        quota_refresh(window, out, log)
         return
 
     for view in ("wide", "narrow"):
@@ -1556,10 +1297,6 @@ def journey(window, out, log):
     shell_r3_journey(window, out)
     reset_journey_chat(window)
     ux_journey(window, out)
-    reset_journey_chat(window)
-    rightbar_journey(window, out)
-    reset_journey_chat(window)
-    quota_tab_journey(window, out, log)
     reset_journey_chat(window)
     composer_journey(window, out, log)
     from composer_round3_acceptance import journey as composer_round3
@@ -1746,6 +1483,20 @@ def composer_journey(window, out, quota_log):
     shot("queued")
     require(any(call["method"] == "session.steer" for call in calls()), "Enter did not steer")
     require(any(call["method"] == "prompt.submit" and call.get("queued") is True for call in calls()), "Alt+Enter did not queue")
+    # A refusal that passes by itself: the steer goes again under the same id, without the person.
+    quota_log.with_name("composer-steer-fail").write_text("queue_full")
+    before = len([call for call in calls() if call["method"] == "session.steer"])
+    draft("Deliver this after a busy moment")
+    window.ids.key("Return")
+    window.state(draft="", running=True)
+    window.wait(lambda frame: frame["state"]["draft"] == "" and all(tab["outbox"] == 0 for tab in frame["state"]["navigationTabs"])
+                and len([call for call in calls() if call["method"] == "session.steer"]) == before + 2,
+                "a steer refused by a full queue was not sent again")
+    retried = [call["input_id"] for call in calls() if call["method"] == "session.steer"][before:]
+    require(retried[0] and retried[0] == retried[1], f"the steer retry changed its id: {retried}")
+    require([text for role, text in window.read()["state"]["messages"] if role == "user"].count("Deliver this after a busy moment") == 1,
+            "the retried steer shows more than one bubble")
+    shot("steer-retried")
     draft("fixture refuse steer")
     window.ids.key("Return")
     window.state(draft="fixture refuse steer", running=True)
@@ -1775,10 +1526,8 @@ def composer_journey(window, out, quota_log):
         terminal.unlink(missing_ok=True)
     window.state(running=False, interrupting=False)
     # These themes use synthetic colors only; the user's wallpaper is never read.
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps({"background": "#141619", "surface": "#1b1e22", "foreground": "#f5f5f5", "accent": "#9fc5dc",
-                                   "selection_text": "#101418", "selection_contrast": 9.0, "worst_case_body_contrast": 12.0}))
+    write_palette(out, {"background": "#141619", "surface": "#1b1e22", "foreground": "#f5f5f5", "accent": "#9fc5dc",
+                        "selection_text": "#101418", "selection_contrast": 9.0, "worst_case_body_contrast": 12.0})
     set_appearance(window, "Walglass", True)
     shot("archie-glass")
     set_appearance(window)
@@ -1817,15 +1566,17 @@ def main():
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PROJECT_MANAGER_ONLY",
-                 "PARITY_ORACLE_OVERVIEW_ONLY", "PARITY_CARD_REFS_ONLY",
+                 "PARITY_ORACLE_OVERVIEW_ONLY", "PARITY_ORACLE_ATTENTION_ONLY", "PARITY_APPROVALS_ONLY", "PARITY_CREDENTIALS_ONLY", "PARITY_NOTIFICATIONS_ONLY", "PARITY_CARD_REFS_ONLY",
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
-                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
-                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_TURN_RETRY_ONLY", "PARITY_MEDIA_ONLY"):
+                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_GENUI_GALLERY_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
+                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_SIDEBAR_GROUPS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_PAGES_ONLY", "PARITY_PAGES_BEFORE", "PARITY_PAGES_PART", "PARITY_TURN_RETRY_ONLY", "PARITY_USAGE_HOLD_ONLY", "PARITY_MEDIA_ONLY", "PARITY_SCROLLBAR_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):
         env["PARITY_SMOOTH_CARET_ONLY"] = os.environ["PARITY_SMOOTH_CARET_ONLY"]
+    if os.environ.get("PARITY_APPROVALS_PART"):
+        env["PARITY_APPROVALS_PART"] = os.environ["PARITY_APPROVALS_PART"]
     if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
         env["PARITY_ERROR_TRAY_ONLY"] = os.environ["PARITY_ERROR_TRAY_ONLY"]
     os.environ.clear()

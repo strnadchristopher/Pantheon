@@ -10,17 +10,17 @@ Use **Back up** in Settings to export a complete copy of your Hermes home. Trans
 
 ## Back up
 
-**Back up** runs [`hermes backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every agent, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `hermes import <zip>`.
+**Back up** runs [`pantheon backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every agent, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `pantheon import <zip>`.
 
 ## Transfer to another host
 
 Copy the archive to the destination and import it there.
 
 ```bash
-hermes backup -o my-agent.zip                 # on this computer
+pantheon backup -o my-agent.zip                 # on this computer
 # copy my-agent.zip to the destination, then on it:
-hermes import my-agent.zip --keep-host        # prints the undo point
-hermes import <undo point> --force --keep-host   # undo
+pantheon import my-agent.zip --keep-host        # prints the undo point
+pantheon import <undo point> --force --keep-host   # undo
 ```
 
-[`hermes import --keep-host`](../reference/cli-commands.md#--keep-host-replace-an-agent-but-keep-its-hosts-setup) lists exactly what it keeps.
+[`pantheon import --keep-host`](../reference/cli-commands.md#--keep-host-replace-an-agent-but-keep-its-hosts-setup) lists exactly what it keeps.

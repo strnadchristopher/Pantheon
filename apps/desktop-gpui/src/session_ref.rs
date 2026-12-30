@@ -68,6 +68,39 @@ pub fn find(text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// `text` followed by each chip's reference, as a message is sent. A retried message already
+/// ends with them, and must repeat exactly.
+pub fn append(text: &str, references: &[&str]) -> String {
+    let tail = references.join("\n\n");
+    let sent = text
+        .strip_suffix(tail.as_str())
+        .is_some_and(|body| body.is_empty() || body.ends_with("\n\n"));
+    if tail.is_empty() || sent {
+        text.to_owned()
+    } else {
+        format!("{text}\n\n{tail}")
+    }
+}
+
+/// Undoes `append`: the words of a sent message and the references that close it, each alone in
+/// its paragraph. `known` names the references still on the composer; a session or card
+/// reference needs no chip to be recognized. One inside the prose stays there.
+pub fn detach(text: &str, known: impl Fn(&str) -> bool) -> (&str, Vec<&str>) {
+    let mut body = text;
+    let mut references = Vec::new();
+    loop {
+        let (rest, last) = body.rsplit_once("\n\n").unwrap_or(("", body));
+        let card = crate::card_ref::span_len(last) == Some(last.len());
+        if last.is_empty() || !(card || parts(last).is_some() || known(last)) {
+            break;
+        }
+        references.push(last);
+        body = rest;
+    }
+    references.reverse();
+    (body, references)
+}
+
 /// A streaming reply's unfinished tail: a reference (or the start of its
 /// prefix) the next delta may still extend is held back, so the raw id never
 /// paints and then jumps to a title.
@@ -101,6 +134,13 @@ pub enum Shown {
 /// Link target of a resolved reference. Kept off [`PREFIX`] so a resolved
 /// line is never resolved again.
 pub const OPEN: &str = "hermes-session:";
+/// The same, for an agent's name that links to its thread.
+pub const AGENT: &str = "hermes-agent:";
+
+/// The session a link opens, if it opens one.
+pub fn opened(url: &str) -> Option<&str> {
+    url.strip_prefix(OPEN).or_else(|| url.strip_prefix(AGENT))
+}
 pub const PENDING_LABEL: &str = "Session…";
 
 /// Replaces each `@session:` link in a styled line by its title or a quiet
@@ -221,6 +261,38 @@ mod tests {
         assert!(find("@session: x @session:/a @sessions:x @session:d/").is_empty());
         let two = "@session:d/a\n@session:d/b";
         assert_eq!(find(two), vec![0..12, 13..25]);
+    }
+
+    #[test]
+    fn detach_undoes_append_and_leaves_prose_alone() {
+        let references = ["@session:default/s1", "@card:c-2"];
+        let sent = append("compare  these\n\nplease ", &references);
+        assert_eq!(
+            sent,
+            "compare  these\n\nplease \n\n@session:default/s1\n\n@card:c-2"
+        );
+        assert_eq!(append(&sent, &references), sent, "a retry repeats itself");
+        assert_eq!(
+            detach(&sent, |_| false),
+            ("compare  these\n\nplease ", references.to_vec())
+        );
+        assert_eq!(detach("@session:s1", |_| false), ("", vec!["@session:s1"]));
+        for typed in [
+            "see @session:s1",
+            "a\n@session:s1",
+            "a\n\n@session:s1.",
+            "a\n\n@file:`x`",
+            "a\n\n",
+            "",
+        ] {
+            assert_eq!(detach(typed, |_| false), (typed, vec![]));
+            assert_eq!(append(typed, &[]), typed);
+        }
+        let file = "@file:`/w/a b.md`";
+        assert_eq!(
+            detach("a\n\n@file:`/w/a b.md`", |last| last == file),
+            ("a", vec![file])
+        );
     }
 
     #[test]

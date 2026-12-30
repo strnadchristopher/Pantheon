@@ -53,10 +53,7 @@ pub struct Rect {
     pub height: f32,
 }
 
-pub fn ease_out(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    1. - (1. - t).powi(3)
-}
+pub use crate::sidebar_motion::ease_out;
 
 /// Where a card is drawn this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]

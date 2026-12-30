@@ -144,6 +144,9 @@ def _tool_complete_payload(call_id, tool_name, args, result, *, is_error=None, v
         is_error = _detect_tool_failure(tool_name, result)[0]
     payload = {**_tool_lifecycle_payload(call_id, tool_name, args), "is_error": bool(is_error),
                "result": bounded_result(result, is_error)}
+    from agent.message_metadata import AGENT_MESSAGES_SENT, agent_messages_sent
+    if sent := agent_messages_sent(tool_name, result):
+        payload[AGENT_MESSAGES_SENT] = sent
     if verbose:
         from tui_gateway.tool_progress import _tool_result_text
         payload["result_text"] = _tool_result_text(result)
@@ -174,10 +177,10 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     if kind == "tool.start":
         from agent.display import build_tool_preview
         publish_api_tool_progress(authority, session_id, generation, "tool.started", name,
-                                  build_tool_preview(name, args), args)
+                                  build_tool_preview(name, args), args, tool_call_id=call_id)
     else:
         publish_api_tool_progress(authority, session_id, generation, "tool.completed", name, None, None,
-                                  is_error=frame["is_error"], result=result)
+                                  is_error=frame["is_error"], result=result, tool_call_id=call_id)
     return True
 
 

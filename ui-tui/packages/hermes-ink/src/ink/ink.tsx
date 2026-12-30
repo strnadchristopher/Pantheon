@@ -30,7 +30,6 @@ import instances from './instances.js'
 import { LogUpdate } from './log-update.js'
 import { nodeCache } from './node-cache.js'
 import { optimize } from './optimizer.js'
-import Output from './output.js'
 import type { ParsedKey } from './parse-keypress.js'
 import reconciler, {
   dispatcher,
@@ -39,8 +38,7 @@ import reconciler, {
   recordYogaMs,
   resetProfileCounters
 } from './reconciler.js'
-import renderNodeToOutput, { consumeFollowScroll, didLayoutShift } from './render-node-to-output.js'
-import { applyPositionedHighlight, type MatchPosition, scanPositions } from './render-to-screen.js'
+import { consumeFollowScroll, didLayoutShift } from './render-node-to-output.js'
 import createRenderer, { type Renderer } from './renderer.js'
 import {
   cellAt,
@@ -52,7 +50,6 @@ import {
   migrateScreenPools,
   StylePool
 } from './screen.js'
-import { applySearchHighlight } from './searchHighlight.js'
 import {
   applySelectionOverlay,
   captureScrolledRows,
@@ -60,10 +57,8 @@ import {
   createSelectionState,
   extendSelection,
   findPlainTextUrlAt,
-  type FocusMove,
   getSelectedText,
   hasSelection,
-  moveFocus,
   selectionBounds,
   selectionSignature,
   type SelectionState,
@@ -105,13 +100,7 @@ import {
   SHOW_CURSOR
 } from './termio/dec.js'
 import { isDashboardHosted } from './termio/host.js'
-import {
-  CLEAR_ITERM2_PROGRESS,
-  CLEAR_TAB_STATUS,
-  setClipboard,
-  supportsTabStatus,
-  wrapForMultiplexer
-} from './termio/osc.js'
+import { CLEAR_ITERM2_PROGRESS, setClipboard } from './termio/osc.js'
 import { TerminalWriteProvider } from './useTerminalNotification.js'
 
 // Alt-screen: renderer.ts sets cursor.visible = !isTTY || screen.height===0,
@@ -233,20 +222,6 @@ export default class Ink {
   // pass in onRender can read it and App.tsx can update it from mouse
   // events. Public so instances.get() callers can access.
   readonly selection: SelectionState = createSelectionState()
-  // Search highlight query (alt-screen only). Setter below triggers
-  // scheduleRender; applySearchHighlight in onRender inverts matching cells.
-  private searchHighlightQuery = ''
-  // Position-based highlight. VML scans positions ONCE (via
-  // scanElementSubtree, when the target message is mounted), stores them
-  // message-relative, sets this for every-frame apply. rowOffset =
-  // message's current screen-top. currentIdx = which position is
-  // "current" (yellow). null clears. Positions are known upfront —
-  // navigation is index arithmetic, no scan-feedback loop.
-  private searchPositions: {
-    positions: MatchPosition[]
-    rowOffset: number
-    currentIdx: number
-  } | null = null
   // React-land subscribers for selection state changes (useHasSelection).
   // Fired alongside the terminal repaint whenever the selection mutates
   // so UI (e.g. footer hints) can react to selection appearing/clearing.
@@ -930,17 +905,12 @@ export default class Ink {
         applySelectionOverlay(frame.screen, this.selection, this.stylePool)
       }
 
-      // Scan-highlight: inverse on ALL visible matches (less/vim style).
-      // Position-highlight (below) overlays CURRENT (yellow) on top.
-      hlActive = applySearchHighlight(frame.screen, this.searchHighlightQuery, this.stylePool)
-
       // Hyperlink hover overlay: inverts every cell of the link currently
       // under the pointer. Cheap-ish (linear scan of the visible buffer),
       // only fires when hoveredHyperlink is set.
       //
-      // hlActive controls full-screen damage (used by selection/search to
-      // make sure the previous frame's inverted cells get re-diffed when
-      // the highlight set changes). For hover, the *transition* is what
+      // hlActive forces full-screen damage so the previous frame's
+      // inverted cells get re-diffed. For hover, the *transition* is what
       // needs the full-damage hammer — enter / leave / change-to-other-link.
       // During steady-state hover the painted cells don't change and the
       // ordinary per-cell diff handles the no-op. Folding the steady-state
@@ -952,23 +922,6 @@ export default class Ink {
 
       if (hoverApplied && hoverTransition) {
         hlActive = true
-      }
-
-      // Position-based CURRENT: write yellow at positions[currentIdx] +
-      // rowOffset. No scanning — positions came from a prior scan when
-      // the message first mounted. Message-relative + rowOffset = screen.
-      if (this.searchPositions) {
-        const sp = this.searchPositions
-
-        const posApplied = applyPositionedHighlight(
-          frame.screen,
-          this.stylePool,
-          sp.positions,
-          sp.rowOffset,
-          sp.currentIdx
-        )
-
-        hlActive = hlActive || posApplied
       }
     }
 
@@ -1690,98 +1643,6 @@ export default class Ink {
   }
 
   /**
-   * Set the search highlight query. Non-empty → all visible occurrences
-   * are inverted (SGR 7) on the next frame; first one also underlined.
-   * Empty → clears (prevFrameContaminated handles the frame after). Same
-   * damage-tracking machinery as selection — setCellStyleId doesn't track
-   * damage, so the overlay forces full-frame damage while active.
-   */
-  setSearchHighlight(query: string): void {
-    if (this.searchHighlightQuery === query) {
-      return
-    }
-
-    this.searchHighlightQuery = query
-    this.scheduleRender()
-  }
-
-  /** Paint an EXISTING DOM subtree to a fresh Screen at its natural
-   *  height, scan for query. Returns positions relative to the element's
-   *  bounding box (row 0 = element top).
-   *
-   *  The element comes from the MAIN tree — built with all real
-   *  providers, yoga already computed. We paint it to a fresh buffer
-   *  with offsets so it lands at (0,0). Same paint path as the main
-   *  render. Zero drift. No second React root, no context bridge.
-   *
-   *  ~1-2ms (paint only, no reconcile — the DOM is already built). */
-  scanElementSubtree(el: dom.DOMElement): MatchPosition[] {
-    if (!this.searchHighlightQuery || !el.yogaNode) {
-      return []
-    }
-
-    const width = Math.ceil(el.yogaNode.getComputedWidth())
-    const height = Math.ceil(el.yogaNode.getComputedHeight())
-
-    if (width <= 0 || height <= 0) {
-      return []
-    }
-
-    // renderNodeToOutput adds el's OWN computedLeft/Top to offsetX/Y.
-    // Passing -elLeft/-elTop nets to 0 → paints at (0,0) in our buffer.
-    const elLeft = el.yogaNode.getComputedLeft()
-    const elTop = el.yogaNode.getComputedTop()
-    const screen = createScreen(width, height, this.stylePool, this.charPool, this.hyperlinkPool)
-
-    const output = new Output({
-      width,
-      height,
-      stylePool: this.stylePool,
-      screen
-    })
-
-    renderNodeToOutput(el, output, {
-      offsetX: -elLeft,
-      offsetY: -elTop,
-      prevScreen: undefined
-    })
-    const rendered = output.get()
-    // renderNodeToOutput wrote our offset positions to nodeCache —
-    // corrupts the main render (it'd blit from wrong coords). Mark the
-    // subtree dirty so the next main render repaints + re-caches
-    // correctly. One extra paint of this message, but correct > fast.
-    dom.markDirty(el)
-    const positions = scanPositions(rendered, this.searchHighlightQuery)
-    logForDebugging(
-      `scanElementSubtree: q='${this.searchHighlightQuery}' ` +
-        `el=${width}x${height}@(${elLeft},${elTop}) n=${positions.length} ` +
-        `[${positions
-          .slice(0, 10)
-          .map(p => `${p.row}:${p.col}`)
-          .join(',')}` +
-        `${positions.length > 10 ? ',…' : ''}]`
-    )
-
-    return positions
-  }
-
-  /** Set the position-based highlight state. Every frame, writes CURRENT
-   *  style at positions[currentIdx] + rowOffset. null clears. The scan-
-   *  highlight (inverse on all matches) still runs — this overlays yellow
-   *  on top. rowOffset changes as the user scrolls (= message's current
-   *  screen-top); positions stay stable (message-relative). */
-  setSearchPositions(
-    state: {
-      positions: MatchPosition[]
-      rowOffset: number
-      currentIdx: number
-    } | null
-  ): void {
-    this.searchPositions = state
-    this.scheduleRender()
-  }
-
-  /**
    * Set the selection highlight background color. Replaces the per-cell
    * SGR-7 inverse with a solid theme-aware bg (matches native terminal
    * selection). Accepts the same color formats as Text backgroundColor
@@ -1846,86 +1707,6 @@ export default class Ink {
     if (hadSel && !hasSelection(this.selection)) {
       this.notifySelectionChange()
     }
-  }
-
-  /**
-   * Keyboard selection extension (shift+arrow/home/end). Moves focus;
-   * anchor stays fixed so the highlight grows or shrinks relative to it.
-   * Left/right wrap across row boundaries — native macOS text-edit
-   * behavior: shift+left at col 0 wraps to end of the previous row.
-   * Up/down clamp at viewport edges (no scroll-to-extend yet). Drops to
-   * char mode. No-op outside alt-screen or without an active selection.
-   */
-  moveSelectionFocus(move: FocusMove): void {
-    if (!this.altScreenActive) {
-      return
-    }
-
-    const { focus } = this.selection
-
-    if (!focus) {
-      return
-    }
-
-    const { width, height } = this.frontFrame.screen
-
-    const maxCol = width - 1
-    const maxRow = height - 1
-
-    let { col, row } = focus
-
-    switch (move) {
-      case 'left':
-        if (col > 0) {
-          col--
-        } else if (row > 0) {
-          col = maxCol
-          row--
-        }
-
-        break
-
-      case 'right':
-        if (col < maxCol) {
-          col++
-        } else if (row < maxRow) {
-          col = 0
-          row++
-        }
-
-        break
-
-      case 'up':
-        if (row > 0) {
-          row--
-        }
-
-        break
-
-      case 'down':
-        if (row < maxRow) {
-          row++
-        }
-
-        break
-
-      case 'lineStart':
-        col = 0
-
-        break
-
-      case 'lineEnd':
-        col = maxCol
-
-        break
-    }
-
-    if (col === focus.col && row === focus.row) {
-      return
-    }
-
-    moveFocus(this.selection, col, row)
-    this.notifySelectionChange()
   }
 
   /** Whether there is an active text selection. */
@@ -2562,11 +2343,6 @@ export default class Ink {
       writeSync(1, SHOW_CURSOR)
       // Clear iTerm2 progress bar
       writeSync(1, CLEAR_ITERM2_PROGRESS)
-
-      // Clear tab status (OSC 21337) so a stale dot doesn't linger
-      if (supportsTabStatus()) {
-        writeSync(1, wrapForMultiplexer(CLEAR_TAB_STATUS))
-      }
     }
 
     this.isUnmounted = true

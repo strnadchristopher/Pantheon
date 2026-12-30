@@ -54,13 +54,14 @@ jobs:
   tests:
     needs: [plan, preflight]
     if: needs.plan.outputs.run == 'true'
-    name: Python tests (${{ matrix.slice }}/12)
+    name: Python tests (${{ matrix.slice }}/16)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        # 16 plus the GPUI jobs stays under the account's 20 concurrent jobs.
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install ripgrep
@@ -78,7 +79,7 @@ jobs:
         env:
           HERMES_PYTHON: ${{ steps.pm.outputs.python-path }}
           __HERMES_TESTS_REEXEC: "1"
-          HERMES_TEST_SLICE: ${{ matrix.slice }}/12
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/16
           HERMES_TEST_FORKSERVER: "1"
           HERMES_TEST_POOLED: "1"
           HERMES_TEST_FILE_TIMEOUT: 600

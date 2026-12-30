@@ -16,7 +16,6 @@ import time
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal, CooldownRestoreRefused
 from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS, row_annotations
-from session_rules.automation import GoalState, HeartbeatState, LoopState
 
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
@@ -217,17 +216,17 @@ def worker_history(holder, conn, sid, payload):
         include_row_ids=payload['include_row_ids'])}
 
 
-def archive_on_connection(holder, conn, session_id: str, compacted_messages: list[dict[str, Any]], model_config_patch: Optional[dict[str, Any]]=None, watermark: Optional[int]=None, lock_holder: Optional[str]=None, tail_count: int=0, carried_messages: Optional[list[dict[str, Any]]]=None, covered_ids: Optional[list[int]]=None, unresolved_held: Optional[list[dict[str, Any]]]=None, held_for_cas: Optional[list[dict[str, Any]]]=None):
+def archive_on_connection(holder, conn, session_id: str, compacted_messages: list[dict[str, Any]], model_config_patch: Optional[dict[str, Any]]=None, watermark: Optional[int]=None, lock_holder: Optional[str]=None, tail_count: int=0, carried_messages: Optional[list[dict[str, Any]]]=None, covered_ids: Optional[list[int]]=None, unresolved_held: Optional[list[dict[str, Any]]]=None, held_for_cas: Optional[list[dict[str, Any]]]=None, display_check=None):
     # The owner's in-place compaction body, on this receipt's connection: one implementation, so
     # main's coverage/merge/timestamp/display-order fixes reach worker and mutation verbs too.
     from ..conversation._store.messages import _archive_and_compact_on_conn
     return _archive_and_compact_on_conn(holder, conn, session_id, compacted_messages,
         model_config_patch=model_config_patch, watermark=watermark, lock_holder=lock_holder,
         tail_count=tail_count, carried_messages=carried_messages, covered_ids=covered_ids,
-        unresolved_held=unresolved_held, held_for_cas=held_for_cas)
+        unresolved_held=unresolved_held, held_for_cas=held_for_cas, display_check=display_check)
 
 
-def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None):
+def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None, excluded_tail_ids: Optional[list[int]]=None, excluded_tail_uids: Optional[list[str]]=None):
     # The owner's rotation body (lease, closure, child row, timestamps, tail clone, local target,
     # auto-archive lift) on this receipt's connection, so the two paths cannot drift.
     from ..conversation._store.compression import _publish_compression_child_on_conn
@@ -236,7 +235,8 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         model_config=model_config, system_prompt=system_prompt, cwd=cwd, profile_name=profile_name,
         compression_lock_holder=compression_lock_holder, require_compression_lease=require_compression_lease,
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
-        watermark=watermark, watermark_ceiling=watermark_ceiling)
+        watermark=watermark, watermark_ceiling=watermark_ceiling, excluded_tail_ids=excluded_tail_ids,
+        excluded_tail_uids=excluded_tail_uids)
 
 
 def worker_watermark(holder, conn, sid, payload):
@@ -246,7 +246,7 @@ def worker_watermark(holder, conn, sid, payload):
 
 
 def _handoff_messages(conn, sid, messages):
-    if not isinstance(messages, list) or len(messages) > 1000:
+    if not isinstance(messages, list):
         raise AuthorityRefusal('invalid_params')
     for msg in messages:
         if not isinstance(msg, dict) or set(msg) - HANDOFF_MESSAGE_FIELDS or msg.get('role') not in ('user', 'assistant', 'system', 'tool'):
@@ -299,30 +299,48 @@ def worker_archive(holder, conn, sid, payload):
     return {'value': value, 'annotations': row_annotations(payload['messages'])}
 
 
+def _automation_status(raw):
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError('automation row is not an object')
+    return data, data.get('status') or 'active'  # the state models' own default
+
+
 def _migrate_worker_automation(holder, conn, parent, child):
-    for family, state_type in (('goal', GoalState), ('heartbeat', HeartbeatState), ('loop', LoopState)):
+    """Move the parent's goal/heartbeat/loop rows to the child byte for byte and archive the parent's as
+    ``cleared``. The stored payload is the command-side model's (evidence, criteria, blocker checks, fields
+    a newer release adds), so it is never re-encoded through the narrower ``session_rules.automation`` one."""
+    for family in ('goal', 'heartbeat', 'loop'):
         old_key, new_key = f'{family}:{parent}', f'{family}:{child}'
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (old_key,)).fetchone()
         if row is None:
             continue
-        state = state_type.from_json(row[0])
-        if state.status == 'cleared':
+        data, status = _automation_status(row[0])
+        if status == 'cleared':
             continue
         prior = conn.execute('SELECT value FROM state_meta WHERE key=?', (new_key,)).fetchone()
-        if prior is not None and (family != 'heartbeat' or state_type.from_json(prior[0]).status != 'cleared'):
+        if prior is not None and (family != 'heartbeat' or _automation_status(prior[0])[1] != 'cleared'):
             continue
-        holder.set_meta(new_key, state.to_json(), cursor=conn)
-        state.status = 'cleared'
-        holder.set_meta(old_key, state.to_json(), cursor=conn)
+        holder.set_meta(new_key, row[0], cursor=conn)
+        holder.set_meta(old_key, json.dumps(dict(data, status='cleared')), cursor=conn)
 
 
 def worker_publish(holder, conn, sid, payload):
     _fields(payload, ('child_session_id', 'source', 'messages', 'model', 'model_config', 'system_prompt',
                       'cwd', 'profile_name', 'compression_lock_holder', 'require_compression_lease',
-                      'require_lease_refresh', 'lease_ttl_seconds', 'watermark', 'watermark_ceiling'))
+                      'require_lease_refresh', 'lease_ttl_seconds', 'watermark', 'watermark_ceiling'),
+            optional=('excluded_tail_ids', 'excluded_tail_uids'))
     child = _text(payload['child_session_id'])
     _text(payload['compression_lock_holder'])
     _watermarks(payload)
+    excluded_tail_ids = payload.get('excluded_tail_ids')
+    if excluded_tail_ids is not None and (not isinstance(excluded_tail_ids, list)
+                                          or any(type(i) is not int or not (1 <= i <= 0x7FFFFFFFFFFFFFFF) for i in excluded_tail_ids)):
+        raise AuthorityRefusal('invalid_params')
+    excluded_tail_uids = payload.get('excluded_tail_uids')
+    if excluded_tail_uids is not None and (not isinstance(excluded_tail_uids, list)
+                                           or any(not isinstance(u, str) or not u for u in excluded_tail_uids)):
+        raise AuthorityRefusal('invalid_params')
     if payload['require_compression_lease'] is not True or type(payload['require_lease_refresh']) is not bool:
         raise AuthorityRefusal('invalid_params')
     if not 0.1 <= _number(payload['lease_ttl_seconds']) <= 3600:
@@ -368,6 +386,8 @@ def worker_publish(holder, conn, sid, payload):
         lease_ttl_seconds=payload['lease_ttl_seconds'],
         watermark=payload['watermark'],
         watermark_ceiling=payload['watermark_ceiling'],
+        excluded_tail_ids=excluded_tail_ids,
+        excluded_tail_uids=excluded_tail_uids,
     )
     _migrate_worker_automation(holder, conn, sid, child)
     conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (worker['generation'], child))
@@ -375,7 +395,7 @@ def worker_publish(holder, conn, sid, payload):
     # The FIFO/retry key is immutable; only physical lineage follows rotation.
     conn.execute("UPDATE session_admissions SET lineage_json=json_insert(lineage_json,'$[#]',?) "
                  "WHERE json_extract(lineage_json,'$[#-1]')=? AND generation=? AND owner_epoch=? "
-                 "AND status IN ('started','unknown')",
+                 "AND status IN ('started','unknown') AND status!='terminal'",  # as the open-rows index states it
                  (child, sid, worker['generation'], worker['owner_epoch']))
     return {'value': None, 'worker_assignment': {'parent': sid, 'session_id': child},
             'annotations': row_annotations(payload['messages'])}

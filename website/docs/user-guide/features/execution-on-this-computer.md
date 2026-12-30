@@ -38,6 +38,21 @@ and the agent is told you turned the setting off and where to turn it back on. T
 restores that chat's access, with no earlier "Allow for this chat" kept. A chat started while the
 setting is Off never gets the `device` parameter.
 
+### In the native desktop app (Windows)
+
+In the native app the switch is **Settings → Approvals → Control this computer**. It is off by
+default, is kept separately for each gateway, and only appears on Windows when the gateway is on
+another machine. There is no card for each action: the gateway's own command approvals apply.
+
+It needs [Git for Windows](https://git-scm.com/download/win), and
+[cua-driver](./computer-use.md) for the mouse, keyboard and screenshots. The app looks for the driver
+in `%LOCALAPPDATA%\hermes\tools\cua-driver-<version>\` and then on `PATH`. The setting says what is
+missing.
+
+**Ctrl+Alt+Esc** stops it from anywhere on the desktop. Stopping, or turning the switch off, ends every
+command the agent started here, including background ones and the desktop driver, and leaves the
+switch off. If another program already holds that shortcut, the switch refuses to turn on.
+
 ## What the agent sees
 
 The agent's `terminal`, `read_file`, `write_file`, `patch` and `search_files` tools gain an optional
@@ -101,7 +116,8 @@ your setting (one card with **Ask every time**).
   captured unless the agent asks.
 - When the agent's own machine has no computer-use driver (a cloud machine, say), `computer_use` is
   still offered, for `device="user"` only.
-- Tested on Linux (X11). The same commands run on macOS and Windows where cua-driver supports them.
+- Tested on Linux (X11) and Windows Server. On Windows the driver listens on a named pipe instead of a
+  socket file. The same commands run on macOS where cua-driver supports it.
 
 ## For developers
 
@@ -110,6 +126,6 @@ The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`), an
 `device.cancel` and `device.release` (`tui_gateway/contracts/`). The gateway keeps one sticky device per
 session (`gateway/user_device_bridge.py`); the tool side is `tools/user_device/` and the `device`
 terminal backend (`terminal_backends/device.py`), which runs each command as one `device.exec`.
-A connection to a backend with no session authority (a standalone `hermes dashboard`) runs its agent on
+A connection to a backend with no session authority (a standalone `pantheon dashboard`) runs its agent on
 the legacy sidecar; it uses the same routes and tools, with the requests sent through the sidecar's own
 server-request registry (`tui_gateway/user_device_sidecar.py`).

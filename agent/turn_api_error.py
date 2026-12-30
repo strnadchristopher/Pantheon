@@ -147,6 +147,10 @@ def handle_api_error(
         reason=classified.reason.value,
     )
 
+    from agent.seat_failover import try_seat_failover
+    if try_seat_failover(agent, classified, _retry):
+        return _verdict("continue")  # same request, on a seat whose plan has the model
+
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
         messages=messages, api_messages=api_messages,

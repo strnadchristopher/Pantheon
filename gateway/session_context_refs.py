@@ -64,8 +64,9 @@ async def turn_references(runner, event, source, session_key, text):
     leaves its refusal on ``event`` for the prepare step to answer with."""
     from gateway.session_cli_turn import cli_turn, rebind_api_text
     from gateway.session_home_dispatch import completion_turn
-    if completion_turn():
-        return text  # completion data may contain literal @ references from the task
+    from gateway.session_display import AGENT_MESSAGE, admission_display
+    if completion_turn() or admission_display(event).get('kind') == AGENT_MESSAGE:
+        return text  # completion data and another agent's message may contain literal @ references
     api_text = cli_turn(event.message_id).get('api_text')
     target = text if api_text is None else api_text
     if "@" not in target:

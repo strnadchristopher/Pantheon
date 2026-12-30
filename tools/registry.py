@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
-from tools.context import hosted_tool_refusal, run_async
+from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ def _bound_json_error_result(result: str) -> str:
 # package registers from ``<pkg>/tool.py``. ``scripts/check_tool_discovery.py`` (in ``just check``) fails
 # when a module under ``tools/`` registers a tool and is not listed.
 _TOOL_MODULES: tuple[str, ...] = (
+    "tools.agent_message_tool",
     "tools.annotate_preview_tool",
     "tools.browser_cdp_tool",
     "tools.browser_dialog_tool",
@@ -199,7 +200,7 @@ _OVERRIDE_DENIED_MSG = (
 
 # ---- check_fn TTL cache ----------------------------------------------------
 # check_fns probe external state (Docker, Modal SDK, playwright) that changes on human
-# timescales, so results are cached ~30 s: env-var flips via ``hermes tools`` still land
+# timescales, so results are cached ~30 s: env-var flips via ``pantheon tools`` still land
 # within a turn or two. Transient-failure suppression: a flapping probe (``docker version``
 # timing out under load) would silently strip a whole toolset from the agent being built —
 # most visibly a subagent reporting "Tool read_file does not exist" — so a failure within a
@@ -506,7 +507,7 @@ def _memo_check(fn: Callable, memo: dict[Callable, bool]) -> bool:
 
 
 def invalidate_check_fn_cache() -> None:
-    """Drop all cached ``check_fn`` results (after config changes like ``hermes tools enable``)."""
+    """Drop all cached ``check_fn`` results (after config changes like ``pantheon tools enable``)."""
     global _check_fn_epoch
     with _check_fn_cache_lock:
         _check_fn_epoch += 1
@@ -954,7 +955,7 @@ class ToolRegistry:
 
     def get_definitions(self, tool_names: set[str], quiet: bool = False) -> list[dict]:
         """OpenAI-format schemas for the requested tools whose ``check_fn`` passes (or is
-        absent). Probes use the ~30 s TTL cache so ``hermes tools enable`` lands quickly."""
+        absent). Probes use the ~30 s TTL cache so ``pantheon tools enable`` lands quickly."""
         result = []
         check_results: dict[Callable, bool] = {}
         entries_by_name = {entry.name: entry for entry in self._snapshot_entries()}
@@ -1013,7 +1014,8 @@ class ToolRegistry:
             error_type="tool_result_contract", tool=name, result_type=result_type)
 
     def dispatch(
-        self, name: str, args: dict, *, scope: Optional[str] = None, **kwargs) -> str | dict:
+        self, name: str, args: dict, *, scope: Optional[str] = None,
+        _before_handler: Optional[Callable[[], None]] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
@@ -1028,13 +1030,23 @@ class ToolRegistry:
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
-            # plugin handler is not broken by every field the dispatcher injects (#68318).
+            # plugin handler is not broken by every field the dispatcher injects.
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
-            if entry.is_async:
-                result = run_async(entry.handler(args, **kwargs))
-            else:
-                result = entry.handler(args, **kwargs)
+
+            def invoke():
+                if _before_handler is not None:
+                    _before_handler()
+                return entry.handler(args, **kwargs)
+
+            # The guard runs inside the coroutine: a Stop queued on the tool loop before it starts must win.
+            async def invoke_async():
+                return await invoke()
+
+            result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
+        except ToolNotStarted as e:
+            logger.info("Tool %s not started: %s", name, e)
+            return tool_error(str(e))
         except Exception as e:
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))

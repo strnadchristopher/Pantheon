@@ -84,13 +84,6 @@ def adopted(authority, session_id):
     return live
 
 
-def held_at_boot(authority, session_id):
-    """Whether the previous owner left this session's queue held by a person's Stop."""
-    live = authority.sessions.get(session_id)
-    return bool((getattr(authority, 'boot_holds', None) or {}).get(session_id)
-                or (live is not None and live.held_requests))
-
-
 def holds_head(live, pending, first):
     """Whether the drain must leave ``first`` (the FIFO head) queued."""
     return first is not None and first['request_id'] in live.held_requests

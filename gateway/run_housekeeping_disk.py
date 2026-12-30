@@ -51,6 +51,23 @@ def housekeeping_paste_sweep() -> None:
         logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
 
 
+def housekeeping_artifacts() -> None:
+    """Record what threads delivered, before the caches those files sit in are pruned."""
+    from gateway.artifacts import index
+    from gateway.run import _housekeeping_chore
+    from persistence_assembly import live_stores
+    with live_stores() as stores:
+        for store in stores:
+            _housekeeping_chore("Artifact index", lambda store=store: index(store))
+
+
+# In order: what a thread delivered is recorded before the cache it sits in is cleaned.
+HOURLY_FILE_CHORES = (
+    ("Artifact index", housekeeping_artifacts),
+    ("Media cache cleanup", housekeeping_media_caches),
+    ("Paste sweep", housekeeping_paste_sweep))
+
+
 def housekeeping_settled_results() -> None:
     """Compact one bounded batch of aged settled results per store this process holds open; a read and no write
     when nothing is due."""

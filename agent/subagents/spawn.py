@@ -31,13 +31,13 @@ from agent.subagents.child_run import (
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
 )
 from agent.subagents.config import (
-    _get_max_concurrent_children,
+    _get_max_concurrent_children, _get_max_pending_children,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
-from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch, _settle_refused_transcripts
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -53,6 +53,7 @@ from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
 )
 from agent.subagents.prewarm import acquire_prewarmed_slot, build_prewarm_spec
+from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools,
@@ -501,11 +502,15 @@ def _run_single_child(
         heartbeat.start()
         _safe_progress(child_progress_cb, "subagent.start", preview=goal)
         run.seed_workspace()
-        if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):  # the parent's stop won
+        if (refused := refused_start(child)) is not None:  # the parent's stop won, or it could not be checked
+            status, cancelled = refused
             run.worktree_info = None  # still the parent's to keep or release; finalizing it here could prune it
-            # Never ran: not a terminal outcome. A cancel reports nothing; a failed start stays owed (next attempt or
-            # its give-up is the one report). ``unstarted_auto`` keeps the completion silent, ledger included.
-            entry = {**_fabricated_entry(task_index, "interrupted", cancelled, child), "unstarted_auto": True}
+            # An automatic run that never ran is not a terminal outcome: a cancel reports nothing; a failed start
+            # stays owed (next attempt or its give-up is the one report). ``unstarted_auto`` keeps that completion
+            # silent, ledger included. The parent's own continue was promised one result: interrupted or error.
+            entry = _fabricated_entry(task_index, status, cancelled, child)
+            if getattr(child, "_delegate_run_origin", None) == "auto":
+                entry["unstarted_auto"] = True
             return run.settle(run.finish_failed(entry, run.close_steering(), preview=cancelled, summary=cancelled))
         result, failure_entry, _child_close_deferred = run.await_child()
         if failure_entry is not None:
@@ -635,17 +640,6 @@ def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credential
     return [route] * len(task_list), None
 
 
-def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
-                                live_home: Any) -> None:
-    from agent.subagents.live_log import update_manifest_statuses
-    for entry in refused:
-        _writer = live_writers[entry["task_index"]] if entry["task_index"] < len(live_writers) else None
-        if _writer is not None:
-            with _quiet("Live transcript finalize failed", exc_info=True):
-                _writer.finalize(entry)
-    update_manifest_statuses(live_deleg_id, refused, home=live_home, completed=False)
-
-
 def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
     """Charge *requested* children against the finite one-shot session's total (delegation.oneshot_max_children);
     the error text tells the model to do the work inline. Interactive and gateway sessions are never charged."""
@@ -727,7 +721,8 @@ def delegate_task(
     _route_resolution_ms = 0.0
 
     max_children = _get_max_concurrent_children()
-    task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
+    task_list, err = _normalize_task_list(
+        goal, context, tasks, output_schema, top_role, _get_max_pending_children())
     if not err:
         task_schemas, err = _coerce_task_schemas(task_list, output_schema)
     if not err:

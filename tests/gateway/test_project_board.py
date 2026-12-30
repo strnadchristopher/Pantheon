@@ -27,7 +27,7 @@ assist_environment = assists.env
 def env(assist_environment, monkeypatch):
     monkeypatch.setattr(subscriptions, 'summary', lambda config, **kwargs: subscriptions.QuotaSummary(
         quota_snapshot(20, 40, max_used=10), subscriptions.bindings(config)))
-    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(verified_models=CATALOG))
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(models=CATALOG, verified_models=CATALOG))
     monkeypatch.setattr(title_generator, 'generate_title', lambda *args, **kwargs: None)
     return assist_environment
 
@@ -219,6 +219,7 @@ def test_board_uses_current_linked_session_name_without_rewriting_task(env, stat
 
 
 def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
+    from gateway import asks
     from gateway.session_persistence import authority_persistence
 
     async def go():
@@ -236,7 +237,8 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
         store = authority_persistence(env['authority'])
         await async_wait_until(lambda: not store.admissions.list(session_id=sid), what='failed turn settled')
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
-        assert card['status'] == 'needs_you', card
+        # A turn that broke is its Project Manager's to pick up, so the person is not flagged yet.
+        assert (card['status'], card['detail']) == ('running', 'Its Project Manager is working out what this still needs.'), card
         assert env['fake'].calls['route'] == 1
         snapshot = await rpc(env, 'session.resume', session_id=sid)
         assert snapshot['session_id'] == sid
@@ -254,7 +256,10 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
         await async_wait_until(lambda: not env['authority']._board_jobs and not store.admissions.list(session_id=sid),
                                what='same chat retried')
         assert len(store.admissions.list(session_id=sid, pending_only=False)) == 2
+        await rpc(env, 'projects.board.list', project_id=pid)  # the read raises the ask
+        asks.climb(store, asks.open_for(store, sid)['id'], 'person', 'This task keeps failing.')
         failed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert (failed['status'], failed['detail']) == ('needs_you', 'This task keeps failing.'), failed
         args = dict(**params, revision=failed['revision'], action='retry')
         retried = (await rpc(env, 'projects.board.act', **args))['card']
         assert (retried['title'], retried['body']) == ('Sample summary', body)
@@ -493,10 +498,11 @@ def test_regular_admission_retires_terminal_pr_and_exposes_failure(env, monkeypa
         with projects_db.connect_closing(path) as db:
             assert json.loads(project_board.get(db, pid, sid)['pr']) == link
         replayed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
-        assert replayed['status'] == 'needs_you' and replayed['detail'] != state and replayed['pr'] == link
+        # A turn that broke is its Project Manager's to pick up, so the person is not flagged.
+        assert replayed['status'] == 'running' and replayed['detail'] != state and replayed['pr'] == link
         await submit(env, sid, 'Next task', 'second')
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
-        assert card['status'] == 'needs_you' and card['detail'] != state and card['pr'] is None, card
+        assert card['status'] == 'running' and card['detail'] != state and card['pr'] is None, card
         next_pr = dict(link, number=8, url='https://github.com/example/test/pull/8', detail='open, clean')
         monkeypatch.setattr(project_pull_request, 'inspect', lambda *args: (next_pr.copy(), 'OPEN'))
         with projects_db.connect_closing(path) as db:
@@ -564,7 +570,11 @@ def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
         # Leave a durable claim and its user row as a hard kill would.
         lost = ledger.claim(epoch=previous.epoch, session_id=sid)
         assert lost.admission_id == first['admission_id']
-        seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'})
+        # A command with no recorded result is not safe to run again, so recovery leaves it for review.
+        seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'},
+                      {'role': 'assistant', 'content': '', 'tool_calls': [
+                          {'id': 'push', 'type': 'function',
+                           'function': {'name': 'terminal', 'arguments': '{"command": "git push"}'}}]})
         await env['owner'].close()
         # A cold owner reopens the same durable data with a fresh adapter registry.
         restarted = _runner(env['store'])
@@ -734,7 +744,7 @@ def test_board_lists_coalesce_slow_inspections_and_back_off_after_error(env, mon
         assert (await card())['pr']['mergeable'] and len(calls) == 1
         clock += 1
         unavailable = await async_wait_until(lambda: shows('GitHub status unavailable'), what='inspection error visible')
-        assert unavailable['status'] == 'needs_you' and not unavailable['pr']['mergeable']
+        assert unavailable['status'] == 'pr_open' and not unavailable['pr']['mergeable']
         clock += project_board_inspections.ERROR_BACKOFF - 1
         assert await card() == unavailable and len(calls) == 2
         clock += 1

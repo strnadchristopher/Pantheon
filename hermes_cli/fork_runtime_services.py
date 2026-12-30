@@ -106,7 +106,7 @@ def _cli_arguments(unit, original):
         home, args = _launcher_home(executable, args[2]), args[3:]
     elif name.startswith("python") and args and Path(args[0]).parts[-2:] == ("hermes_cli", "main.py"):
         args = args[1:]
-    elif name != "hermes":
+    elif name not in ("pantheon", "hermes"):
         raise ValueError(f"{unit.name} uses an unsupported launcher")
     # systemd expands dollar expressions at execution, after the D-Bus argv is read.
     if unit.flags or any("$" in arg or any(ord(char) < 32 for char in arg) for arg in args):
@@ -141,12 +141,28 @@ def _dropin(unit, directory, original):
     # Preserve the owning environment and profile option. Python isolated mode keeps a
     # previous launcher's PYTHONPATH and working directory from selecting its checkout.
     env = [f"HERMES_PYTHON={python}", f"HERMES_INSTALL_STATE_DIR={directory / 'install-state'}"]
-    return {"text": "[Service]\nExecStart=\nExecStart=" + _systemd_command(argv)
+    hooks = ""
+    if unit.name == "hermes-gateway.service":
+        # The base unit's stop hooks name the checkout that installed it; run this release's instead.
+        hooks = "".join(f"\n{key}=\n{key}=-" + _systemd_command([python, "-I", "-m", module])
+                        for key, module in (("ExecStop", "gateway.systemd_stop_mark"),
+                                            ("ExecStopPost", "gateway.cgroup_cleanup")))
+    return {"text": "[Service]\nExecStart=\nExecStart=" + _systemd_command(argv) + hooks
             + "\nEnvironment=" + _systemd_command(env) + "\n", "argv": argv}
 
 
 def _systemd_dir():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+
+
+def other_release_pinned(unit_path, checkout) -> bool:
+    """Whether ``unit_path`` is pinned to a staged release that ``checkout`` is not part of."""
+    try:
+        text = (unit_path.parent / f"{unit_path.name}.d" / DROPIN).read_text(encoding="utf-8-sig")
+    except OSError:
+        return False
+    pinned = re.search(r"/releases/([^/\"' ]+)/", text)
+    return pinned is not None and f"/releases/{pinned[1]}/" not in f"{checkout}/"
 
 
 def _read_dropin(path):
@@ -182,7 +198,7 @@ def _apply(paths, before, after, before_argv, after_argv):
             raise ServiceRestoreError(
                 f"Service change failed ({exc}) and the previous definitions could not be restored "
                 f"and verified ({restore_error}). Keep both services stopped and recover with "
-                "hermes fork-runtime services rollback."
+                "pantheon fork-runtime services rollback."
             ) from restore_error
         raise
 

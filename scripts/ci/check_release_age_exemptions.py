@@ -18,7 +18,7 @@ def main(config: Path) -> int:
     if unexpected:
         print(
             f"Remove {', '.join(unexpected)} from [tool.uv] exclude-newer-package and run "
-            "`hermes pm lock`. This exemption is reserved for the certifi CA trust store."
+            "`pantheon pm lock`. This exemption is reserved for the certifi CA trust store."
         )
     return int(bool(unexpected))
 

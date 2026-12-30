@@ -201,37 +201,6 @@ class TestAuthJsonSiblingReaders:
         assert provider is not None
         assert provider.get("agent_key") == "k"
 
-    def test_read_shared_nous_state_reads_non_ascii_store(
-        self, tmp_path, monkeypatch, windows_default_encoding
-    ):
-        """hermes_cli.auth._read_shared_nous_state must read a non-ASCII store.
-
-        The shared Nous store (``nous_auth.json``) is written as UTF-8. A
-        non-ASCII field (e.g. an accented display name) must not cause the
-        read to raise under the Windows-default-encoding fixture and be
-        silently swallowed — which would drop the user's shared OAuth
-        credentials and force a device-code re-login.
-        """
-        # The shared-store path has a seat belt that refuses to resolve to the
-        # real user's store under pytest; pin it to a tmp dir explicitly.
-        shared_dir = tmp_path / "shared"
-        monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(shared_dir))
-
-        payload = {
-            "refresh_token": "rt",
-            "access_token": "at",
-            # Non-ASCII display name → UTF-8 bytes cp1252 cannot decode.
-            "display_name": "Réne — Noël",
-        }
-        _write_utf8(shared_dir / "nous_auth.json", payload)
-
-        provider = auth._read_shared_nous_state()
-        assert provider is not None
-        assert provider["access_token"] == "at"
-        assert provider["refresh_token"] == "rt"
-        # The non-ASCII field round-trips intact.
-        assert provider["display_name"] == "Réne — Noël"
-
     def test_has_any_provider_configured_reads_non_ascii_auth_store(
         self, hermes_home, monkeypatch, windows_default_encoding
     ):

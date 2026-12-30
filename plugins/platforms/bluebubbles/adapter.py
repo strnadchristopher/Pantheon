@@ -395,7 +395,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             guid = await self._resolve_chat_guid(chat_id)
             if not guid:
                 if self._private_api_enabled and ("@" in chat_id or _ADDRESS_RE.match(chat_id)):  # address → new chat
-                    return await self._create_chat_for_handle(chat_id, chunk)
+                    if not (last := await self._create_chat_for_handle(chat_id, chunk)).success:
+                        return last
+                    continue
                 return SendResult(success=False, error=f"BlueBubbles chat not found for target: {chat_id}")
             payload: dict[str, Any] = {"chatGuid": guid, "tempGuid": _temp_guid(), "message": chunk}
             if reply_to and self._private_api_enabled and self._helper_connected:
@@ -702,7 +704,7 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
 
 
 def interactive_setup() -> None:
-    """Configure BlueBubbles iMessage gateway (``hermes setup`` / ``hermes gateway setup``)."""
+    """Configure BlueBubbles iMessage gateway (``pantheon setup`` / ``pantheon gateway setup``)."""
     from hermes_cli.setup import _info, print_header, print_success, prompt, prompt_yes_no
     from hermes_cli.setup_platforms import _prompt_allowlist, _save_port, declines_reconfigure, save_prompted
     print_header("BlueBubbles (iMessage)")

@@ -27,7 +27,7 @@ def _git(repo: Path, *args: str) -> None:
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
     app = tmp_path / "apps" / "desktop-gpui"
-    for name in ("src/project_board_ui.rs", "src/closed_chats.rs", "src/plugin_render.rs",
+    for name in ("src/project_board_ui.rs", "src/closed_chats.rs", "src/voice_settings.rs",
                  "src/brand_new_ui.rs", "README.md"):
         (app / name).parent.mkdir(parents=True, exist_ok=True)
         (app / name).write_text("// base\n", encoding="utf-8")
@@ -45,15 +45,21 @@ def _plan(checkout: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
                           capture_output=True, text=True, timeout=30, check=False)
 
 
+def _accepts(*paths: str) -> list[str]:
+    """The journeys the table records for these files, each once, as `lane verify` plans them."""
+    table = dict(_table())
+    return sorted({f"accept {flag}" for path in paths for flag in table[path].split(",")})
+
+
 def _edit(checkout: Path, name: str) -> None:
     (checkout / name).write_text("// changed\n", encoding="utf-8")
 
 
-def test_a_board_ui_edit_runs_the_unit_suite_and_only_the_board_journey(checkout: Path, tmp_path: Path):
+def test_a_board_ui_edit_runs_the_unit_suite_and_only_the_board_journeys(checkout: Path, tmp_path: Path):
     _edit(checkout, "apps/desktop-gpui/src/project_board_ui.rs")
     plan = _plan(checkout, tmp_path)
     assert plan.returncode == 0, plan.stderr
-    assert plan.stdout.split("\n")[:-1] == ["check", "test", "accept PARITY_PROJECT_BOARD_ONLY=1"]
+    assert plan.stdout.split("\n")[:-1] == ["check", "test", *_accepts("src/project_board_ui.rs")]
 
 
 def test_a_logic_edit_runs_no_ui_journey(checkout: Path, tmp_path: Path):
@@ -63,15 +69,11 @@ def test_a_logic_edit_runs_no_ui_journey(checkout: Path, tmp_path: Path):
 
 def test_edits_to_two_surfaces_run_both_journeys_once(checkout: Path, tmp_path: Path):
     _edit(checkout, "apps/desktop-gpui/src/project_board_ui.rs")
-    _edit(checkout, "apps/desktop-gpui/src/plugin_render.rs")
+    _edit(checkout, "apps/desktop-gpui/src/voice_settings.rs")
     (checkout / "apps/desktop-gpui/src/project_board_state.rs").write_text("// new\n", encoding="utf-8")
     lines = _plan(checkout, tmp_path).stdout.strip().split("\n")
-    assert lines[:2] == ["check", "test"]
-    assert lines[2:] == [
-        "accept PARITY_PANE_PASTE=1",  # plugin_render.rs also draws the pasted-pane preview
-        "accept PARITY_PLUGIN_FOCUS=1",
-        "accept PARITY_PROJECT_BOARD_ONLY=1",
-    ]
+    assert lines == ["check", "test", *_accepts(
+        "src/project_board_ui.rs", "src/project_board_state.rs", "src/voice_settings.rs")]
 
 
 def test_a_change_outside_the_app_needs_no_native_checks(checkout: Path, tmp_path: Path):
@@ -110,7 +112,7 @@ def test_a_deleted_file_is_proven_the_way_it_was_classified(checkout: Path, tmp_
     (checkout / "apps/desktop-gpui/src/closed_chats.rs").unlink()
     plan = _plan(checkout, tmp_path)
     assert plan.returncode == 0, plan.stderr
-    assert plan.stdout.split("\n")[:-1] == ["check", "test", "accept PARITY_PROJECT_BOARD_ONLY=1"]
+    assert plan.stdout.split("\n")[:-1] == ["check", "test", *_accepts("src/project_board_ui.rs")]
 
 
 def test_work_already_committed_on_the_branch_is_still_planned(checkout: Path, tmp_path: Path):
@@ -120,7 +122,7 @@ def test_work_already_committed_on_the_branch_is_still_planned(checkout: Path, t
     # Sitting on a scratch branch of the remote does not make it proven.
     _git(checkout, "update-ref", "refs/remotes/origin/scratch/wip", "HEAD")
     plan = _plan(checkout, tmp_path)
-    assert plan.stdout.split("\n")[:-1] == ["check", "test", "accept PARITY_PROJECT_BOARD_ONLY=1"]
+    assert plan.stdout.split("\n")[:-1] == ["check", "test", *_accepts("src/project_board_ui.rs")]
     # --base narrows it to what changed since a commit of the caller's choosing.
     env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"))
     narrowed = subprocess.run(["bash", str(SCRIPTS / "lane"), "verify", "--plan", "--base", "HEAD"], env=env,
@@ -162,7 +164,8 @@ def test_the_table_names_no_source_file_that_is_gone():
 def test_logic_only_is_claimed_one_exact_file_at_a_time():
     for path, proof in _table():
         if proof == "logic":
-            assert path.startswith("src/") and not set(path) & set("*?["), f"{path}: logic takes an exact path"
+            assert not set(path) & set("*?["), f"{path}: logic takes an exact path"
+            assert path.startswith(("src/", "scripts/test_")) or path == "scripts/real_pair_acceptance.py", path
 
 
 def test_every_journey_in_the_table_is_one_the_driver_runs():
@@ -205,15 +208,6 @@ def test_where_reads_a_two_word_phrase_as_a_phrase(tmp_path: Path):
         'fn page_label() {\n    let text = "Page 1 of 3";\n}\n', encoding="utf-8")
     assert _where(tmp_path, "Page 1 of 3 label is cut off")[0].startswith("src/table.rs")
     assert _where(tmp_path, "the settings page is cramped")[0].startswith("src/settings_ui.rs")
-
-
-def test_where_says_how_to_teach_it_a_word_it_does_not_know(tmp_path: Path):
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "editor.rs").write_text("fn caret() {}\n", encoding="utf-8")
-    run = subprocess.run([sys.executable, str(SCRIPTS / "where"), "--root", str(tmp_path), "zeppelin"],
-                         capture_output=True, text=True, timeout=30, check=False)
-    assert run.returncode == 1
-    assert "where-words" in run.stdout
 
 
 def test_a_journey_filter_left_in_the_environment_is_refused_with_the_command_to_run(checkout: Path, tmp_path: Path):

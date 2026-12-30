@@ -12,10 +12,12 @@ import logging
 import os
 import re
 import shlex
+from functools import partial
 from pathlib import Path
 from dataclasses import dataclass
 from dataclasses import replace as _dc_replace
 from typing import Literal as _Literal
+from agent.redaction.cut import hidden_head
 from hermes_platform import declaration
 from hermes_platform.declaration import KEY_NAME_RE, location_is_rooted
 from hermes_platform.host import facts
@@ -98,7 +100,7 @@ def node_abi_error(server_name: str, stderr_text: str) -> Optional[NodeAbiMismat
     )
     if node is None or npm is None:
         return NodeAbiMismatchError(
-            f"{head}: install Hermes's Node with `hermes pm install npm`, then run `hermes mcp test {server_name}`"
+            f"{head}: install Hermes's Node with `pantheon pm install npm`, then run `pantheon mcp test {server_name}`"
         )
     root, package = _addon_package_of(module) if module else (None, "")
     return NodeAbiMismatchError(f"{head}: {_node_abi_remedy(root, package, node, npm)}")
@@ -240,9 +242,10 @@ def _make_http_rejection_recorder(sink: dict):
             except Exception:
                 body = ""
         from agent.redact import redact_sensitive_text
+        hide = partial(redact_sensitive_text, redact_url_credentials=True)
         sink.update(status=response.status_code, method=response.request.method,
                     url=_shown_url(str(response.request.url)),
-                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True))
+                    body=hidden_head(body, _HTTP_REJECTION_BODY_CHARS, hide))
 
     return _record
 
@@ -489,7 +492,7 @@ _SSE_BOUNDARY_CARRY = 3
 
 
 def _shown_url(url: str) -> str:
-    """*url* for error text that reaches the model and ``hermes mcp test``: credential params masked."""
+    """*url* for error text that reaches the model and ``pantheon mcp test``: credential params masked."""
     from agent.redact import redact_sensitive_text
     return redact_sensitive_text(url, redact_url_credentials=True)
 

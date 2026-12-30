@@ -11,7 +11,7 @@ from persistence import (
     CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
 )
 from persistence.conversation.messages import (
-    AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
+    ARTIFACT_TOOL_NAMES, AnchoredView, AnchoredWindow, ArtifactRow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
@@ -32,9 +32,10 @@ from ._store.compression import (
     restore_compression_failure_cooldown_row,
 )
 from ._store.detached_results import append_completion_note, append_delegation_delivery
-from ._store.identity import _restore_row_identity
+from ._store.display_writes import merge_message_display_metadata
+from ._store.identity import _restore_row_identity, _uid_map
 from ._store.messages import (
-    _append_messages_in_transaction, _ensure_display_order, _execute_transcript_write,
+    _append_messages_in_transaction, _check_transcript_write_guards, _ensure_display_order, _execute_transcript_write,
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, display_fingerprint, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
@@ -46,7 +47,7 @@ from ._store.messages import (
 from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
-from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
+from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
@@ -138,6 +139,8 @@ def _message_dict(message: NewMessage) -> dict[str, Any]:
         msg["_absorbed_row_ids"] = [int(i) for i in message.absorbed_row_ids]
     if message.restored_from_store:
         msg[RESTORED_FROM_STORE] = True
+        if message.tool_write_retry:
+            msg[TOOL_WRITE_RETRY] = True
     return msg
 
 
@@ -355,6 +358,42 @@ class SQLiteMessageRepository:
             raise
         return BatchAppendResult(outcomes=tuple(committed))
 
+    def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
+                            attempt_uid: str, turn_lease_holder: str) -> bool:
+        if not all((message_uid, call_id, call_uid, attempt_uid, turn_lease_holder)):
+            return False
+        holder = self._store.holder()
+
+        def _do(conn):
+            _check_transcript_write_guards(holder, conn, session_id, None, turn_lease_holder=turn_lease_holder)
+            row = _active_logical_message_row(conn, session_id, "assistant", message_uid)
+            if row is None or _uid_map(row["tool_call_uids"]).get(call_id) != call_uid:
+                return False
+            return conn.execute(
+                "INSERT INTO tool_attempts(request_row, call_uid, attempt_uid) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                (row["id"], call_uid, attempt_uid),
+            ).rowcount == 1
+
+        with _refusals(holder, session_id):
+            # A refusal here ends the turn, as for the transcript rows: wait as long as they do.
+            return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
+
+    def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
+        holder = self._store.holder()
+
+        def _read(conn):
+            # Same lookup as record_tool_attempt; attempts on a row since re-issued are not found and read as unmarked.
+            row = _active_logical_message_row(conn, session_id, "assistant", message_uid)
+            if row is None:
+                return []
+            return conn.execute(
+                "SELECT call_uid, COUNT(*) FROM tool_attempts WHERE request_row = ? GROUP BY call_uid", (row["id"],),
+            ).fetchall()
+
+        with _refusals(holder, session_id):
+            rows = holder._read_retrying_ioerr(_read)
+        return {uid: count for uid, count in rows}
+
     def append_delegation_delivery(self, session_id: SessionId, delivery: DelegationDelivery) -> MessageId:
         holder = self._store.holder()
         with _refusals(holder, session_id):
@@ -469,6 +508,15 @@ class SQLiteMessageRepository:
             return set_latest_matching_message_display_kind(holder,
                 session_id, role=role, content=content, display_kind=display_kind,
                 display_metadata=None if display_metadata is None else dict(display_metadata))
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *,
+                                       display_kind: Optional[str],
+                                       display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return bool(merge_message_display_metadata(
+                holder, session_id, message_id, display_kind=display_kind,
+                display_metadata=None if display_metadata is None else dict(display_metadata)))
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
         holder = self._store.holder()
@@ -805,6 +853,20 @@ class SQLiteMessageRepository:
                 while rows := cur.fetchmany(2000):
                     yield from (tuple(row) for row in rows)
 
+    def artifact_rows(self, *, after: MessageId) -> Iterator[ArtifactRow]:
+        holder = self._store.holder()
+        with _refusals(holder):
+            with holder._read_ctx() as conn:
+                tools = ",".join("?" * len(ARTIFACT_TOOL_NAMES))
+                cur = conn.execute(
+                    "SELECT id, session_id, role, tool_name, content, tool_calls, timestamp FROM messages WHERE id > ? AND ("
+                    "(role='assistant' AND (content LIKE '%MEDIA:%' OR content LIKE '%::preview{%' "
+                    f"OR tool_calls LIKE '%desktop\\_preview%' ESCAPE '\\')) OR (role='tool' AND tool_name IN ({tools}))) ORDER BY id",
+                    (after, *ARTIFACT_TOOL_NAMES),
+                )
+                while rows := cur.fetchmany(2000):
+                    yield from (ArtifactRow(*row) for row in rows)
+
     def has_any_message(self) -> bool:
         holder = self._store.holder()
         with _refusals(holder):
@@ -822,8 +884,8 @@ class SQLiteMessageRepository:
                 while rows := cur.fetchmany(2000):
                     yield from ((content, api_content) for content, api_content in rows)
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._store.holder().transcript_read_snapshot()
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._store.holder().transcript_read_snapshot(pinned_only=pinned_only)
 
     def display_index_complete(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

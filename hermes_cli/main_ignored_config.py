@@ -1,4 +1,4 @@
-"""The ``hermes`` commands that run while ``--ignore-user-config`` (or ``--safe-mode``) is on.
+"""The ``pantheon`` commands that run while ``--ignore-user-config`` (or ``--safe-mode``) is on.
 
 Such a run's loaders serve the defaults (and any managed settings; a frozen worker session keeps
 its own snapshot) and Hermes refuses its own config writes, so a command that changes settings

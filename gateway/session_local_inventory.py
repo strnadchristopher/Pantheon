@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from persistence.core.answering import awaited_task, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -147,19 +148,12 @@ def _unknown_toolsets(enabled, config):
 def _cli_skills():
     """``hermes_cli.banner.get_available_skills`` as main's classic CLI computed it: ``cmd_chat`` pins
     ``HERMES_KANBAN_BOARD`` before HermesCLI starts, so ``environments: [kanban]`` skills are offered.
-    The owner never sets that env; the kanban relevance is scoped to this scan (a ContextVar) and the
-    catalog cache entry it would poison is restored, so other surfaces keep their own view."""
+    The owner never sets that env; the kanban relevance is scoped to this scan (a ContextVar, which the
+    catalog cache keys on), so other surfaces keep their own view."""
     from tools import skills_tool
     from tools.kanban_toolset_context import scoped_kanban_toolset_selection
-    key = ("filtered", False)
-    saved = skills_tool._SKILLS_CACHE.pop(key, None)
-    try:
-        with scoped_kanban_toolset_selection(["kanban"]):
-            found = skills_tool.find_all_skills()
-    finally:
-        skills_tool._SKILLS_CACHE.pop(key, None)
-        if saved is not None:
-            skills_tool._SKILLS_CACHE[key] = saved
+    with scoped_kanban_toolset_selection(["kanban"]):
+        found = skills_tool.find_all_skills()
     grouped: dict[str, list[str]] = {}
     for skill in found:
         grouped.setdefault(skill.get("category") or "general", []).append(skill["name"])
@@ -378,7 +372,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
 
         async def _build():
             try:
-                result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
+                result = await to_thread(session_inventory, authority, policy, agent, cwd)
                 post_key = _inventory_cache_key(authority, policy, agent, cwd)
                 if post_key == key or not schemas_loaded_before:
                     cache[post_key] = (time.monotonic(), _clone_inventory(result))
@@ -390,7 +384,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
                 if inflight.get(key) is task:
                     inflight.pop(key, None)
 
-        task = loop.create_task(_build())
+        task = loop.create_task(awaited_task(_build()))
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
     return _clone_inventory(await asyncio.shield(task)), False
@@ -425,9 +419,8 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, include
                 k: v for k, v in raw.items()
                 if k != 'launch_request' and v is not None
             }
-            slim.setdefault('desktop_protocol', raw.get('desktop_protocol', 'hermes-gateway-v1'))
             return slim
-        return await asyncio.to_thread(_read_slim_info)
+        return await to_thread(_read_slim_info)
     policy = policy_for_source(authority.runner, live.source)
     agent = authority.agent(ref)
 
@@ -439,7 +432,7 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, include
                 raise AuthorityRefusal('not_found') from None
             raise
 
-    info, usage = await asyncio.to_thread(_read_local_and_usage)
+    info, usage = await to_thread(_read_local_and_usage)
     cwd = info.get("cwd")
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
     inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s)

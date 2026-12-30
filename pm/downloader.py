@@ -55,6 +55,9 @@ _UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) hermes-pm/1.0", "Accept-En
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CHUNK = 1 << 20  # read/write block, also the minimum range size
 _CHECKPOINT_SECONDS = 5.0
+# A range still running this long, and three times longer than half its peers
+# needed, sits on a bad connection: a trickle never trips the stall timeout.
+_STRAGGLER_SECONDS = 10.0
 # The largest npm-hosted artifact in pm/lock.json is ~25 MB (a pnpm executable).
 # Lock rows pin no size, so this ceiling is what keeps a plain-http mirror (or
 # whoever sits on its path) from filling the disk before the hash check runs.
@@ -564,8 +567,9 @@ class Download:
         with part.open("r+b" if covered else "w+b") as stream:
             stream.truncate(remote.total)
         while True:
-            gap_count = len(_missing(remote.total, covered)) if covered else (remote.total + _CHUNK - 1) // _CHUNK
-            connections = max(1, min(self.connections, gap_count))
+            missing = remote.total - sum(end - start for start, end in covered)
+            connections = max(1, min(self.connections, (missing + _CHUNK - 1) // _CHUNK))
+            before = missing
             covered, errors = self._ranged_attempt(source, remote, part, covered, connections, tick)
             protocol_error = next((error for error in errors if isinstance(error, _RangeError)), None)
             if protocol_error is not None:
@@ -589,6 +593,8 @@ class Download:
                 raise next((error for error in errors if not is_transient(error)), errors[0])
             written = self._durable_done
             if written != remote.total:
+                if remote.total - written < before:
+                    continue  # a straggler was dropped; its rest gets fresh connections
                 raise http.client.IncompleteRead(b"", remote.total - written)
             return written
 
@@ -630,11 +636,17 @@ class Download:
             count = max(1, min(connections, (remote.total + _CHUNK - 1) // _CHUNK))
             ranges = [(index * remote.total // count, (index + 1) * remote.total // count)
                       for index in range(count)]
+        else:
+            step = max(_CHUNK, -(-sum(end - start for start, end in ranges) // connections))
+            ranges = [(at, min(at + step, end)) for start, end in ranges for at in range(start, end, step)]
         lock = threading.Lock()
         errors: list[Exception] = []
         stop = threading.Event()
         updated = threading.Event()
         pending = len(ranges)
+        began = time.monotonic()
+        half_done: float | None = None
+        straggling = False
         covered = list(covered)
         reported = list(covered)
         checkpointed = list(covered)
@@ -646,18 +658,21 @@ class Download:
                 updated.set()
 
         def worker(start: int, end: int) -> None:
-            nonlocal pending
+            nonlocal pending, half_done
             try:
                 self._read_range(source, remote, part, start, end, stop, record)
             except Exception as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
                 with lock:
-                    errors.append(exc)
+                    if not (straggling and is_transient(exc)):
+                        errors.append(exc)
                 stop.set()
             finally:
                 with lock:
                     pending -= 1
+                    if half_done is None and pending <= len(ranges) // 2:
+                        half_done = time.monotonic() - began
                     updated.set()
 
         with ThreadPoolExecutor(max_workers=connections, thread_name_prefix="hermes-download") as pool:
@@ -670,7 +685,11 @@ class Download:
                     snapshot = list(covered)
                     finished = pending == 0
                     updated.clear()
-                now = time.monotonic()
+                    now = time.monotonic()
+                    if (not finished and not stop.is_set() and half_done is not None and len(ranges) > 1
+                            and now - began > max(_STRAGGLER_SECONDS, 3 * half_done)):
+                        straggling = True
+                        stop.set()
                 if now >= next_checkpoint:
                     if snapshot != checkpointed:
                         try:

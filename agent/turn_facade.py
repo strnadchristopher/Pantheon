@@ -9,7 +9,7 @@ import logging
 import uuid
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from typing import Any, Dict, Generator, Iterator, List, Optional
+from typing import Any, Generator, Iterator, List, Optional
 
 from agent.activity_workspace import observe_workspace
 from agent.lazy_forward import forward as _forward
@@ -46,6 +46,7 @@ class TurnFacadeMixin:
         persist_user_timestamp: Optional[float]=None, persist_user_display_kind: Optional[str]=None,
         persist_user_display_metadata: Optional[dict[str, Any]]=None,
         persist_user_platform_id: Optional[str]=None, moa_config: Optional[dict[str, Any]]=None,
+        persist_user_message_uid: Optional[str]=None,
         turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
@@ -184,6 +185,7 @@ class TurnFacadeMixin:
                         persist_user_display_kind=persist_user_display_kind,
                         persist_user_display_metadata=persist_user_display_metadata,
                         persist_user_platform_id=persist_user_platform_id, moa_config=moa_config,
+                        persist_user_message_uid=persist_user_message_uid,
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,

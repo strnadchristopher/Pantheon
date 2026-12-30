@@ -46,7 +46,14 @@ def db(tmp_path):
 
 
 class TestTryWalCheckpointPassive:
-    """_try_wal_checkpoint() should use PASSIVE mode for periodic use."""
+    """_try_wal_checkpoint() should use PASSIVE mode for periodic use, on the writer's connection (here) and on
+    the group flush's own one (``test_group_flush.py``)."""
+
+    @pytest.fixture(autouse=True)
+    def _writer_checkpoints(self, db):
+        if db._group_flush is not None:
+            db._group_flush.close()
+            db._group_flush = None
 
     def test_checkpoint_uses_passive_mode(self, db):
         """PASSIVE checkpoint does not require exclusive lock: safe for large DBs."""

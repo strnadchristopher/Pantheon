@@ -10,6 +10,8 @@ pub trait Method: Serialize {
     const HTTP_POST: bool = false;
     /// A scoped write the transports allow by route (`/api/tools/toolsets/stt/provider`).
     const HTTP_PUT: bool = false;
+    /// Settings → Credentials removes an API key (`/api/env`), allowed the same way.
+    const HTTP_DELETE: bool = false;
     type Reply: DeserializeOwned;
 }
 
@@ -30,6 +32,12 @@ pub struct TurnFailure {
     pub sentence: String,
     #[serde(default)]
     pub alternatives: Vec<RetryRoute>,
+    /// `compaction_held`: how large the held send is (`error_surface.tokens`).
+    #[serde(default)]
+    pub tokens: Option<u64>,
+    /// The gateway holds this chat (`usage_hold`): its card replaces the retry offer.
+    #[serde(default)]
+    pub usage_hold_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -44,21 +52,61 @@ pub struct RetryReceipt {
     pub admission_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UsageHoldRead {
+    pub hold: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UsageHoldChoice {
+    pub outcome: String,
+    pub hold: Value,
+}
+
+method!(ReadUsageHold, "usage_hold.get", UsageHoldRead, {
+    pub session_id: String,
+});
+
+method!(ChooseUsageHold, "usage_hold.choose", UsageHoldChoice, {
+    pub session_id: String,
+    pub hold_id: String,
+    pub option_id: String,
+    pub expected_state: String,
+    pub request_id: String,
+});
+
 method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
     pub session_id: String,
     pub route: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    pub request_id: String
+    pub request_id: String,
+    /// A held cold send (`compaction_held`): `send` as it is, or `compact` again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cold_compaction: Option<&'static str>
 });
 
 method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });
+// The computer this connection may act on; sent only to a gateway that answered `device_bridge`.
+method!(DeclareDevice, "client.capabilities", Value, { pub device: Value });
 method!(Describe, "runtime.describe", Runtime, {});
 method!(SetupStatus, "setup.status", Readiness, {});
 method!(ReadApprovalMode, "config.get", ApprovalSetting, { pub key: ApprovalKey });
 method!(SetApprovalMode, "config.set", ApprovalSetting, {
     pub key: ApprovalKey,
     pub value: ApprovalMode,
+});
+method!(
+    ReadApprovalSettings,
+    "approvals.settings",
+    ApprovalSettings,
+    {}
+);
+method!(UpdateApprovalSettings, "approvals.settings.update", ApprovalSettings, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoke: Option<String>,
 });
 method!(ReadReasoning, "config.get", ReasoningSetting, { pub key: ReasoningKey });
 method!(ReadPromptCap, "config.get", PromptCap, { pub key: &'static str });
@@ -95,8 +143,7 @@ pub struct EngineAccess {
     pub auth: String,
     #[serde(default)]
     pub credentials: AccessCredentials,
-    /// `subscription` | `api_key` | `nous` (GPT-Live only): what the next native call bills;
-    /// `None` when none can start.
+    /// `subscription` | `api_key`: what the next native call bills; `None` when none can start.
     #[serde(default)]
     pub next: Option<String>,
 }
@@ -107,10 +154,6 @@ pub struct AccessCredentials {
     pub subscription: bool,
     #[serde(default)]
     pub api_key: bool,
-    /// GPT-Live only: a Nous account with paid access on the gateway profile. `None` from a
-    /// gateway or engine without a Nous route.
-    #[serde(default)]
-    pub nous: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,6 +415,8 @@ pub struct CleanupLastRun {
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
 pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
+/// `session.transcript`: a chat's stored rows by the page.
+pub const TRANSCRIPT_PAGES_CAPABILITY: &str = "session-transcript-v1";
 pub const COMPACT_WIRE_V2_CAPABILITY: &str = "compact-wire-v2";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
@@ -405,6 +450,9 @@ pub struct ActiveChats {
     pub revision: u64,
     #[serde(default)]
     pub sessions: Vec<SessionRow>,
+    /// Chats a person closed on any client and nobody opened since. Absent on older gateways.
+    #[serde(default)]
+    pub closed: Vec<String>,
 }
 
 method!(ReadActiveChats, "session.active_chats", ActiveChats, {});
@@ -457,6 +505,19 @@ method!(ResumeHome, "session.resume", Snapshot, {
     pub display_projection: bool,
     pub display_only: bool,
     pub include_inventory: bool,
+    /// The transcript is read apart, newest page first (`ReadTranscript`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_messages: bool,
+});
+// One page of a chat's stored rows, newest page first; `cursor` continues to older ones.
+method!(ReadTranscript, "session.transcript", TranscriptPage, {
+    pub session_id: String,
+    pub order: &'static str,
+    pub limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::conclave::View>,
 });
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
@@ -579,6 +640,9 @@ method!(Steer, "session.steer", SteerReply, {
     /// owner without the capability never sees the key.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// `durable-steer-v1` only: the steer is saved under this id, so a retry never steers twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
 });
 /// `{spoken: true, mode}`: `live` when a live voice already answered the user aloud.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -600,7 +664,11 @@ pub struct SteerReply {
     /// The text was steered; the attachments, with the same text, were queued as the next prompt.
     #[serde(default)]
     pub attachments_queued: bool,
+    /// `durable-steer-v1`: `steered`, or `next_turn` when the running turn could not take it.
+    #[serde(default)]
+    pub disposition: Option<String>,
 }
+pub const DURABLE_STEER_CAPABILITY: &str = "durable-steer-v1";
 pub const STEER_ATTACHMENTS_CAPABILITY: &str = "steer-attachments-v1";
 method!(StageImage, "image.attach_bytes", StagedImage, {
     pub session_id: String,
@@ -665,6 +733,11 @@ method!(Clarify, "clarify.respond", PromptAnswer, {
     pub prompt_id: String,
     pub answer: String,
 });
+method!(SettleMissed, "approval.missed", SettledMissed, {
+    pub session_id: String,
+    pub prompt_id: String,
+    pub action: &'static str,
+});
 method!(Inbox, "inbox.list", InboxPage, { pub limit: u32 });
 method!(ReadInbox, "inbox.read", ReadReceipt, { pub session_id: String, pub read: bool });
 
@@ -721,6 +794,23 @@ pub enum ApprovalMode {
 #[derive(Debug, Deserialize)]
 pub struct ApprovalSetting {
     pub value: ApprovalMode,
+}
+
+/// Settings → Approvals (`gateway/session_approval_settings.py`).
+#[derive(Debug, Deserialize)]
+pub struct ApprovalSettings {
+    pub mode: ApprovalMode,
+    pub timeout_s: u64,
+    #[serde(default)]
+    pub always_allowed: Vec<String>,
+    pub protected_files: bool,
+    #[serde(default)]
+    pub protected_extra: Vec<String>,
+    #[serde(default)]
+    pub started_with_yolo: bool,
+    /// Fields an administrator pinned: `mode`, `timeout_s`, `always_allowed`.
+    #[serde(default)]
+    pub managed: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -837,10 +927,16 @@ pub struct SessionRow {
     /// project, never listed as an ordinary chat.
     #[serde(default)]
     pub project_manager: Option<String>,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     /// `session_latest`: one plain line, the newest thing that happened (the running turn's
     /// action, else the newest message). Absent on older gateways.
     #[serde(default)]
     pub latest: Option<String>,
+    /// When the thread began, Unix seconds. Not every listing says.
+    #[serde(default)]
+    pub started_at: Option<f64>,
 }
 
 impl SessionRow {
@@ -851,8 +947,17 @@ impl SessionRow {
     }
 }
 
+/// A thread by its agent, where its project is already in view: `{agent} / {title}`. A thread
+/// from before agents had names is its title alone.
+pub fn thread_label(agent: Option<&str>, title: &str) -> String {
+    match agent.map(str::trim).filter(|agent| !agent.is_empty()) {
+        Some(agent) if !title.trim().is_empty() => format!("{agent} / {title}"),
+        _ => title.to_owned(),
+    }
+}
+
 /// A project as a session row or info carries it. `title` never contains
-/// the name; the client renders `{name} / {title}`.
+/// the name; the client renders `{name} / {agent} / {title}`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ProjectRef {
     pub id: String,
@@ -879,6 +984,12 @@ pub struct Project {
     pub instructions: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub auto_created: bool,
+    /// Its Project Manager's name. Absent on older gateways.
+    #[serde(default)]
+    pub manager_name: Option<String>,
+    /// `logo:<hash>` when the gateway keeps a logo for it; anything else is not a picture.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 impl Project {
@@ -927,6 +1038,28 @@ mod attachment_tests {
     use super::*;
 
     #[test]
+    fn an_agent_rides_beside_the_title_and_its_absence_leaves_the_title_alone() {
+        let row = |extra: &str| -> SessionRow {
+            serde_json::from_str(&format!(
+                r#"{{"session_id":"s","title":"Red sidebar","running":false{extra}}}"#
+            ))
+            .unwrap()
+        };
+        let named = row(r#","agent_name":"Greg""#);
+        assert_eq!(named.display_title(), "Red sidebar");
+        assert_eq!(
+            thread_label(named.agent_name.as_deref(), &named.title),
+            "Greg / Red sidebar"
+        );
+        for old in [row(""), row(r#","agent_name":null"#)] {
+            assert_eq!(
+                thread_label(old.agent_name.as_deref(), &old.title),
+                "Red sidebar"
+            );
+        }
+    }
+
+    #[test]
     fn submit_sends_attachments_only_when_present() {
         let mut submit = Submit {
             session_id: "s".into(),
@@ -949,6 +1082,29 @@ mod attachment_tests {
         assert_eq!(
             serde_json::to_value(&submit).unwrap()["attachments"],
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
+        );
+    }
+
+    #[test]
+    fn a_steer_carries_its_id_only_for_a_gateway_that_saves_it() {
+        let mut steer = Steer {
+            session_id: "s".into(),
+            execution_generation: 1,
+            text: "t".into(),
+            voice_aside: None,
+            attachments: Vec::new(),
+            submission_id: None,
+        };
+        assert!(
+            serde_json::to_value(&steer)
+                .unwrap()
+                .get("submission_id")
+                .is_none()
+        );
+        steer.submission_id = Some("stable".into());
+        assert_eq!(
+            serde_json::to_value(&steer).unwrap()["submission_id"],
+            "stable"
         );
     }
 
@@ -1164,6 +1320,8 @@ pub struct ActiveSessions {
 pub struct ActiveSession {
     pub session_key: String,
     pub activity: Option<ActivitySummary>,
+    #[serde(default)]
+    pub waiting_on: Option<crate::approvals::WaitKind>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1191,6 +1349,11 @@ pub struct Snapshot {
     pub pending: Vec<PendingAdmission>,
     #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
+    #[serde(default)]
+    pub missed_approval: Option<crate::approvals::Missed>,
+    /// The open usage hold, or null (`crate::usage_hold`).
+    #[serde(default)]
+    pub usage_hold: Value,
     pub info: SessionInfo,
     #[serde(default)]
     pub transcript_etag: Option<String>,
@@ -1204,6 +1367,35 @@ pub struct Snapshot {
     pub base_message_count: Option<usize>,
     #[serde(default)]
     pub base_display_count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptPage {
+    pub rows: Vec<TranscriptRow>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub reset: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptRow {
+    #[serde(default)]
+    row_kind: String,
+    #[serde(flatten)]
+    message: Message,
+}
+
+impl TranscriptPage {
+    /// The rows a resume would have sent: a compaction's summary is not one of them.
+    pub fn messages(self) -> Vec<Message> {
+        self.rows
+            .into_iter()
+            .filter(|row| row.row_kind != "compaction")
+            .map(|row| row.message)
+            .filter(|row| row.display_kind.as_deref() != Some("home_thread_boundary"))
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1267,6 +1459,9 @@ pub struct SessionInfo {
     /// folder project the cwd falls in) and is not read.
     #[serde(default)]
     pub session_project: Option<ProjectRef>,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     /// A subagent session's parent (only subagent sessions carry it) and that
     /// parent's title. Absent from older backends.
     #[serde(default)]
@@ -1277,6 +1472,11 @@ pub struct SessionInfo {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Message {
+    #[serde(default)]
+    pub audience: crate::conclave::View,
+    pub header: Option<crate::conclave::Header>,
+    #[serde(default, deserialize_with = "nullable_recipients")]
+    pub recipients: Vec<crate::conclave::Header>,
     pub row_id: Option<u64>,
     #[serde(default)]
     pub archived: bool,
@@ -1316,13 +1516,27 @@ pub struct Message {
     /// `compact-wire-v2`: index into `display_messages` carrying this assistant row's text.
     #[serde(default)]
     pub display_ref: Option<usize>,
+    /// When it came through, in Unix seconds. Display only.
+    #[serde(default, deserialize_with = "lenient_seconds")]
+    pub timestamp: Option<f64>,
     /// When a live `message.reaction` put a new reaction here (client only): it pops in once.
     #[serde(skip)]
     pub reacted_at: Option<std::time::Instant>,
 }
 
+fn nullable_recipients<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<crate::conclave::Header>, D::Error> {
+    Ok(Option::deserialize(de)?.unwrap_or_default())
+}
+
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
     Ok(Option::<Vec<Value>>::deserialize(de)?.unwrap_or_default())
+}
+
+/// Older rows carry other shapes here; a time that is not a number is no time.
+fn lenient_seconds<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error> {
+    Ok(Value::deserialize(de)?.as_f64())
 }
 
 impl Message {
@@ -1403,6 +1617,9 @@ impl Message {
 
     pub fn plain(role: &str, text: String) -> Self {
         Self {
+            audience: Default::default(),
+            header: None,
+            recipients: Vec::new(),
             row_id: None,
             archived: false,
             duration_s: None,
@@ -1426,6 +1643,7 @@ impl Message {
             original_text: None,
             enhanced: None,
             display_ref: None,
+            timestamp: None,
             reacted_at: None,
         }
     }
@@ -1440,6 +1658,8 @@ impl Message {
 #[derive(Clone, Debug, Deserialize)]
 pub struct PendingAdmission {
     pub input_id: String,
+    #[serde(default)]
+    pub audience: crate::conclave::View,
     pub text: String,
     pub status: String,
     /// Gateway admission provenance. None leaves legacy provenance unknown.
@@ -1447,9 +1667,21 @@ pub struct PendingAdmission {
     pub automation: Option<bool>,
     #[serde(default)]
     pub display_kind: Option<String>,
+    /// Listed `started` while the running turn may still hand it back to the queue.
+    #[serde(default)]
+    pub steering: bool,
 }
 
 impl PendingAdmission {
+    /// The person's prompt of a turn that has begun. Until that turn stores it, it is only here.
+    pub fn is_opening_prompt(&self) -> bool {
+        self.status == "started"
+            && !self.steering
+            && self.display_kind.is_none()
+            && self.is_human_input()
+            && !self.text.trim().is_empty()
+    }
+
     /// Presentation only: keep the full admission for execution and recovery.
     /// Both attach snapshots and live session.info updates deserialize this type.
     pub fn is_human_input(&self) -> bool {
@@ -1546,6 +1778,7 @@ mod pending_admission_tests {
             text: "Swap Paris for Rome.".into(),
             voice_aside,
             attachments: Vec::new(),
+            submission_id: None,
         };
         assert_eq!(
             serde_json::to_value(steer(Some(VoiceAside::LIVE))).unwrap()["voice_aside"],
@@ -1664,6 +1897,18 @@ pub struct PendingPrompt {
     pub question: Option<String>,
     #[serde(default)]
     pub multi_select: Option<bool>,
+    /// What an approval touches (full paths) and, in a few words, why it asks.
+    #[serde(default)]
+    pub targets: Option<Vec<String>>,
+    #[serde(default)]
+    pub why: Option<String>,
+    /// How long it waits; in a snapshot, `remaining_s` is what was left of that when read.
+    #[serde(default)]
+    pub timeout_s: Option<f64>,
+    #[serde(default)]
+    pub remaining_s: Option<f64>,
+    #[serde(skip, default = "std::time::Instant::now")]
+    pub received: std::time::Instant,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1700,6 +1945,11 @@ pub struct SessionRef {
 #[derive(Debug, Deserialize)]
 pub struct InterruptReply {
     pub execution_state: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SettledMissed {
+    pub status: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2283,12 +2533,33 @@ mod shared_home_tests {
             display_projection: true,
             display_only: true,
             include_inventory: false,
+            omit_messages: false,
         };
         assert_eq!(ResumeHome::NAME, "session.resume");
         let value = serde_json::to_value(request).unwrap();
         assert_eq!(value["home"], true);
         assert_eq!(value["session_id"], "old-local-home");
         assert!(value.get("request_id").is_none());
+        // An owner without paged transcripts gets the request it always did.
+        assert!(value.get("omit_messages").is_none());
+    }
+
+    #[test]
+    fn a_transcript_page_keeps_the_rows_a_resume_would_have_sent() {
+        let page: TranscriptPage = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "available": true, "next_cursor": "older",
+            "rows": [
+                {"row_id": 1, "row_kind": "compaction", "role": "user", "content": "summary"},
+                {"row_id": 2, "row_kind": "message", "role": "user", "content": "hi"},
+                {"row_id": 3, "role": "assistant", "content": "", "display_kind": "home_thread_boundary"},
+                {"row_id": 4, "role": "assistant", "content": "hello"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(page.next_cursor.as_deref(), Some("older"));
+        assert!(!page.reset);
+        let ids: Vec<_> = page.messages().iter().map(|row| row.row_id).collect();
+        assert_eq!(ids, [Some(2), Some(4)]);
     }
 
     #[test]

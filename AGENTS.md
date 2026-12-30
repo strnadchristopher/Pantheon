@@ -2,6 +2,20 @@
 
 **Never give up on the right solution.**
 
+## North star: simplicity
+
+Trim the fat and silence the noise. Let the models handle annoying state problems for the user. Keep the frontend lean. Most of all, the agent gets the job done and never leaves the user hanging.
+
+Before adding UI, ask:
+
+1. Can the agent handle this so the user never has to see it?
+2. Can it go in the chat?
+3. Is it already on screen somewhere?
+
+Add UI only when all three answers are no, and then add the smallest version.
+
+## Principles
+
 - Preserve the cached conversation prefix. Compression is the intentional cache break. Defer slash commands that change the prompt to the next session unless the user opts in with `--now`.
 - Start with the smallest extension point that solves a real consumer's problem. Every core model tool costs tokens on every call. Prefer an existing tool, a skill, or a plugin before adding core surface.
 - Confirm the failing line and intended behavior on beta before calling something a bug. Read the history with `git log -p -S` and check sibling paths.
@@ -17,6 +31,8 @@
 - Keep narrow fixes reviewable and prove each regression test fails on the base.
 
 ## Where to work
+
+Find the code first: `scripts/where --in <area> "the words of the request"`. Leave out `--in` if you don't know the area. Results are hints: read the source before editing.
 
 Read the nearest `AGENTS.md` before editing.
 

@@ -22,6 +22,23 @@ def wheel(window, count, up=True):
         time.sleep(.03)
 
 
+def open_stored(window, sid):
+    """Chats made by earlier journeys can push the row under the status bar."""
+    wheel(window, 100)
+    for _ in range(40):
+        frame = window.read()
+        row = frame['anchors'].get('stored:' + sid)
+        if row and apply_rect(row)[3] <= window.runner.contract['viewports']['wide'][1] - 60:
+            break
+        wheel(window, 1, up=False)
+        time.sleep(.1)
+    window.click('stored:' + sid)
+
+
+def open_polish(window):
+    open_stored(window, 'transcript-polish')
+
+
 def scroll_under_top(window):
     left, top, right, bottom = apply_rect(window.read()['anchors']['chat'])
     window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
@@ -37,8 +54,7 @@ def scroll_under_top(window):
 
 def code_wrap_journey(window, out):
     window.ids.move_in_client(window.window, 150, 400)
-    wheel(window, 85)
-    window.click('stored:transcript-polish')
+    open_polish(window)
     window.wait(lambda f: 'code' in f['anchors'], 'PowerShell block missing')
     window.runner.contract['viewports']['shell-760'] = [760, 720]
     for view in ('wide', 'shell-760'):
@@ -66,8 +82,7 @@ def code_wrap_journey(window, out):
 
 def transcript_journey(window, out):
     window.ids.move_in_client(window.window, 150, 400)
-    wheel(window, 85)
-    window.click('stored:transcript-polish')
+    open_polish(window)
     window.wait(lambda f: len(f['state']['messages']) == 27, 'transcript fixture did not load')
     time.sleep(.3)
     frame = window.read()
@@ -88,17 +103,16 @@ def transcript_journey(window, out):
     window.wait(lambda f: 'code-copied' not in f['anchors'], 'copy checkmark did not reset')
     window.png(out / 'transcript-code-copy.png')
 
-    window.click('code-artifacts/25-2048')
-    window.wait(lambda f: 'rightbar-item-0' in f['anchors'], 'code mention did not open Artifacts')
-    window.png(out / 'integration-transcript-artifacts.png')
-    window.click('rightbar-close')
-    time.sleep(.3)
+    window.click('code-view/25-2048')
+    window.wait(lambda f: 'file-viewer-text' in f['anchors'], 'the code block did not open in the viewer')
+    window.png(out / 'integration-transcript-code-viewer.png')
+    window.click('file-viewer-close')
+    window.wait(lambda f: 'file-viewer' not in f['anchors'], 'the viewer did not close')
     window.click('transcript-text/25-0', from_edge=(20, 8))
-    window.wait(lambda f: 'rightbar-artifacts' in f['anchors'] and 'rightbar-item-0' in f['anchors'],
-                'local file link did not open Artifacts')
+    window.wait(lambda f: 'file-viewer' in f['anchors'], 'local file link did not open the viewer')
     window.png(out / 'integration-transcript-file-link.png')
-    window.click('rightbar-close')
-    time.sleep(.3)
+    window.click('file-viewer-close')
+    window.wait(lambda f: 'file-viewer' not in f['anchors'], 'the viewer did not close')
 
     frame = window.read()
     p = apply_rect(frame['anchors']['transcript-text/25-1024'])

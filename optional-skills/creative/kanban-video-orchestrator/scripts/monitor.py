@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Monitor a running video-production kanban. Polls `hermes kanban list` and
-`events` for a tenant and surfaces issues (stuck tasks, missing heartbeats,
-repeated retries, dependency deadlocks).
+Monitor a running video-production kanban. Polls `pantheon kanban list` and
+`show` for a tenant and surfaces issues (stuck tasks, missing heartbeats,
+overlong runs, repeated failures).
 
 Usage:
     monitor.py --tenant <project-slug> [--interval 30]
@@ -23,11 +23,16 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
+
+# Workers heartbeat at most once a minute, so two minutes of silence is a missed beat.
+HEARTBEAT_LIMIT_S = 120
+FAILED_OUTCOMES = {"crashed", "gave_up", "reclaimed", "spawn_failed", "stale", "timed_out"}
 
 
-def hermes_available() -> bool:
-    return shutil.which("hermes") is not None
+def cli_name() -> str | None:
+    """The installed command: ``pantheon``, or its ``hermes`` alias on an older install."""
+    return next((name for name in ("pantheon", "hermes") if shutil.which(name)), None)
 
 
 def kanban_list(tenant: str) -> list[dict]:
@@ -35,16 +40,16 @@ def kanban_list(tenant: str) -> list[dict]:
     output isn't supported by the installed hermes CLI."""
     try:
         out = subprocess.run(
-            ["hermes", "kanban", "list", "--tenant", tenant, "--json"],
+            [cli_name() or "pantheon", "kanban", "list", "--tenant", tenant, "--json"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False,
         )
         if out.returncode == 0 and out.stdout.strip().startswith("["):
             return json.loads(out.stdout)
     except (FileNotFoundError, json.JSONDecodeError):
         pass
-    # Fallback: textual parse of `hermes kanban list`
+    # Fallback: textual parse of `pantheon kanban list`
     out = subprocess.run(
-        ["hermes", "kanban", "list", "--tenant", tenant],
+        [cli_name() or "pantheon", "kanban", "list", "--tenant", tenant],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False,
     )
     rows = []
@@ -59,16 +64,13 @@ def kanban_list(tenant: str) -> list[dict]:
                 "status": parts[1] if len(parts) > 1 else "?",
                 "assignee": parts[2] if len(parts) > 2 else "?",
                 "title": " ".join(parts[3:]) if len(parts) > 3 else "",
-                "started_at": None,
-                "heartbeat_at": None,
-                "max_runtime_s": None,
             })
     return rows
 
 
 def kanban_show(task_id: str) -> dict | None:
     out = subprocess.run(
-        ["hermes", "kanban", "show", task_id, "--json"],
+        [cli_name() or "pantheon", "kanban", "show", task_id, "--json"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False,
     )
     if out.returncode != 0:
@@ -80,53 +82,38 @@ def kanban_show(task_id: str) -> dict | None:
 
 
 def detect_issues(tasks: list[dict]) -> list[str]:
-    """Return a list of issue strings, one per concern."""
-    now = datetime.now()
+    """Return a list of issue strings, one per concern.
+
+    `kanban list` has no heartbeat or retry data, so each task that has started
+    is looked up with `kanban show`. All timestamps are epoch seconds."""
+    now = time.time()
     issues: list[str] = []
-    by_status = defaultdict(list)
     for t in tasks:
-        by_status[t.get("status", "?")].append(t)
+        status = str(t.get("status", "")).lower()
+        if status in ("done", "archived") or not (status == "running" or t.get("started_at")):
+            continue
+        detail = kanban_show(t["id"])
+        if not detail:
+            continue
+        who = f"{t['id']} ({t.get('assignee') or '?'})"
+        runs = detail.get("runs") or []
 
-    # Stuck tasks: RUNNING with no heartbeat in 2 min
-    for t in by_status.get("running", []) + by_status.get("RUNNING", []):
-        hb = t.get("heartbeat_at")
-        if not hb:
-            continue
-        try:
-            hb_dt = datetime.fromisoformat(str(hb).rstrip("Z"))
-        except ValueError:
-            continue
-        if now - hb_dt > timedelta(minutes=2):
-            issues.append(
-                f"STUCK: {t['id']} ({t.get('assignee', '?')}) — "
-                f"no heartbeat in {(now - hb_dt).total_seconds():.0f}s"
-            )
+        # `started_at` on the task is its first ever start; the cap applies to the current run
+        run = next((r for r in reversed(runs) if not r.get("ended_at")), None)
+        if status == "running" and run:
+            started = run["started_at"]
+            beats = [e["created_at"] for e in detail.get("events") or []
+                     if e.get("kind") == "heartbeat" and e.get("run_id") == run["id"]]
+            silent = now - max(beats, default=started)
+            if silent > HEARTBEAT_LIMIT_S:
+                issues.append(f"STUCK: {who} — no heartbeat in {silent:.0f}s")
+            max_rt = (detail.get("task") or {}).get("max_runtime_seconds")
+            if max_rt and now - started > max_rt:
+                issues.append(f"OVERTIME: {who} — running {now - started:.0f}s, cap was {max_rt}s")
 
-    # Tasks exceeding max_runtime
-    for t in by_status.get("running", []) + by_status.get("RUNNING", []):
-        started = t.get("started_at")
-        max_rt = t.get("max_runtime_s")
-        if not started or not max_rt:
-            continue
-        try:
-            started_dt = datetime.fromisoformat(str(started).rstrip("Z"))
-        except ValueError:
-            continue
-        elapsed = (now - started_dt).total_seconds()
-        if elapsed > max_rt:
-            issues.append(
-                f"OVERTIME: {t['id']} ({t.get('assignee', '?')}) — "
-                f"running {elapsed:.0f}s, cap was {max_rt}s"
-            )
-
-    # Repeated retries
-    for t in tasks:
-        retries = t.get("retries", 0)
-        if retries and retries >= 2:
-            issues.append(
-                f"FLAPPING: {t['id']} ({t.get('assignee', '?')}) — "
-                f"retried {retries}× — fix root cause before next run"
-            )
+        failed = sum(r.get("outcome") in FAILED_OUTCOMES for r in runs)
+        if failed >= 2:
+            issues.append(f"FLAPPING: {who} — {failed} failed runs — fix root cause before next run")
 
     return issues
 
@@ -171,8 +158,8 @@ def main():
                     help="Print one snapshot and exit (no polling loop)")
     args = ap.parse_args()
 
-    if not hermes_available():
-        print("ERROR: 'hermes' CLI not found in PATH", file=sys.stderr)
+    if cli_name() is None:
+        print("ERROR: 'pantheon' CLI not found in PATH", file=sys.stderr)
         sys.exit(1)
 
     if args.once:

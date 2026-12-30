@@ -4,11 +4,14 @@
 //! catches up, and a refusal reverts with a quiet note on the row.
 use super::{Operation, Workspace};
 use crate::editor::Editor;
-use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, Point, Window};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle, Window,
+};
 pub(crate) use hermes_desktop_gpui::wire::Project;
 use hermes_desktop_gpui::{
     gateway::Reply,
-    wire::{ListProjects, Method, ProjectPage, ProjectRef, SessionRow},
+    project_board::short as short_reason,
+    wire::{ActivityState, ListProjects, Method, ProjectPage, ProjectRef, SessionRow},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +184,7 @@ impl RowChange {
 
 pub(crate) enum PantheonOp {
     Projects,
+    Logo(super::project_logo::LogoOp),
     Palette,
     Helper,
     HelperSet {
@@ -245,6 +249,7 @@ impl RowEdit {
 pub(crate) struct RowView {
     pub title: String,
     pub project: Option<ProjectRef>,
+    pub agent: Option<String>,
     pub pinned: bool,
     /// The row has activity nobody has seen. True when the backend can't say.
     pub unread: bool,
@@ -256,6 +261,8 @@ pub(crate) struct RowView {
 pub(crate) enum MenuPage {
     Main,
     Projects,
+    /// A project's own menu: `RowMenu::sid` is the project's id.
+    Project,
 }
 
 pub(crate) struct RowMenu {
@@ -389,12 +396,30 @@ pub(crate) struct Pantheon {
     pub undo_focus: Option<FocusHandle>,
     pub editing: Option<ProjectEdit>,
     pub project_note: Option<String>,
+    pub projects_place: ProjectsPlace,
+    pub logos: super::project_logo::Logos,
     save_token: u64,
     /// Live `prompt.enhanced` texts by what was typed, until history carries them.
     pub enhanced: BTreeMap<String, String>,
     /// Transcript rows whose sent text is unfolded.
     pub enhanced_open: BTreeSet<(u64, usize)>,
     token: u64,
+}
+
+/// Where Projects sits in the Chats settings, which start above it.
+pub(crate) struct ProjectsPlace {
+    pub scroll: ScrollHandle,
+    pub anchor: ScrollAnchor,
+}
+
+impl Default for ProjectsPlace {
+    fn default() -> Self {
+        let scroll = ScrollHandle::new();
+        Self {
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+        }
+    }
 }
 
 impl Pantheon {
@@ -471,6 +496,7 @@ pub(crate) fn row_view(row: &SessionRow, edit: Option<&RowEdit>, read_locally: b
         project: edit
             .and_then(|edit| edit.project.clone())
             .unwrap_or_else(|| row.project.clone()),
+        agent: row.agent_name.clone(),
         pinned: edit
             .and_then(|edit| edit.pinned)
             .unwrap_or(row.pinned == Some(true)),
@@ -491,12 +517,7 @@ impl Workspace {
 
     /// After `runtime.describe`: learn whether this backend speaks round 5.
     pub(crate) fn mark_pantheon_supported(&mut self) {
-        self.pantheon.supported = self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|capability| capability == CAPABILITY)
-        });
+        self.pantheon.supported = self.has_capability(CAPABILITY);
     }
 
     pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
@@ -581,6 +602,21 @@ impl Workspace {
         }
     }
 
+    /// What a chat is doing now: its live activity, else what the listed page said. The row's dot
+    /// and its group both read this, so a chat with a live dot never sits under Done.
+    pub(crate) fn row_activity(&self, row: &SessionRow) -> ActivityState {
+        let sid = super::shell_state::session_id(row);
+        self.activity
+            .get(&sid)
+            .map(|(activity, _)| activity.summary.state)
+            .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
+            .unwrap_or(if row.running {
+                ActivityState::Working
+            } else {
+                ActivityState::Idle
+            })
+    }
+
     /// What a chat row shows right now.
     pub(crate) fn row_view(&self, row: &SessionRow) -> RowView {
         let sid = super::shell_state::session_id(row);
@@ -636,6 +672,16 @@ impl Workspace {
         })
     }
 
+    /// The agent who owns a tile's thread: its row's, else the session info's.
+    pub(crate) fn tile_agent(&self, tile: &super::Tile) -> Option<String> {
+        let sid = tile.stored.as_deref()?;
+        self.rows
+            .iter()
+            .find(|row| super::shell_state::session_id(row) == sid || row.session_id == sid)
+            .and_then(|row| row.agent_name.clone())
+            .or_else(|| tile.session.as_ref()?.info.agent_name.clone())
+    }
+
     /// The chat's name as rows show it (edits included), for headers.
     pub(crate) fn tile_title(&self, tile: &super::Tile) -> String {
         if self.is_home(tile) {
@@ -669,15 +715,16 @@ impl Workspace {
     }
 
     /// Chats on screen: every tile, or only the fullscreen one.
-    fn visible_chats(&self) -> Vec<String> {
+    pub(super) fn visible_chats(&self) -> Vec<String> {
         self.tabs
             .iter()
+            // Conclave shows a different audience. It does not read main-chat notices or marks.
+            .filter(|tile| !tile.showing_conclave())
             .filter(|tile| {
                 if self.board_open() {
                     self.boards.shown == Some(tile.key)
                 } else {
-                    !self.is_board_tile(tile.key)
-                        && self.fullscreen.is_none_or(|key| key == tile.key)
+                    !self.is_board_tile(tile.key) && !self.tile_hidden(tile.key)
                 }
             })
             .filter_map(|tile| tile.stored.clone())
@@ -763,6 +810,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_menu(sid, MenuPage::Main, position, window, cx);
+    }
+
+    /// A chat's menu, or a project's when `page` says so.
+    pub(crate) fn open_menu(
+        &mut self,
+        sid: String,
+        page: MenuPage,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_rename(cx);
         let focus = self
             .pantheon
@@ -772,7 +831,7 @@ impl Workspace {
         self.pantheon.menu = Some(RowMenu {
             sid,
             position,
-            page: MenuPage::Main,
+            page,
             index: 0,
         });
         focus.focus(window);
@@ -976,7 +1035,7 @@ impl Workspace {
     fn change_saved(&mut self, sid: &str, change: &RowChange, token: u64, cx: &mut Context<Self>) {
         match change {
             RowChange::Rename(title) => {
-                for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                     if super::shell_state::session_id(row) == sid || row.session_id == sid {
                         row.title = title.clone();
                     }
@@ -1003,7 +1062,8 @@ impl Workspace {
                 }
             }
             RowChange::Delete => {
-                self.history_rows
+                self.history
+                    .rows
                     .retain(|row| super::shell_state::session_id(row) != sid);
                 self.refresh_list(false, cx);
             }
@@ -1157,11 +1217,22 @@ impl Workspace {
         }
     }
 
-    fn deleted(&mut self, sid: &str) {
-        self.pantheon.sending_deletes.remove(sid);
-    }
-
     // --- projects in Settings -----------------------------------------------
+
+    /// Settings opened at Projects, scrolled into view.
+    pub(crate) fn show_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(super::Overlay::Appearance, window, cx);
+        self.settings_tab = 1;
+        // The anchor knows its place only once Settings has been drawn.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |app, window, cx| {
+                app.pantheon.projects_place.anchor.scroll_to(window, cx);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+                cx.notify();
+            });
+            cx.notify();
+        });
+    }
 
     pub(crate) fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pantheon.supported {
@@ -1188,6 +1259,8 @@ impl Workspace {
             color: color.clone(),
             instructions: None,
             auto_created: false,
+            manager_name: None,
+            icon: None,
         });
         self.pantheon.project_note = None;
         if !self.call(
@@ -1204,6 +1277,24 @@ impl Workspace {
             return;
         }
         self.open_project_editor(temp, window, cx);
+    }
+
+    /// Settings → Projects, with this project's editor open.
+    pub(crate) fn open_project_settings(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_project_settings(window, cx);
+        if self
+            .pantheon
+            .editing
+            .as_ref()
+            .is_none_or(|edit| edit.id != id)
+        {
+            self.open_project_editor(id, window, cx);
+        }
     }
 
     pub(crate) fn open_project_editor(
@@ -1507,6 +1598,22 @@ impl Workspace {
                     if let Some(project) = &project {
                         info.session_project = project.clone();
                     }
+                    // The gateway moved the chat to a seat that runs its model: the composer
+                    // follows, and says so once.
+                    if let Some(note) = text("route_notice") {
+                        if let Some(choice) = tile.draft_model.as_mut()
+                            && let (Some(model), Some(provider)) = (&info.model, &info.provider)
+                            && choice.model == *model
+                        {
+                            choice.provider = provider.clone();
+                        }
+                        tile.quiet_notice = Some(note.clone());
+                        tile.notice = Some(note);
+                    }
+                }
+                if payload.get("route_notice").is_some() {
+                    // A learned seat refusal changes which seats offer the model.
+                    self.warm_model_catalog(cx);
                 }
                 if let Some(title) = payload
                     .get("title")
@@ -1546,6 +1653,8 @@ impl Workspace {
                                 color: project.color.clone(),
                                 instructions: None,
                                 auto_created: true,
+                                manager_name: None,
+                                icon: None,
                             });
                         }
                         self.invalidate_projects(cx);
@@ -1632,6 +1741,7 @@ impl Workspace {
                     self.pantheon.projects.extend(pending);
                     self.pantheon.projects_loaded = true;
                     self.pantheon.projects_error = None;
+                    self.load_logos(cx);
                     if self.pantheon.project_refresh.recovered() {
                         self.load_projects(cx);
                     }
@@ -1644,6 +1754,7 @@ impl Workspace {
                     self.fail_projects(reason, transient, cx);
                 }
             },
+            PantheonOp::Logo(op) => self.finish_logo(op, reply),
             PantheonOp::Palette => {
                 if let Ok(palette) = reply.decode::<ProjectPalette>() {
                     self.pantheon.palette = palette
@@ -1751,7 +1862,7 @@ impl Workspace {
                     Ok(_) => {
                         self.invalidate_projects(cx);
                         // Its chats stay, without a project.
-                        for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                        for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                             if row.project.as_ref().is_some_and(|p| p.id == project.id) {
                                 row.project = None;
                             }
@@ -1785,7 +1896,7 @@ impl Workspace {
                         .get(&sid)
                         .is_some_and(|edit| edit.project_token == token);
                     if current {
-                        for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                        for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                             if super::shell_state::session_id(row) == sid || row.session_id == sid {
                                 row.project = answer.project.clone();
                             }
@@ -1916,7 +2027,7 @@ impl Workspace {
                 match reply.decode::<MutateRow>() {
                     Ok(_) => {
                         if change == RowChange::Delete {
-                            self.deleted(&sid);
+                            self.pantheon.sending_deletes.remove(&sid);
                         }
                         self.change_saved(&sid, &change, token, cx);
                     }
@@ -2006,22 +2117,22 @@ impl Workspace {
             "supported": pantheon.supported,
             "projects": pantheon.projects.iter().map(|p| serde_json::json!({
                 "id": p.id, "name": p.name, "color": p.color,
-                "instructions": p.instructions, "auto": p.auto_created})).collect::<Vec<_>>(),
+                "instructions": p.instructions, "auto": p.auto_created,
+                "icon": p.icon})).collect::<Vec<_>>(),
             "helper": pantheon.helper.as_ref().map(|h| serde_json::json!({
                 "provider": h.current.provider, "model": h.current.model,
                 "options": h.options.len()})),
             "rows": self.rows.iter().take(60).map(|row| {
                 let view = self.row_view(row);
                 let sid = super::shell_state::session_id(row);
-                let working = self.activity.get(&sid).map(|(activity, _)| activity.summary.state)
-                    .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
-                    .map_or(row.running, |state| state != hermes_desktop_gpui::wire::ActivityState::Idle);
-                serde_json::json!({"id": sid, "title": view.title,
+                let working = self.row_activity(row) != ActivityState::Idle;
+                serde_json::json!({"id": sid, "title": view.title, "agent": view.agent,
                     "project": view.project.map(|p| p.name), "pinned": view.pinned,
                     "unread": view.unread, "running": working})
             }).collect::<Vec<_>>(),
             "tiles": self.tabs.iter().map(|tile| serde_json::json!({
                 "sid": tile.stored, "title": self.tile_title(tile),
+                "agent": self.tile_agent(tile),
                 "project": self.tile_project(tile).map(|p| p.name)})).collect::<Vec<_>>(),
             "notes": pantheon.notes.iter().filter(|(_, (_, at))| at.elapsed() < NOTE_FOR)
                 .map(|(sid, (note, _))| (sid.clone(), note.clone())).collect::<BTreeMap<_, _>>(),
@@ -2032,6 +2143,7 @@ impl Workspace {
             "editingProject": pantheon.editing.as_ref().map(|e| e.id.clone()),
             "confirmDelete": pantheon.editing.as_ref().is_some_and(|e| e.confirm_delete),
             "projectNote": pantheon.project_note,
+            "logoNote": pantheon.logos.note(),
             "enhance": self.ui_settings.enhance_prompts,
             "enhanced": pantheon.enhanced.len(),
             "enhancedOpen": pantheon.enhanced_open.len(),
@@ -2057,20 +2169,6 @@ pub(crate) fn turns_changed(
         .keys()
         .chain(after.keys())
         .any(|sid| busy(before, sid) != busy(after, sid))
-}
-
-/// The first line of a refusal, short enough for a row note.
-fn short_reason(reason: &str) -> String {
-    let line = reason.lines().next().unwrap_or(reason).trim();
-    let mut short: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        short.push('…');
-    }
-    if short.is_empty() {
-        "refused".into()
-    } else {
-        short
-    }
 }
 
 fn next_project_name(projects: &[Project]) -> String {
@@ -2181,6 +2279,8 @@ mod tests {
             color: "#123456".into(),
             instructions: None,
             auto_created: true,
+            manager_name: None,
+            icon: None,
         });
         assert!(pantheon.colors().iter().any(|color| color == "#123456"));
     }
@@ -2228,6 +2328,8 @@ mod tests {
             color: String::new(),
             instructions: None,
             auto_created: false,
+            manager_name: None,
+            icon: None,
         });
         assert_eq!(next_project_name(&projects), "New project 2");
         assert_eq!(

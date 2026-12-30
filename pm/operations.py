@@ -307,22 +307,18 @@ def _ensure_generation(
     from pm.lock import _write
 
     inputs = _pinned_inputs(inputs)
-    selected_python = _selected_base_python
-
-    def identity(base_python: Path) -> str:
-        return _generation_identity(inputs, base_python)
 
     def current(base_python: Path | None) -> Path | None:
         if base_python is None:
             return None
         selected = _selection(root)
         python = environment_python(name, root=root)
-        if (selected.get("inputs") == identity(base_python) and python is not None
+        if (selected.get("inputs") == _generation_identity(inputs, base_python) and python is not None
                 and (executable is None or _tool(python, executable) is not None)):
             return python
         return None
 
-    existing = current(selected_python())
+    existing = current(_selected_base_python())
     if existing is not None:
         return existing
     if not explicit and not lazy_installs_allowed():
@@ -330,7 +326,7 @@ def _ensure_generation(
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".install.lock").open("a+b") as mutex:
         lock_fd(mutex.fileno(), wait=True)
-        base_python = selected_python()
+        base_python = _selected_base_python()
         existing = current(base_python)
         if existing is not None:
             return existing
@@ -348,7 +344,7 @@ def _ensure_generation(
             from pm.environments import flush_before_selecting
             flush_before_selecting()
             _write(root / "active.json", {"generation": generation.name,
-                                           "inputs": identity(base_python), **record})
+                                           "inputs": _generation_identity(inputs, base_python), **record})
         except BaseException:
             shutil.rmtree(long_root(generation), ignore_errors=True)
             raise

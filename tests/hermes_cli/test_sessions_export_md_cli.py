@@ -1,5 +1,7 @@
 import sys
 
+import pytest
+
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -86,3 +88,36 @@ def test_sessions_export_redact_scrubs_secrets(monkeypatch, tmp_path):
     assert secret not in text
     assert "api key:" in text
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("extra", [
+    ["--format", "md", "--session-id", "keep-me", "--delete-after-verified", "--yes"],
+    ["--format", "qmd", "--session-id", "keep-me"],
+    ["--format", "jsonl", "--session-id", "keep-me"],
+    ["--format", "html", "--session-id", "keep-me"],
+    ["--format", "trace", "--session-id", "keep-me", "--upload"],
+    ["--format", "trace", "--upload"],
+], ids=["md_delete", "qmd", "jsonl", "html", "trace_upload", "trace_upload_latest"])
+def test_sessions_export_dry_run_of_one_session_changes_nothing(monkeypatch, tmp_path, capsys, extra):
+    """--dry-run with --session-id only previews: no file, no upload, and never the verified delete."""
+    from agent import trace_upload
+    import hermes_cli.main as main_mod
+
+    uploads = []
+    monkeypatch.setattr(trace_upload, "upload_session_trace", lambda *a, **k: uploads.append(a))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "keep-me", "cli")
+        seed_messages(db, "keep-me", {"role": "user", "content": "still here"})
+    out = tmp_path / "exports"
+    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "export", *extra, "--dry-run", str(out)])
+
+    main_mod.main()
+
+    with open_persistence_reader(tmp_path / "state.db") as db:
+        assert db.sessions.get("keep-me") is not None
+    assert not out.exists()
+    assert uploads == []
+    printed = capsys.readouterr().out
+    assert "Would export session 'keep-me'" in printed
+    assert ("Would then delete 1 session(s): keep-me" in printed) == ("--delete-after-verified" in extra)

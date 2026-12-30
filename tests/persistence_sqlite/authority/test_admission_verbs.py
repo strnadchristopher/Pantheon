@@ -248,3 +248,22 @@ def test_every_read_is_one_read_context(seeded, verb):
         _READS[verb](store.admissions, v)
     assert counts == {"write": 0, "read": 1}
     assert dump(path) == before
+
+
+# ── recover ────────────────────────────────────────────────────────────────────
+
+
+def test_recover_reaches_the_tip_of_a_deep_compression_lineage(seeded):
+    """Real lineages run about 180 compressions deep: restart recovery requeues a steer left on the root of one."""
+    def deep(db, epoch):
+        v = _running(db, epoch)
+        parent = "s1"
+        for n in range(180):
+            db.store.sessions.end(parent, "compression")
+            db.create_session(f"s1-{n}", source="cli", parent_session_id=parent)
+            parent = f"s1-{n}"
+        return v
+    _path, store, v = seeded(deep)
+    epoch = store.runtime.begin_epoch(instance_id="replacement")
+    store.admissions.recover(epoch=epoch)
+    assert store.admissions.get(admission_id=v["second"]["admission_id"]).status == "queued"

@@ -19,7 +19,6 @@ export { type RunExternalProcess, useExternalProcess, withInkSuspended } from '.
 export { default as useInput } from './ink/hooks/use-input.js'
 export { useHasSelection, useSelection } from './ink/hooks/use-selection.js'
 export { default as useStdin } from './ink/hooks/use-stdin.js'
-export { useTabStatus } from './ink/hooks/use-tab-status.js'
 export { useTerminalFocus } from './ink/hooks/use-terminal-focus.js'
 export { useTerminalTitle } from './ink/hooks/use-terminal-title.js'
 export type { TerminalTitlePair } from './ink/hooks/use-terminal-title.js'

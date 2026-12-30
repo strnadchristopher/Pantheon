@@ -3,9 +3,12 @@
 use super::{ERRORS_TAB, UPDATES_TAB, button, column, muted, row};
 use crate::{
     probe,
+    scrollbar::Scrolls,
     shell_widgets::{section, segmented, switch},
     theme::{ArchieColors, Palette},
-    workspace::{Overlay, Workspace},
+    workspace::{
+        Overlay, Workspace, approval_settings::APPROVALS_TAB, credentials_ui::CREDENTIALS_TAB,
+    },
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -44,6 +47,17 @@ impl Workspace {
                 tile.remeasure();
             }
             // Cached views skip a plain redraw; this one rebuilds them all.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+
+    /// Applies the saved choice (also when the gateway's settings arrive). A name's avatar takes
+    /// room in its line, so transcripts are remeasured as for a text size.
+    pub(crate) fn sync_agent_avatars(&mut self, window: &mut Window) {
+        if hermes_desktop_gpui::ui_settings::set_agent_avatars(self.ui_settings.agent_avatars) {
+            for tile in self.tabs.iter().chain(self.closing.iter()) {
+                tile.remeasure();
+            }
             window.on_next_frame(|window, _| window.refresh());
         }
     }
@@ -128,25 +142,36 @@ impl Workspace {
                                     // Errors fills the pane; its list scrolls inside.
                                     .when(self.settings_tab == ERRORS_TAB, |column| column.h_full())
                                     .children(self.settings_rows(p, cx)),
-                            ),
+                            )
+                            .map(|content| {
+                                if self.settings_tab == 1 {
+                                    content.scrollbar_on(&self.pantheon.projects_place.scroll, p)
+                                } else {
+                                    content.scrollbar(p)
+                                }
+                            }),
                     ),
             )
     }
 
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut labels = vec![
-            "Appearance",
-            "Chats",
-            "Status bar",
-            "System",
-            "Voice",
-            "Updates",
-            "About",
+        // In the order shown; each tab keeps its own number.
+        let mut tabs = vec![
+            (0, "Appearance"),
+            (1, "Chats"),
+            (APPROVALS_TAB, "Approvals"),
+            (2, "Status bar"),
+            (3, "System"),
+            (4, "Voice"),
+            (CREDENTIALS_TAB, "Credentials"),
+            (UPDATES_TAB, "Updates"),
+            (6, "About"),
         ];
         if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
-            labels.push("Errors");
+            tabs.push((ERRORS_TAB, "Errors"));
         }
-        let count = labels.len();
+        let order: Vec<usize> = tabs.iter().map(|(index, _)| *index).collect();
+        let count = order.len();
         column()
             .flex_none()
             .w(px(184.))
@@ -154,7 +179,8 @@ impl Workspace {
             .gap(px(2.))
             .border_r_1()
             .border_color(p.hairline)
-            .children(labels.into_iter().enumerate().map(|(index, label)| {
+            .children(tabs.into_iter().enumerate().map(|(place, (index, label))| {
+                let order = order.clone();
                 let selected = index == self.settings_tab;
                 let errors = index == ERRORS_TAB;
                 button(("settings-tab", index), "", p)
@@ -197,12 +223,13 @@ impl Workspace {
                     }))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
                         let next = match event.keystroke.key.as_str() {
-                            "up" | "left" => super::step_cursor(index, -1, count),
-                            "down" | "right" => super::step_cursor(index, 1, count),
+                            "up" | "left" => super::step_cursor(place, -1, count),
+                            "down" | "right" => super::step_cursor(place, 1, count),
                             "home" => 0,
                             "end" => count - 1,
                             _ => return,
                         };
+                        let next = order[next];
                         app.settings_tab = next;
                         app.settings_focus[next].focus(w);
                         app.settings_tab_shown(cx);
@@ -277,6 +304,25 @@ impl Workspace {
                     );
                 }
                 rows.push(self.text_size_row(palette, cx));
+                rows.push(
+                    switch(
+                        "setting-agent-avatars",
+                        "Agent avatars",
+                        self.ui_settings.agent_avatars,
+                        palette,
+                    )
+                    .description("Show each agent's creature beside its name.")
+                    .probe(probe::region(&self.probe, "setting-agent-avatars", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.agent_avatars = !app.ui_settings.agent_avatars;
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                if self.ui_settings.agent_avatars {
+                    rows.extend(self.avatar_setting_rows(palette, cx));
+                }
                 // The heading, then the thumbnail grid.
                 wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));
@@ -410,10 +456,11 @@ impl Workspace {
                         self.ui_settings.composer_context_meter,
                         palette,
                     )
-                    .description("A small ring beside Live voice showing how full this chat's context window is.")
+                    .description("A small ring beside Live voice showing context use and quota.")
                     .probe(probe::region(&self.probe, "setting-composer-context", None))
                     .on_toggle(self.act(cx, |app, _, cx| {
-                        app.ui_settings.composer_context_meter = !app.ui_settings.composer_context_meter;
+                        app.ui_settings.composer_context_meter =
+                            !app.ui_settings.composer_context_meter;
                         app.save_ui_settings(cx);
                         cx.notify();
                     }))
@@ -457,6 +504,11 @@ impl Workspace {
                 rows.extend(self.board_settings_rows(palette, cx));
                 rows.extend(self.project_settings_rows(palette, cx));
             }
+            APPROVALS_TAB => {
+                rows.extend(self.approval_settings_rows(palette, cx));
+                rows.extend(self.user_device_rows(palette, cx));
+            }
+            CREDENTIALS_TAB => rows.extend(self.credential_rows(palette, cx)),
             2 => {
                 rows.extend(StatusItem::ALL.into_iter().map(|item| {
                     switch(
@@ -487,17 +539,6 @@ impl Workspace {
                         app.save_ui_settings(cx);
                         cx.notify();
                     }))
-                    .into_any_element(),
-                );
-                rows.push(
-                    muted(
-                        "Shows how full this chat's context window is, and what compacting keeps. \
-                         It is not your plan's usage quota.",
-                        palette,
-                    )
-                    .px(px(10.))
-                    .pb(px(6.))
-                    .text_size(px(12.))
                     .into_any_element(),
                 );
             }
@@ -581,7 +622,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// A tab that reads gateway settings loads them when it is shown.
     /// Open Settings on `tab` (or switch to it while Settings is open).
     pub(crate) fn show_settings_tab(
         &mut self,
@@ -598,7 +638,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A tab that reads gateway settings loads them when it is shown.
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        self.credentials.forget_secrets();
+        if self.settings_tab == CREDENTIALS_TAB {
+            self.load_credentials(cx);
+        }
+        if self.settings_tab == APPROVALS_TAB {
+            self.load_approval_settings(cx);
+        }
         if self.settings_tab == UPDATES_TAB {
             self.refresh_updates(cx);
             self.load_patch_notes(cx);
@@ -929,11 +977,5 @@ fn nav_row(id: &'static str, label: &'static str, palette: Palette) -> Stateful<
         .rounded(px(8.))
         .justify_between()
         .child(label)
-        .child(crate::theme::icon(
-            "chevron-right",
-            "›",
-            palette.muted,
-            14.,
-            true,
-        ))
+        .child(crate::theme::icon("chevron-right", palette.muted, 14.))
 }

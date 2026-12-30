@@ -5,9 +5,13 @@
 
 mod activity_rows;
 mod activity_ui;
+mod agent_avatar_ui;
+mod agent_message_ui;
 mod boot_recovery;
 mod brand;
 mod classic;
+#[cfg(any(feature = "click-to-source", debug_assertions))]
+mod click_to_source;
 mod composer_ui;
 mod discovery;
 mod editor;
@@ -22,13 +26,14 @@ mod plugin_images;
 mod portal_background;
 mod probe;
 mod release_status;
+mod scrollbar;
 mod shell_widgets;
 mod status_stack_ui;
+mod subagents_ui;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
 mod task_notice_ui;
 mod theme;
-mod thralls_ui;
 mod tiling_ui;
 mod transcript_media;
 mod transcript_selection;
@@ -93,7 +98,7 @@ impl DesktopAssets {
         let prepared = PORTAL_ICONS
             .iter()
             .map(|icon| format!("{icon}.svg"))
-            .chain(["default-orb.png", "usage-lattice.png"].map(str::to_owned))
+            .chain(["default-orb.png".to_owned()])
             .map(|name| std::fs::read(directory.join(&name)).map(|bytes| (name, bytes)))
             .collect::<std::io::Result<_>>()?;
         Ok(Self { prepared })
@@ -121,11 +126,7 @@ impl AssetSource for DesktopAssets {
                 if let Some(bytes) = self.prepared.get(path) {
                     return Ok(Some(Cow::Owned(bytes.clone())));
                 }
-                // Pantheon's own icon set (`icons.rs`), by name, and the
-                // painted window backdrops.
-                return Ok(icons::asset(path)
-                    .or_else(|| portal_background::backdrop_asset(path))
-                    .map(Cow::Borrowed));
+                return Ok(portal_background::backdrop_asset(path).map(Cow::Borrowed));
             }
         };
         Ok(Some(Cow::Borrowed(bytes)))
@@ -361,12 +362,17 @@ fn main() -> ExitCode {
             };
             editor::bind(cx, primary);
             ui::bind(cx, primary);
+            #[cfg(any(feature = "click-to-source", debug_assertions))]
+            click_to_source::install(cx);
             cx.on_action(|_: &ui::Quit, cx| cx.quit());
             cx.set_menus(vec![Menu {
                 name: brand::NAME.into(),
                 items: vec![MenuItem::action("Quit Pantheon", ui::Quit)],
             }]);
             editor::register_fonts(cx);
+            if let Some(probe) = &probe {
+                cx.set_global(scrollbar::Observer(probe.clone()));
+            }
             if cx.text_system().add_fonts(fonts).is_err() {
                 eprintln!("Hermes fonts could not be registered");
                 if portal_art {
@@ -409,9 +415,8 @@ fn main() -> ExitCode {
                     workspace.update(cx, |_, cx| {
                         cx.observe_window_activation(window, |app, window, cx| {
                             app.sync_routine_window(window, cx);
-                            if window.is_window_active() {
-                                app.refresh_right_sidebar(cx);
-                            } else {
+                            app.sync_notices(window, cx);
+                            if !window.is_window_active() {
                                 app.release_screen_input(cx);
                             }
                         })
@@ -421,7 +426,7 @@ fn main() -> ExitCode {
                         if let Some(Some(app)) = window.root::<Workspace>() {
                             app.update(cx, |app, cx| {
                                 app.end_voice(None);
-                                app.flush_workspace(cx);
+                                app.persist_workspace(cx);
                             });
                         }
                         true
@@ -448,7 +453,7 @@ fn main() -> ExitCode {
             cx.on_app_quit(move |cx| {
                 let _ = window.update(cx, |app, _, cx| {
                     app.end_voice(None);
-                    app.flush_workspace(cx);
+                    app.persist_workspace(cx);
                 });
                 std::future::ready(())
             })

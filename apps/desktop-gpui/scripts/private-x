@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Run a command that starts its own X server (headless Gamescope, Xwayland, Xvfb) where it cannot
+# see, claim, replace or delete the X displays of whoever is using this machine.
+#
+#   apps/desktop-gpui/scripts/private-x [--keep PATH]... -- COMMAND [ARG ...]
+#
+# An X server picks a free display from /tmp/.X<n>-lock, then unlinks and rebinds
+# /tmp/.X11-unix/X<n>. When the desktop's lock file is missing it takes the desktop's own display
+# and deletes its socket on exit. So the command gets an empty /tmp of its own. It also gets a
+# network namespace of its own, loopback only, because X listens on an abstract socket too, and
+# those belong to the network namespace rather than to /tmp.
+#
+# --keep PATH  a file or directory the command needs; bound back in when it lives under /tmp.
+#
+# Every script that starts Gamescope or Xwayland goes through here. Exit 97: the isolation did not
+# hold (or bwrap is missing) and the command was never started.
+set -euo pipefail
+binds=()
+while (($#)); do
+  case "$1" in
+    --keep)
+      path=$(realpath -- "${2:?--keep needs a path}"); shift 2
+      case "$path" in
+        /tmp | /tmp/.X*) echo "private-x: refusing to share $path with the command" >&2; exit 97 ;;
+        /tmp/*) binds+=(--bind "$path" "$path") ;;
+      esac ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+(($#)) || { echo "usage: private-x [--keep PATH]... -- COMMAND [ARG ...]" >&2; exit 2; }
+command -v bwrap >/dev/null || { echo "private-x: bwrap is not installed; not starting an X server in the real /tmp" >&2; exit 97; }
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+# Runs inside the sandbox, right before the command: nothing of any X display may be visible.
+guard=$(cat <<'EOF'
+seen=$(find /tmp/.X11-unix /tmp -maxdepth 1 \( -path '/tmp/.X11-unix/*' -o -name '.X*-lock' \); grep -o '@\?/tmp/\.X11-unix/.*' /proc/net/unix | sort -u)
+if [ ! -d /tmp/.X11-unix ] || [ ! -r /proc/net/unix ] || [ -n "$seen" ]; then
+  printf 'private-x: X DISPLAYS OF THIS MACHINE ARE VISIBLE TO THE JOURNEY. Not starting it.\n%s\n' "$seen" >&2
+  exit 97
+fi
+exec "$@"
+EOF
+)
+exec bwrap --die-with-parent --dev-bind / / --unshare-net --perms 1777 --tmpfs /tmp \
+  ${binds[@]+"${binds[@]}"} --perms 1777 --dir /tmp/.X11-unix -- bash -c "$guard" private-x "$@"

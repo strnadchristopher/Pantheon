@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from session_rules.voice_transcripts import without_voice_transcript
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -107,8 +108,10 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
                 else:
                     logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
                                  i, j - 1, len(tool_results))
-                i = j
-                continue
+            else:
+                cleaned.extend(agent_history[i:j])  # none of these results is interrupted: each was just parsed
+            i = j
+            continue
         if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
             logger.debug("Stripping orphan interrupted tool result from replay history")
         else:
@@ -237,7 +240,7 @@ def strip_stale_dangerous_confirmations(
             "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
             age, expiry_seconds, (msg.get("content") or "")[:80],
         )
-        redacted = dict(msg)
+        redacted = dict(without_voice_transcript(msg))  # the spoken words may hold the confirmation too
         redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
         # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
         drop_stale_api_content(redacted)

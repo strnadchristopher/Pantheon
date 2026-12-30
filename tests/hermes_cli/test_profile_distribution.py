@@ -242,7 +242,7 @@ class TestLooksLikeGitUrl:
 
         workdir = tmp_path / "work"
         workdir.mkdir()
-        staged, _provenance = _stage_source("https://example.invalid/demo.git", workdir)
+        staged, _provenance, _revision = _stage_source("https://example.invalid/demo.git", workdir)
 
         assert saw_read_only_objects == [True]
         assert not (staged / ".git").exists()
@@ -477,7 +477,7 @@ class TestUpdate:
 
     def test_an_owned_category_keeps_skills_the_installer_added_to_it(self, profile_env):
         """``distribution_owned: [skills/research/]`` owns the author's research skills, not the
-        category: ``hermes skills install`` and agent-created skills land in ``skills/<category>/``
+        category: ``pantheon skills install`` and agent-created skills land in ``skills/<category>/``
         too. The category was replaced wholesale, deleting them (the #25120 loss, still live for
         the explicit form the docs show)."""
         staged, plan = self._owned_category(profile_env, "rb")
@@ -691,7 +691,7 @@ class TestDescribe:
 
 
     def test_describe_missing_profile_raises(self, profile_env):
-        with pytest.raises(DistributionError, match="No profile named .*hermes profile list"):
+        with pytest.raises(DistributionError, match="No profile named .*pantheon profile list"):
             describe_distribution("nonexistent")
 
 

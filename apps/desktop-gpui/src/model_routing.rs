@@ -95,6 +95,28 @@ pub fn seat_matches(
             }))
 }
 
+/// The seat the gateway committed in place of a picked one. The gateway never runs a
+/// model on a seat whose plan refuses it, so a pick of (model, seat) may come back on
+/// another seat with the same model: that is the pick, moved, not a different route.
+pub fn seat_moved(
+    choice: &crate::model_catalog::ModelChoice,
+    model: Option<&str>,
+    provider: Option<&str>,
+) -> Option<String> {
+    let provider = provider?;
+    (is_seat(&choice.provider)
+        && is_seat(provider)
+        && provider != choice.provider
+        && model.is_none_or(|m| m == choice.model))
+    .then(|| provider.to_owned())
+}
+
+/// The one quiet line a seat move shows: `Switched to Claude Max for Claude Fable 5.2`.
+pub fn seat_move_note(catalog: Option<&ModelCatalog>, seat: &str, model: &str) -> String {
+    let name = catalog.map_or_else(|| seat.to_owned(), |c| seat_name(c, seat));
+    format!("Switched to {name} for {}", model_label(model))
+}
+
 /// The Claude seats that offer `model` and do not mark it unavailable, in seat order.
 pub fn eligible_seats(catalog: &ModelCatalog, model: &str) -> Vec<String> {
     CLAUDE_SEATS
@@ -563,6 +585,34 @@ mod tests {
         assert!(!seat_matches(&choice, Some("opus"), Some("claude-2")));
         assert!(!seat_matches(&choice, Some("opus"), Some("unrelated")));
         assert!(!seat_matches(&choice, Some("other"), Some("claude-max")));
+    }
+
+    #[test]
+    fn a_seat_the_gateway_moved_is_the_same_pick() {
+        let choice = crate::model_catalog::ModelChoice {
+            provider: "claude-2".into(),
+            model: "claude-fable-5-2".into(),
+        };
+        assert_eq!(
+            seat_moved(&choice, Some("claude-fable-5-2"), Some("claude-max")).as_deref(),
+            Some("claude-max")
+        );
+        assert_eq!(
+            seat_moved(&choice, Some("claude-fable-5-2"), Some("claude-2")),
+            None
+        );
+        assert_eq!(
+            seat_moved(&choice, Some("claude-opus-5-5"), Some("claude-max")),
+            None
+        );
+        assert_eq!(
+            seat_moved(&choice, Some("claude-fable-5-2"), Some("fork-openai")),
+            None
+        );
+        assert_eq!(
+            seat_move_note(Some(&catalog()), "claude-max", "claude-fable-5-2[1m]"),
+            "Switched to Claude Max for Claude Fable 5.2 1M"
+        );
     }
 
     #[test]

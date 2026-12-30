@@ -1,5 +1,6 @@
 //! Keyboard and pointer interactions; all edits return to the editor model.
 use super::*;
+use crate::scrollbar::{Colors, Metrics, Scrollbar};
 
 impl Editor {
     pub(super) fn scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
@@ -84,7 +85,7 @@ impl Render for Editor {
                         this.hit(event.position)
                     };
                     if event.click_count >= 2 {
-                        let range = if event.click_count >= 3 {
+                        let range = if event.click_count >= 3 || this.masked {
                             smart::line_range(&this.text, this.hit(event.position))
                         } else {
                             smart::word(&this.text, this.hit(event.position))
@@ -344,11 +345,8 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                let selected = this.selection();
-                if !selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        this.text[selected].to_owned(),
-                    ));
+                if let Some(text) = copied(&this.text, this.selection(), this.masked) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
                 // Copy is non-mutating; an observed redraw also lets the fixture
                 // verify subsequent idle frames without moving the caret.
@@ -358,10 +356,8 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|this, _: &Cut, _, cx| {
                 let selected = this.selection();
-                if !selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        this.text[selected.clone()].to_owned(),
-                    ));
+                if let Some(text) = copied(&this.text, selected.clone(), this.masked) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                     let _ = this.replace(selected, "", cx);
                 }
             }))
@@ -398,6 +394,52 @@ impl Render for Editor {
                     cx.notify();
                 }
             }))
-            .child(EditorElement(cx.entity()))
+            .child(Scrollbar::around(
+                "editor-scroll",
+                std::rc::Rc::new(cx.entity()),
+                Colors {
+                    ink: self.muted,
+                    held: self.accent,
+                },
+                EditorElement(cx.entity()),
+            ))
+    }
+}
+
+impl crate::scrollbar::Scroller for Entity<Editor> {
+    fn metrics(&self, cx: &App) -> Metrics {
+        let editor = self.read(cx);
+        editor
+            .layout
+            .as_ref()
+            .map_or_else(Metrics::default, |layout| Metrics {
+                viewport: layout.viewport.size.height.into(),
+                content: layout.height.into(),
+                offset: editor.scroll.into(),
+                rows: 0,
+            })
+    }
+    fn scroll_to(&self, offset: f32, cx: &mut App) {
+        self.update(cx, |editor, cx| {
+            editor.scroll = px(offset);
+            cx.notify();
+        });
+    }
+}
+
+/// What Copy and Cut put on the clipboard: the selection, and nothing out of a masked field.
+fn copied(text: &str, selection: Range<usize>, masked: bool) -> Option<String> {
+    (!masked && !selection.is_empty()).then(|| text[selection].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copied;
+
+    #[test]
+    fn a_masked_field_copies_nothing() {
+        assert_eq!(copied("fake-pass", 0..4, false), Some("fake".into()));
+        assert_eq!(copied("fake-pass", 0..9, true), None);
+        assert_eq!(copied("fake-pass", 2..2, false), None);
     }
 }

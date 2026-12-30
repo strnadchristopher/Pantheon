@@ -18,25 +18,26 @@ APP = REPO / "apps" / "desktop-gpui"
 LONG = 150  # lines
 # Recorded 2026-12-16 (perf/p4-structure, after rustfmt). Lower these when they improve; never raise them.
 MAX_LONG_FUNCTIONS = 67
-MAX_LONGEST_FUNCTION = 574
+MAX_LONGEST_FUNCTION = 528
 
 FUNCTION = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?(?:unsafe\s+)?fn\s")
 
 
 def _where():
     # The one function parser the repo has: `where` splits every Rust file into items.
-    return SourceFileLoader("gpui_where", str(APP / "scripts" / "where")).load_module()
+    return SourceFileLoader("gpui_where", str(REPO / "scripts" / "where")).load_module()
 
 
 def long_functions(src: Path) -> list[tuple[int, str, int, str]]:
     """(lines, path, line, name) for every function of LONG lines or more, longest first."""
     where = _where()
     found = []
-    for rel, line, name, text in where.chunks(src):
-        lines = text.split("\n")
-        head = next((l for l in lines if where.ITEM.match(l)), "")
-        if FUNCTION.match(head) and len(lines) >= LONG:
-            found.append((len(lines), str(rel), line, name))
+    for path in sorted(src.rglob("*.rs")):
+        for line, name, text in where.chunks(path):
+            lines = text.split("\n")
+            head = next((l for l in lines if where.ITEMS[".rs"].match(l)), "")
+            if FUNCTION.match(head) and len(lines) >= LONG:
+                found.append((len(lines), str(path.relative_to(src)), line, name))
     return sorted(found, reverse=True)
 
 

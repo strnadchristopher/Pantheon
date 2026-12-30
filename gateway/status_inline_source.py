@@ -79,8 +79,9 @@ _Q = r"""['"]?"""
 _MAIN = rf"{_Q}__main__{_Q}"
 _RUN_MODULE = rf"runpy\.run_module\(\s*{_Q}(?P<target>[\w.]+){_Q}\s*,\s*run_name\s*=\s*{_MAIN}\s*,\s*alter_sys\s*=\s*True\s*\)"
 _BOOTSTRAPS = (
-    # hermes_cli._launchers.runtime_command (store launcher, the Windows updater's relaunch)
-    ("module", re.compile(rf"import os, sys, runpy;.*\b{_RUN_MODULE}", re.DOTALL)),
+    # hermes_cli._launchers.runtime_command (store launcher, the Windows updater's relaunch), and
+    # hermes_cli.fork_runtime_services._dropin (a staged release, which needs no ``sys``)
+    ("module", re.compile(rf"import os, (?:sys, )?runpy;.*\b{_RUN_MODULE}", re.DOTALL)),
     # hermes_cli.venv_sync.relaunch_command: argv is assigned inside the source
     ("module", re.compile(rf"import sys, runpy; sys\.path\.insert\(.*\b{_RUN_MODULE}", re.DOTALL)),
     ("path", re.compile(

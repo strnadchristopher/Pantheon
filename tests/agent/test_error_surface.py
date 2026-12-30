@@ -44,7 +44,10 @@ def test_result_auth_reasons_map_to_auth_layer():
     # Both auth reasons are non-retryable, matching classify_api_error's own
     # verdict (a bare retry replays the same rejected credential).
     surface = build_error_surface_from_result(_failed_result("auth"))
-    assert surface == {"layer": LAYER_AUTH, "code": "auth", "retryable": False}
+    assert surface == {
+        "layer": LAYER_AUTH, "code": "auth", "retryable": False, "kind": "auth_expired",
+        "sentence": "The model is signed out. Sign in again in Settings, or try another subscription.",
+    }
 
     surface = build_error_surface_from_result(_failed_result("auth_permanent"))
     assert surface["layer"] == LAYER_AUTH
@@ -89,7 +92,10 @@ def test_result_billing_block_wins():
 
 def test_result_billing_reason_without_block():
     surface = build_error_surface_from_result(_failed_result("billing"))
-    assert surface == {"layer": LAYER_BILLING, "code": "billing", "retryable": False}
+    assert surface == {
+        "layer": LAYER_BILLING, "code": "billing", "retryable": False, "kind": "subscription_exhausted",
+        "sentence": "The model has used up its limit. Try another subscription.",
+    }
 
 
 def test_result_provider_default_for_classified_reasons():
@@ -175,7 +181,10 @@ def test_result_stream_drop_text_maps_to_streaming():
 
 def test_result_unclassified_failure_defaults_to_provider_unknown():
     surface = build_error_surface_from_result(_failed_result(error="something odd"))
-    assert surface == {"layer": LAYER_PROVIDER, "code": "unknown", "retryable": True}
+    assert surface == {
+        "layer": LAYER_PROVIDER, "code": "unknown", "retryable": True, "kind": "internal",
+        "sentence": "Something went wrong on this computer while running the turn. Try again.",
+    }
 
 
 def test_result_disk_full_wins_over_reason():
@@ -232,6 +241,8 @@ def test_anthropic_usage_limit_routes_to_billing_recovery():
         "provider": "anthropic",
         "provider_label": "Anthropic",
         "model": "claude-opus-5",
+        "kind": "subscription_exhausted",
+        "sentence": "Anthropic has used up its limit. Try another subscription.",
     }
 
 
@@ -258,6 +269,8 @@ def test_exception_auth_error_marks_provider_and_auth_kind():
         "provider_label": "Nous Research API",
         "auth_kind": "api_key",
         "api_key_env": "NOUS_API_KEY",
+        "kind": "auth_expired",
+        "sentence": "Nous Research API is signed out. Sign in again in Settings, or try another subscription.",
     }
 
     try:

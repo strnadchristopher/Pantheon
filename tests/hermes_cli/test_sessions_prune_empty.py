@@ -158,7 +158,7 @@ def test_cli_sessions_prune_empty_defaults_to_dry_run_and_requires_yes(tmp_path,
     assert args_default.yes is False
 
     # Missing state.db on dry-run does not create state.db
-    assert sessions_cmd.cmd_sessions(args_default) is None or True
+    sessions_cmd.cmd_sessions(args_default)
     assert not (tmp_path / "state.db").exists()
     capsys.readouterr()
 

@@ -13,11 +13,30 @@ FEATURES = (
     'session_latest',
     # G4: every failed turn's error_surface has kind + sentence (+ alternatives); prompt.retry_with.
     'turn_failure_kind',
+    # A spent subscription opens a hold on the chat (docs/usage-hold-contract.md).
+    'usage_hold',
     'retry_with',
     # G5: routines.snapshot / routines.action, needs_you rows, routines.needs_you push, client.presence.
     'routines_needs_you',
+    # G5b: routine rows carry title/slug/about and a repair card; ask needs; routines.action repair + ask.
+    'routine_repair',
     # G6: voice.live_default; a voice_live open frame with auto_engine: true lets the gateway pick.
     'voice_auto_engine',
     # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.
     'media_input_modes',
+    # Oracle's attention list: home.attention (+ .dismiss/.fold/.answer) and the home.attention.changed push.
+    'home_attention',
+    # The one gate for Needs You / Done (docs/notifications-contract.md): notification.changed, notifications.*.
+    'notifications',
+    # G8: a seat that cannot run the chat's model is moved (receipt / session.updated route_notice).
+    'seat_authority',
+    # G9: a cold long chat that could not be compacted fails as compaction_held; prompt.retry_with
+    # takes cold_compaction: send | compact.
+    'cold_compaction_hold',
+    # push.register / push.unregister: routine alerts reach the iPhone app through Apple, open or closed.
+    'routine_push',
+    # routines.chat.resolve: each job's own ongoing chat, opened from the job's details.
+    'routine_chat',
+    # projects.set_logo / .get_logo: a project's picture, kept by the gateway.
+    'project_logos',
 )

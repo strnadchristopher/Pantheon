@@ -1,13 +1,40 @@
 use crate::{
+    editor::Editor,
     pages::Page,
     theme::Palette,
     ui::{column, list_row, muted},
-    workspace::{Overlay, Workspace},
+    workspace::{Overlay, PALETTE_SEARCH_LABEL, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::native_plugins::{Area, Contribution};
 use hermes_desktop_gpui::tiling::{Direction, Layout};
 use hermes_desktop_gpui::ui_settings::TextSize;
+use std::cell::Cell;
+
+/// The command palette's field and highlighted row.
+pub(crate) struct PaletteState {
+    pub(crate) input: Entity<Editor>,
+    /// The highlighted row for the query it was moved under; a new query starts at 0.
+    pub(crate) cursor: (String, usize),
+    pub(crate) scroll: ScrollHandle,
+    /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
+    pub(crate) reveal: Cell<bool>,
+}
+
+impl PaletteState {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            input: cx.new(|cx| {
+                let mut editor = Editor::new(cx, PALETTE_SEARCH_LABEL, true);
+                editor.list_navigation = true;
+                editor
+            }),
+            cursor: (String::new(), 0),
+            scroll: ScrollHandle::new(),
+            reveal: Cell::new(false),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -25,7 +52,6 @@ enum Command {
     Navigate(Direction, bool),
     Promote,
     ToggleSidebar,
-    ToggleRightSidebar,
     ToggleStatus,
     ResetLayout,
     ArchiveCurrent,
@@ -38,6 +64,7 @@ enum Command {
     SystemSettings,
     /// Settings → Updates: channels, both updaters and patch notes.
     UpdateSettings,
+    ApprovalSettings,
     SetTextSize(TextSize),
 }
 
@@ -56,11 +83,14 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("New chat", Some(New)),
             ("New window", None),
             ("Settings", Some(APPEARANCE)),
+            ("Agent avatars", Some(Open(Overlay::Avatars))),
             ("Connections", page(Page::Connections)),
             ("Capabilities", page(Page::Capabilities)),
             ("Messaging", page(Page::Connections)),
             ("Library", page(Page::Library)),
-            ("Routines", page(Page::Routines)),
+            ("Artifacts", page(Page::Artifacts)),
+            ("Daily recap", page(Page::Results)),
+            ("Jobs", page(Page::Routines)),
             ("Agents", page(Page::Agents)),
             ("Spawn tree", None),
             ("Memory Graph", None),
@@ -78,7 +108,6 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Reload desktop plugins", None),
             ("Reset layout", Some(ResetLayout)),
             ("Toggle status bar", Some(ToggleStatus)),
-            ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Simple mode", None),
             ("Toggle tabs", None),
             ("Keyboard shortcuts", Some(WORKSPACES)),
@@ -162,7 +191,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Chat", None),
             ("Appearance", Some(APPEARANCE)),
             ("Workspace", Some(WORKSPACES)),
-            ("Safety", None),
+            ("Safety", Some(ApprovalSettings)),
             ("Browser", None),
             ("Memory & Context", None),
             ("Voice", None),
@@ -188,8 +217,9 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         &[
             ("New chat", Some(New)),
             ("Settings", Some(APPEARANCE)),
-            ("Routines", Some(Open(Overlay::Page(Page::Routines)))),
+            ("Jobs", Some(Open(Overlay::Page(Page::Routines)))),
             ("Inbox", Some(Open(Overlay::Tray))),
+            ("Approvals", Some(ApprovalSettings)),
             ("Check for updates", Some(UpdateSettings)),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
@@ -219,7 +249,6 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         "Window",
         &[
             ("Toggle sidebar", Some(ToggleSidebar)),
-            ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Toggle status bar", Some(ToggleStatus)),
             ("Text size: Small", Some(SetTextSize(TextSize::Small))),
             ("Text size: Default", Some(SetTextSize(TextSize::Default))),
@@ -249,7 +278,6 @@ fn shortcut_hint(label: &str) -> Option<String> {
         "New chat" => format!("{primary} N"),
         "Settings" => format!("{primary} ,"),
         "Toggle sidebar" => format!("{primary} D"),
-        "Toggle right sidebar" => format!("{primary} Shift D"),
         "Close focused tile" | "Tiles: Close focused tile" => format!("{primary} W"),
         "Reopen closed chat" | "Tiles: Reopen closed chat" => format!("{primary} Shift T"),
         "New chat in a new tile" | "Tiles: New chat in a new tile" => "Ctrl Alt Enter".into(),
@@ -290,7 +318,7 @@ impl Workspace {
     }
 
     fn palette_query(&self, cx: &App) -> String {
-        self.palette_input.read(cx).text.trim().to_lowercase()
+        self.palette.input.read(cx).text.trim().to_lowercase()
     }
 
     fn palette_sessions(
@@ -304,9 +332,13 @@ impl Workspace {
             })
             .filter_map(|session| {
                 let view = self.row_view(session);
-                // "Gimme" finds every chat in the Gimme project.
+                // "Gimme" finds every chat in the Gimme project, "Greg" the ones Greg owns.
                 let project = view.project.as_ref().map(|p| p.name.as_str()).unwrap_or("");
-                if !matches(&view.title, query) && !(!project.is_empty() && matches(project, query))
+                let agent = view.agent.as_deref().unwrap_or("");
+                if !matches(&view.title, query)
+                    && ![project, agent]
+                        .into_iter()
+                        .any(|name| !name.is_empty() && matches(name, query))
                 {
                     return None;
                 }
@@ -344,8 +376,8 @@ impl Workspace {
     }
 
     fn palette_index(&self, query: &str, count: usize) -> usize {
-        if self.palette_cursor.0 == query {
-            self.palette_cursor.1.min(count.saturating_sub(1))
+        if self.palette.cursor.0 == query {
+            self.palette.cursor.1.min(count.saturating_sub(1))
         } else {
             0
         }
@@ -359,17 +391,18 @@ impl Workspace {
             return;
         }
         let next = step_cursor(self.palette_index(&query, count), delta, count);
-        self.palette_cursor = (query, next);
-        self.palette_reveal.set(true);
+        self.palette.cursor = (query, next);
+        self.palette.reveal.set(true);
         cx.notify();
     }
 
     /// A fresh palette: empty query, first row highlighted, list at the top.
     pub(crate) fn reset_palette(&mut self, cx: &mut Context<Self>) {
-        self.palette_input
+        self.palette
+            .input
             .update(cx, |editor, cx| editor.set_text(String::new(), cx));
-        self.palette_cursor = (String::new(), 0);
-        self.palette_reveal.set(true);
+        self.palette.cursor = (String::new(), 0);
+        self.palette.reveal.set(true);
     }
 
     pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -476,6 +509,7 @@ impl Workspace {
                             .min_w_0()
                             .child(super::pantheon_ui::chat_name(
                                 view.project.as_ref(),
+                                view.agent.as_deref(),
                                 view.title.clone(),
                                 palette.ink,
                                 palette,
@@ -535,9 +569,10 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        if let Some(index) = reveal.filter(|_| self.palette_reveal.replace(false)) {
+        if let Some(index) = reveal.filter(|_| self.palette.reveal.replace(false)) {
             // Keep the group header visible above the first row of a group.
-            self.palette_scroll
+            self.palette
+                .scroll
                 .scroll_to_item(index.saturating_sub(usize::from(index == 1)));
         }
         if rows.is_empty() {
@@ -604,7 +639,7 @@ impl Workspace {
 
     /// Nothing matched a title: carry the typed words into full History search.
     fn palette_search_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.palette_input.read(cx).text.trim().to_owned();
+        let text = self.palette.input.read(cx).text.trim().to_owned();
         self.search
             .update(cx, |editor, cx| editor.set_text(text, cx));
         // Opening History runs its search with the text just placed there.
@@ -626,23 +661,22 @@ impl Workspace {
             Flip => self.flip_tiles(cx),
             Fullscreen => self.fullscreen_tile(cx),
             Retile => {
-                self.master_ratio = 0.55;
-                self.set_tile_layout(self.layout, cx);
+                self.tiling.master_ratio = 0.55;
+                self.set_tile_layout(self.tiling.layout, cx);
             }
             Save => self.save_workspace(cx),
             Navigate(direction, swap) => self.navigate_tiles(direction, swap, window, cx),
             Promote => self.promote_tile(cx),
             ToggleSidebar => self.toggle_sidebar(window, cx),
-            ToggleRightSidebar => self.toggle_right_sidebar(cx),
             ToggleStatus => {
                 self.status_open = !self.status_open;
                 self.save_ui_settings(cx);
                 cx.notify();
             }
             ResetLayout => {
-                self.flipped = false;
-                self.master_ratio = 0.55;
-                self.set_tile_layout(self.tiling_preferences.layouts[0], cx);
+                self.tiling.flipped = false;
+                self.tiling.master_ratio = 0.55;
+                self.set_tile_layout(self.tiling.preferences.layouts[0], cx);
             }
             PickLayout(layout) => self.set_tile_layout(layout, cx),
             SetTextSize(size) => self.set_text_size(size, window, cx),
@@ -663,12 +697,17 @@ impl Workspace {
                 self.settings_tab = 3;
                 cx.notify();
             }
+            ApprovalSettings => self.show_settings_tab(
+                crate::workspace::approval_settings::APPROVALS_TAB,
+                window,
+                cx,
+            ),
             UpdateSettings => self.show_settings_tab(crate::ui::UPDATES_TAB, window, cx),
             SearchChats => {
                 if !self.sidebar_docked(window.viewport_size().width) {
                     self.toggle_sidebar(window, cx);
                 }
-                self.sidebar_search.read(cx).focus.focus(window);
+                self.sidebar_search.input.read(cx).focus.focus(window);
             }
             Open(_) => unreachable!(),
         }
@@ -689,14 +728,9 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_hints_match_the_new_bindings() {
+    fn the_sidebar_hint_matches_its_binding() {
         let hint = shortcut_hint("Toggle sidebar").unwrap();
         assert!(hint.ends_with(" D") && !hint.contains("Shift"));
-        assert!(
-            shortcut_hint("Toggle right sidebar")
-                .unwrap()
-                .ends_with("Shift D")
-        );
         assert!(groups().iter().all(|(_, rows)| {
             rows.iter()
                 .all(|(label, _)| shortcut_hint(label).is_none_or(|keys| !keys.contains(" B")))

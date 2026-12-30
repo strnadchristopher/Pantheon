@@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
 terminal and no live native input or retained API image context still holds them.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import hashlib
 import json
@@ -28,6 +28,7 @@ from utils import fsync_directory
 logger = logging.getLogger(__name__)
 
 _API_IMAGE_NAME = re.compile(r'api_[0-9a-f]{32}\.(png|jpg|gif|webp)')
+_TOOL_IMAGE_NAME = re.compile(r'tool_[0-9a-f]{32}\.(png|jpg|gif|webp)')
 _SHA256_NAME = re.compile(r'[0-9a-f]{64}')
 
 
@@ -514,7 +515,7 @@ def sweep_settled_media(store, *, now=None):
         return 0
     _last_sweep[key] = now
     cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
-    stale = {}
+    stale = _aged_tool_images(store, cutoff)
     for media in store.admissions.settled_media():
         for reference in media:
             try:
@@ -523,6 +524,22 @@ def sweep_settled_media(store, *, now=None):
             except OSError:
                 continue
     return release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+
+
+def _aged_tool_images(store, cutoff):
+    """Images a tool showed the model (``agent.image_replay.retain_tool_image``) have no admission
+    to hold them, and their own tool row always names them: the media-cache age bounds them like
+    settled chat media. Enumerated only when *store* is the active profile's, as
+    ``collect_unheld_api_images`` does."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return {}
+    aged = {}
+    for path in _media_root().glob('*/tool_*'):
+        with suppress(OSError):
+            if _TOOL_IMAGE_NAME.fullmatch(path.name) and path.stat(follow_symlinks=False).st_mtime < cutoff:
+                aged[str(path)] = {'path': str(path), 'sha256': path.parent.name}
+    return aged
 
 
 def collect_unheld_api_images(store):

@@ -133,7 +133,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     retried = await call('prompt.submit', **params)
                     assert retried['admission_id'] == accepted['admission_id']
                     follower = await call('prompt.submit', session_id=sid, input_id='follower', text='FOLLOWER')
-                    pending = rows('SELECT admission_id,target_session_id,status FROM session_admissions WHERE status!=\'terminal\'')
+                    pending = rows('SELECT admission_id,target_session_id,status FROM session_admissions WHERE status!=\'terminal\' ORDER BY seq')
                     assert pending == [
                         {'admission_id': accepted['admission_id'], 'target_session_id': sid, 'status': 'started'},
                         {'admission_id': follower['admission_id'], 'target_session_id': sid, 'status': 'queued'}]
@@ -145,6 +145,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     if ending == 'kill':
                         owner.kill()
                         await asyncio.to_thread(owner.wait, 10)
+                        peer.release.set()
                         return
                     peer.release.set()
                     # Follower turn = a fresh worker process + one inference; on a loaded runner
@@ -176,13 +177,22 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     resumed = await rpc(ws, 'session.resume', session_id=replay_params['session_id'])
                     assert 'result' in resumed, resumed
                     retried = await rpc(ws, 'prompt.submit', **replay_params)
-                    assert retried.get('result', {}).get('status') == 'unknown', retried
-                    pending = rows("SELECT request_id,target_session_id,status FROM session_admissions WHERE status!='terminal'")
-                    assert pending == [
-                        {'request_id': replay_params['input_id'], 'target_session_id': replay_params['session_id'], 'status': 'unknown'},
-                        {'request_id': 'follower', 'target_session_id': replay_params['session_id'], 'status': 'queued'}]
-                    assert len(peer.requests) == requests_before
-                    print(json.dumps({'restart_pending': pending, 'inference_requests': requests_before}))
+                    # No tool call was pending, so the turn resumes once, ahead of its follower, on the
+                    # same admission identity.
+                    head = retried['result']['admission_id']
+                    assert retried['result']['status'] == 'terminal', retried
+                    await async_wait_until(lambda: rows("SELECT status FROM session_admissions WHERE request_id='follower'")[0][
+                        'status'] == 'terminal', timeout=120, interval=.03, what='follower terminal')
+                    settled = rows('SELECT request_id,status,outcome FROM session_admissions WHERE request_id IN (?,?,?)',
+                                   (replay_params['input_id'], 'follower', 'restart-resume:' + head))
+                    assert {r['request_id']: (r['status'], r['outcome']) for r in settled} == {
+                        replay_params['input_id']: ('terminal', 'interrupted'), 'restart-resume:' + head: ('terminal', 'completed'),
+                        'follower': ('terminal', 'completed')}, settled
+                    turns = [next((str(m.get('content')) for m in reversed(r['messages']) if m['role'] == 'user'), '')
+                             for r in peer.requests[requests_before:]
+                             # Served requests only: an over-window one is rejected, compacted and sent again.
+                             if r.get('model') == 'original' and len(json.dumps(r['messages'])) <= 50000]
+                    assert len(turns) == 2 and turns[0].startswith('[System note:') and turns[1] == 'FOLLOWER', turns
 
             with daemon(root, home, env, barrier=False) as (_, desc):
                 asyncio.run(recovered(desc))

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# The Pantheon CLI of the active release. Install it as ~/.local/bin/pantheon; a file or link
+# named `hermes` that points here is the same command.
+#
+# The gateway service's drop-in names the active release and only `pantheon-switch` changes it, so
+# this reads the pin on every call and never falls back to another checkout. It writes nothing.
+set -u
+RT=${PANTHEON_RUNTIME_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/hermes-fork-runtime}
+DROPIN=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/hermes-gateway.service.d/90-hermes-fork-runtime.conf
+sha=$(sed -nE 's#^ExecStart=.*/releases/([0-9a-f]{40})/.*#\1#p' "$DROPIN" 2>/dev/null | head -n1)
+[ -n "$sha" ] || sha=$(tr -d '[:space:]' 2>/dev/null < "$RT/active")
+release=$RT/releases/$sha
+if [ -z "$sha" ] || [ ! -x "$release/venv/bin/python" ]; then
+  echo "pantheon: no runnable active release under $RT (pinned: ${sha:-none})" >&2
+  exit 127
+fi
+export HERMES_PYTHON="$release/venv/bin/python" HERMES_INSTALL_STATE_DIR="$release/install-state"
+exec "$HERMES_PYTHON" -I -m hermes_cli.main "$@"

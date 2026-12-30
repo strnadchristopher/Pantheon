@@ -12,9 +12,12 @@ import logging
 import os
 from typing import Callable, Optional
 
+from agent.delegation_context import is_delegated_child_context
 from gateway import project_board_sessions
+from gateway.ask_flow import act as act_on_ask
 from gateway.local_desktop_ui import project_session, project_turn
-from hermes_cli import project_board as board, projects_db as pdb
+from gateway.session_agent_message import find as find_agents, send as send_agent_message
+from hermes_cli import project_board as board, project_places as places, projects_db as pdb
 from tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -80,7 +83,7 @@ def _resolve(conn, token: str):
     for proj in projects:
         if proj.slug.lower() == low or proj.name.lower() == low:
             return proj
-    return None
+    return places.by_alias(conn, token)
 
 
 def _activated(proj, task_id: Optional[str]) -> str:
@@ -132,12 +135,14 @@ def project_list(task_id: Optional[str] = None) -> str:
         if not scoped:
             active = pdb.get_active_id(conn)
         projects = pdb.list_projects(conn)
+        aliases, locations = places.aliases(conn), places.locations(conn)
     return json.dumps({
         "active_id": active,
         "projects": [
             {
                 "id": p.id, "slug": p.slug, "name": p.name,
-                "primary_path": _primary_path(p), "active": p.id == active}
+                "primary_path": _primary_path(p), "active": p.id == active,
+                "aliases": aliases.get(p.id, []), "locations": [loc.to_dict() for loc in locations.get(p.id, [])]}
             for p in projects]})
 
 
@@ -210,7 +215,36 @@ def _complete_action(args, task_id):
     return json.dumps({'success': True, 'note': 'The card moves to Done when this turn ends.'})
 
 
+def _message_action(args, task_id):
+    """List the other agents, or hand one a message that runs as its own turn."""
+    turn = project_turn(task_id)
+    if turn is None or is_delegated_child_context():
+        return json.dumps({'success': False, 'error': 'Only a project thread, Project Manager or main agent can message another agent'})
+    try:
+        if (args.get('action') or '').strip() == 'agents':
+            return json.dumps(find_agents(*turn, args.get('name')))
+        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text')))
+    except (OSError, ValueError) as exc:
+        return json.dumps({'success': False, 'error': str(exc)})
+
+
+def _ask_action(args, task_id):
+    """State, hand up or settle something an agent cannot get past alone."""
+    turn = project_turn(task_id)
+    if turn is None or is_delegated_child_context():
+        return json.dumps({'success': False, 'error': 'Only a project thread, Project Manager or main agent can do this'})
+    try:
+        return json.dumps(act_on_ask(*turn, args))
+    except (OSError, ValueError) as exc:
+        return json.dumps({'success': False, 'error': str(exc)})
+
+
 _ACTIONS = {
+    "ask": _ask_action,
+    "escalate": _ask_action,
+    "settle": _ask_action,
+    "agents": _message_action,
+    "message": _message_action,
     "complete": _complete_action,
     "configure": _repository_action,
     "link_pr": _repository_action,
@@ -220,12 +254,52 @@ _ACTIONS = {
     "switch": lambda args, tid: project_switch(project=args.get("name", ""), task_id=tid)}
 
 
-def _handle_project(args, **kw):
+def handle_project(args, **kw):
     action = _ACTIONS.get((args.get("action") or "").strip())
     if action is None:
         return json.dumps({"success": False, "error": "Unknown desktop project action"})
     return action(args, kw.get("task_id"))
 
+
+PROJECT_SCHEMA = {
+    "name": "desktop_project",
+    "description": (
+        "Create or switch desktop Projects (named workspaces). create: make one; pass path to "
+        "anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. "
+        "switch: move this chat into an existing project by name/slug/id (the chat's workspace "
+        "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
+        "list: all projects + which one this chat is in. configure: set repo/base_branch. "
+        "link_pr: bind an opened pull request number to this chat. complete: this board task is "
+        "finished and verified and the user has nothing left to decide or review, including after "
+        "you carry out their closing instruction (file it, send it, drop it). "
+        "agents: who else is working, on what, in which project (name: one project, finished threads included). "
+        "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
+        "project) to ask about their work, flag a conflict or hand over a finding; "
+        "any answer arrives later as its own turn, so do not wait. "
+        "ask: you are blocked on one specific question, or a task (kind) you are certain no agent can do; it goes "
+        "to your manager first, never for finished work or a review. escalate: hand up an ask you were given. "
+        "settle: an ask is already done or no longer needed."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string",
+                       "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "agents", "message",
+                                "ask", "escalate", "settle"]},
+            "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
+            "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
+            "kind": {"type": "string", "enum": ["question", "task"]},
+            "why": {"type": "string", "description": "ask: why no agent can settle it."},
+            "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
+            "ask": {"type": "string", "description": "escalate, settle: ask id."},
+            "repo": {"type": "string", "description": "GitHub owner/repository"},
+            "base_branch": {"type": "string"},
+            "number": {"type": "integer"},
+            "path": {"type": "string", "description": "create: repo/folder to anchor to."},
+        },
+        "required": ["action"],
+    },
+}
 
 # One action enum instead of three tools: each re-taught "desktop Projects" (244 -> ~145 tok).
 # Consolidated (#95681, maintainer-directed): project_list/create/switch each re-taught "desktop Projects
@@ -233,30 +307,6 @@ def _handle_project(args, **kw):
 registry.register(
     name="desktop_project",
     toolset="project",
-    schema={
-        "name": "desktop_project",
-        "description": (
-            "Create or switch desktop Projects (named workspaces). create: make one; pass path to "
-            "anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. "
-            "switch: move this chat into an existing project by name/slug/id (the chat's workspace "
-            "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
-            "list: all projects + which one this chat is in. configure: set repo/base_branch. "
-            "link_pr: bind an opened pull request number to this chat. complete: this board task is "
-            "finished and verified with nothing left for the user to review."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string",
-                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete"]},
-                "name": {"type": "string", "description": "create: human name. switch: name, slug, or id."},
-                "repo": {"type": "string", "description": "GitHub owner/repository"},
-                "base_branch": {"type": "string"},
-                "number": {"type": "integer"},
-                "path": {"type": "string", "description": "create: repo/folder to anchor to."},
-            },
-            "required": ["action"],
-        },
-    },
-    handler=_handle_project,
+    schema=PROJECT_SCHEMA,
+    handler=handle_project,
 )

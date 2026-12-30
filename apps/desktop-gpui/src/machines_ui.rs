@@ -1,5 +1,6 @@
 use crate::{
     editor::Editor,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::{Boot, Tile, Workspace},
@@ -219,7 +220,8 @@ impl Workspace {
                 )
                 .when_some(self.machines.error.clone(), |body, error| {
                     body.child(muted(error, palette).text_color(palette.error))
-                }),
+                })
+                .scrollbar(palette),
         )
     }
 
@@ -239,7 +241,7 @@ impl Workspace {
                 || self
                     .tabs
                     .iter()
-                    .any(|tile| !tile.draft.read(cx).text.is_empty() || !tile.outbox.is_empty()))
+                    .any(|tile| Self::draft_worth_saving(tile, cx) || !tile.outbox.is_empty()))
         {
             self.machines.error =
                 Some("Reconnect this machine to save its drafts before switching.".into());
@@ -267,8 +269,11 @@ impl Workspace {
         self.state_store = None;
         self.boards = super::board::Boards::new();
         self.pantheon.reset_profile();
-        self.fullscreen = None;
+        self.tiling.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
+        self.results = Default::default();
+        self.artifacts = super::artifacts_ui::ArtifactsPage::new(cx);
+        self.avatars = super::avatar_picker_ui::AvatarPicker::new(cx);
         self.screen.disconnect(cx);
         self.screen = Default::default();
         self.system = Default::default();
@@ -276,7 +281,7 @@ impl Workspace {
         self.agent_name = None;
         self.save_task = None;
         self.identity = None;
-        self.runtime = None;
+        self.forget_connection();
         self.opened_chat = false;
         self.tabs = vec![Tile::new(1, cx)];
         Self::watch_draft(&self.tabs[0].draft.clone(), cx);
@@ -284,21 +289,21 @@ impl Workspace {
         self.next_tile = 1;
         self.parked_drafts.clear();
         self.closed_chats.clear();
-        self.workspaces.clear();
-        self.workspace_names.clear();
+        self.tiling.workspaces.clear();
+        self.tiling.workspace_names.clear();
         self.rows.clear();
-        self.history_rows.clear();
+        self.history.rows.clear();
         self.library = crate::library_ui::Library::new(cx);
         self.landing_model = None;
         self.welcome_seen = false;
         self.newcomer = false;
         self.cursor = None;
-        self.history_error = None;
-        self.inbox_error = None;
-        self.history_cursor = None;
-        self.history_query.clear();
-        self.inbox.clear();
-        self.unread = 0;
+        self.history.error = None;
+        self.inbox.error = None;
+        self.history.cursor = None;
+        self.history.query.clear();
+        self.inbox.items.clear();
+        self.inbox.unread = 0;
         self.page_data = Default::default();
         self.management = super::management::Management::new(cx);
         self.route_back.clear();

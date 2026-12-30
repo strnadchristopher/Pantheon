@@ -15,7 +15,9 @@ from gateway.session_contract import (
 )
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
+from gateway.shared_reads import list_thread, shared_reads
 from hermes_constants import profile_name_for_home
+from persistence.core.answering import answers_client, awaited_task, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 
 logger = logging.getLogger(__name__)
@@ -124,6 +126,7 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                               'usage_hold.get', 'usage_hold.choose',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
@@ -149,7 +152,6 @@ def model_only(row):
 from gateway.session_wire_compact import (
     apply_resume_compact_v2,
     artifact_scan_row as _artifact_scan_row,
-    artifact_scan_text as _artifact_scan_text,
     parse_resume_delta_params,
     poll_activity as _poll_activity,
     wire_etag as _wire_etag,
@@ -174,6 +176,8 @@ def _compact_list_row(row: dict) -> dict:
         out['pinned'] = True
     if row.get('project') is not None:
         out['project'] = row['project']
+    if row.get('agent_name'):
+        out['agent_name'] = row['agent_name']
     if row.get('project_manager') is not None:
         out['project_manager'] = row['project_manager']
     if row.get('unread') is not None:
@@ -202,7 +206,7 @@ async def _resume_transcript(authority, ref, snapshot, history, omit, *, display
         return {'messages': history, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
-    todo_state, count = await asyncio.to_thread(authority.unless_deleted, ref, partial(
+    todo_state, count = await to_thread(authority.unless_deleted, ref, partial(
         omitted_history_state, authority_persistence(authority), snapshot.transcript_target))
     return {'messages': [], 'messages_omitted': True, 'message_count': count, 'todo_state': todo_state}
 
@@ -246,7 +250,7 @@ async def _titled_session_page(authority, actor, title: str) -> dict:
     from gateway.session_local_title import resolve_titled_session
     found = resolve_titled_session(authority, actor, title, missing_ok=True)
     from gateway.project_board_sessions import paused
-    if found is None or await asyncio.to_thread(paused, authority, found.session_id):
+    if found is None or await to_thread(paused, authority, found.session_id):
         return {'sessions': [], 'scope': 'stored'}
     store = authority_persistence(authority)
     row = store.sessions.get(found.session_id)
@@ -443,6 +447,8 @@ class AuthorityConnection:
         handlers.update(cleanup_handlers(self))
         from gateway.session_tui_config import handlers as tui_config_handlers
         handlers.update(tui_config_handlers(self))
+        from gateway.session_approval_settings import handlers as approval_settings_handlers
+        handlers.update(approval_settings_handlers(self))
         from gateway.session_ancillary import handlers as ancillary_handlers
         handlers.update(ancillary_handlers(self))
         from gateway.session_shell import handlers as shell_handlers
@@ -457,6 +463,8 @@ class AuthorityConnection:
         handlers.update(oneshot_handlers(self))
         from gateway.session_teammate_waits import handlers as teammate_wait_handlers
         handlers.update(teammate_wait_handlers(self))
+        from gateway.usage_hold.rpc import handlers as usage_hold_handlers
+        handlers.update(usage_hold_handlers(self))
         from gateway.session_images import attach_bytes
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
@@ -480,6 +488,10 @@ class AuthorityConnection:
         handlers.update(retry_with_handlers(self))
         from gateway.routine_attention import handlers as routine_handlers
         handlers.update(routine_handlers(self))
+        from gateway.phone_push import handlers as phone_push_handlers
+        handlers.update(phone_push_handlers(self))
+        from gateway.notifications import handlers as notification_handlers
+        handlers.update(notification_handlers(self))
         from tui_gateway.voice_default import handlers as voice_default_handlers
         handlers.update(voice_default_handlers(self))
         from gateway.session_media_modes import handlers as media_mode_handlers
@@ -515,6 +527,10 @@ class AuthorityConnection:
         handlers.update(board_handlers(self))
         from gateway.project_decisions_rpc import handlers as decision_handlers
         handlers.update(decision_handlers(self))
+        from gateway.daily_results import handlers as result_handlers
+        handlers.update(result_handlers(self))
+        from gateway.artifacts import handlers as artifact_handlers
+        handlers.update(artifact_handlers(self))
         from gateway.session_suggest import handlers as suggest_handlers
         handlers.update(suggest_handlers(self))
         self._handlers_cache = handlers
@@ -818,6 +834,7 @@ class AuthorityConnection:
         with contextlib.suppress(AttributeError, TypeError):
             self.transport.canonical_attachments = True
         from gateway.session_policy import CREATE_FIELDS, SURFACES
+        from gateway.conclave import CAPABILITY as CONCLAVE
         from gateway.session_home_overview import CAPABILITY as HOME_OVERVIEW
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
@@ -827,13 +844,14 @@ class AuthorityConnection:
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
-                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
-                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW],
+                                 'steer-attachments-v1', 'durable-steer-v1', 'native-live-voice-accounts-v1',
+                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW, CONCLAVE],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
                 'skin': await asyncio.to_thread(resolved_skin)}
 
+    @answers_client
     async def info(self, ref, params):
         from gateway.session_local_inventory import snapshot_info
         if set(params) != {'session_id'}:
@@ -844,6 +862,7 @@ class AuthorityConnection:
         # a chat's title, pin or project without attaching to it first (``session-list-open-v1``).
         return {**info, 'revision': handle.revision, 'execution_generation': handle.execution_generation}
 
+    @answers_client
     async def list_sessions(self, ref, params):
         if 'session:read' not in self.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
@@ -870,13 +889,20 @@ class AuthorityConnection:
         check_page_params(params)
         from gateway.session_assist import decorate_rows
         if params.get('scope') == 'stored':
-            page = await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
-                limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
-                query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
-            page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
-            if picker or params.get('query') is not None:
-                from gateway.session_latest import attach_latest
-                await asyncio.to_thread(attach_latest, self.authority, page['sessions'])
+            from gateway.session_listing import stored_page_key
+            wanted = dict(limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace,
+                          picker=picker, query=params.get('query'), cursor=params.get('cursor'),
+                          chats_only=chats_only, archived=archived)
+
+            async def build():
+                page = await list_thread(stored_picker_sessions, self.authority, self.actor, **wanted)
+                page['sessions'] = await list_thread(decorate_rows, self.authority, page['sessions'])
+                if picker or wanted['query'] is not None:
+                    from gateway.session_latest import attach_latest
+                    await list_thread(attach_latest, self.authority, page['sessions'])
+                return page
+
+            page = dict(await shared_reads(self.authority).read(stored_page_key(self.authority, self.actor, wanted), build))
             if params.get('cursor') is None and params.get('query') is None:
                 self._read_ahead(page['sessions'])
             return _finalize_stored_list_page(
@@ -888,7 +914,7 @@ class AuthorityConnection:
         from gateway.session_project_manager import listed_as_chat, manager_ids
         sessions = []
         include_hidden = bool(params.get('include_hidden'))
-        managers = await asyncio.to_thread(manager_ids, authority_persistence(self.authority))
+        managers = await to_thread(manager_ids, authority_persistence(self.authority))
         for entry in await live_entries(self.authority, self.actor):
             row = entry.row
             # The human picker feed (TUI switcher): kanban workers, `--source tool` integrations and
@@ -908,18 +934,18 @@ class AuthorityConnection:
                              'running': entry.handle.execution_state == 'running'})
         sessions.sort(key=lambda row: row['started_at'] or 0, reverse=True)
         from gateway.session_picker_fields import live_picker_page
-        rows = await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker)
-        rows = await asyncio.to_thread(decorate_rows, self.authority, rows)
+        rows = await to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker)
+        rows = await to_thread(decorate_rows, self.authority, rows)
         if picker:
             from gateway.session_latest import attach_latest
-            await asyncio.to_thread(attach_latest, self.authority, rows)
+            await to_thread(attach_latest, self.authority, rows)
         return {'sessions': rows, 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
         if live.source is None:
             # A history mount (a delegated child's window among them): only its stored lineage.
             from gateway.session_local import subagent_lineage
-            lineage = await asyncio.to_thread(subagent_lineage, self.authority, ref.session_id)
+            lineage = await to_thread(subagent_lineage, self.authority, ref.session_id)
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL, **lineage}
         if live.source.platform != Platform.LOCAL:
             from gateway.session_local import is_canonical_bot_chat
@@ -930,16 +956,17 @@ class AuthorityConnection:
                 return is_canonical_bot_chat(self.authority, store, row)
 
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
-                    'canonical_bot_chat': await asyncio.to_thread(bot_identity)}
+                    'canonical_bot_chat': await to_thread(bot_identity)}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:
-            await asyncio.to_thread(refresh_profile_hooks, policy)
+            await to_thread(refresh_profile_hooks, policy)
         if opening is not None:
             opening.fire(policy, live.route)
         from gateway.session_local_inventory import snapshot_info
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, include_inventory=include_inventory)
 
+    @answers_client
     async def resume(self, ref, params):
         if 'home' in params:
             from gateway.session_home import resolve_resume
@@ -1000,7 +1027,7 @@ class AuthorityConnection:
         live_reconnect = reconnect and replay_from is not None
         # Only a local route has a stored creation policy to refresh; a platform lane's turns read the profile.
         if 'session:control' in self.actor.capabilities and getattr(mounted, 'platform', None) == Platform.LOCAL:
-            # A client attaching (main's `hermes -c` was a new process) re-reads the config-derived settings
+            # A client attaching (main's `pantheon -c` was a new process) re-reads the config-derived settings
             # (CFG-2); a snapshot poll on this attachment or a live same-epoch reconnect does not. Any open
             # still adopts a frozen Bot Chat whose earlier open found it busy (Desktop's warm
             # `session.activate` resumes on one connection).
@@ -1039,10 +1066,10 @@ class AuthorityConnection:
             want_etags = (
                 display_only or compact_artifacts or if_none_match is not None or prefix_etag is not None
             )
-            transcript = asyncio.ensure_future(asyncio.to_thread(
+            transcript = asyncio.ensure_future(awaited_task(to_thread(
                 self._resume_rows_cached, ref.session_id, snapshot.history,
                 bool(params.get('display_projection')), display_only, omit,
-                compact_artifacts=compact_artifacts, want_etags=want_etags))
+                compact_artifacts=compact_artifacts, want_etags=want_etags)))
             try:
                 info = await self._resume_local_info(
                     snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
@@ -1055,7 +1082,9 @@ class AuthorityConnection:
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import adopted, queue_held
+        from gateway.usage_hold import service as usage_hold_service
         from gateway.session_server_requests import open_requests
+        from gateway.session_waiting import missed
         history, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag = await transcript
         display: dict = {}
         if omit:
@@ -1084,7 +1113,9 @@ class AuthorityConnection:
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
                 'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
+                'usage_hold': (await to_thread(usage_hold_service, self.authority)).open_view(ref.session_id),
                 'prompts': list(snapshot.prompts), 'info': info,
+                'missed_approval': await to_thread(missed, self.authority, ref.session_id),
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
@@ -1101,16 +1132,6 @@ class AuthorityConnection:
             self.authority, session_id, history,
             display_projection_wanted=display_projection_wanted, display_only=display_only,
             compact_artifacts=compact_artifacts, want_etags=want_etags)
-
-    def _resume_rows(self, session_id, history, display_projection_wanted):
-        """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
-        was typed carry ``original_text``; the prompt submissions are read once for both lists. A
-        micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows."""
-        from gateway.session_assist import annotate_history_and_display
-        return annotate_history_and_display(
-            self.authority, session_id, history,
-            (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
-            if display_projection_wanted else None)
 
     def _read_ahead(self, rows):
         """The sidebar's first chats are the ones opened next: read their resume history now, off the reply's
@@ -1216,6 +1237,10 @@ class AuthorityConnection:
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
                                               resume_interrupted=not params.get('outbox_replay', False),
                                               home_dispatch=True, _retry_rewrite=_retry_rewrite)
+        from gateway.project_board_archive import reopen
+        await reopen(self.authority, ref.session_id)
+        from gateway.one_off_archive import reopen as reopen_one_off
+        await reopen_one_off(self, ref)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
         # A chat the person just wrote to is one they have open, on every device (G2), and its row
@@ -1301,13 +1326,19 @@ class AuthorityConnection:
         from tui_gateway import server
         return await asyncio.to_thread(server._consume_typed_stop_phrase, text, ref.session_id, emit=False)
 
+    def _require_home(self, ref, params):
+        """Only the main agent's chat has a Conclave view to write in."""
+        from gateway.session_home import is_home
+        if params['audience'] != 'main' and not is_home(authority_persistence(self.authority), ref.session_id):
+            raise AuthorityRefusal('invalid_params', field='audience')
+
     def submission(self, ref, params, *, use_staged_images=True):
         """The admission a ``prompt.submit``-shaped request asks for (``prompt.replace_queued`` too)."""
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
-                                   'display_kind', 'title_preview',
+                                   'display_kind', 'title_preview', 'audience',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style',
                                    'outbox_replay'}
         typed_style = params.get("typed_style", False)
@@ -1328,6 +1359,9 @@ class AuthorityConnection:
         from gateway.session_cli_turn import submit_cli_turn_fields
         payload = {'text': params.get('text'), **admit_finite(params, submitter=(self, ref)), **submit_surface_fields(params),
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
+        if 'audience' in params:
+            self._require_home(ref, params)
+            payload['audience'] = params['audience']
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
         elif use_staged_images and not self.explicit_attachments_client():

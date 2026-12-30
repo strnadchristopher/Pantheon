@@ -17,7 +17,7 @@ const lockedLog = [
 const base = {
   platform: 'windows', phase: 'update', commit: 'a370ab8391ca5f8de7ebbc449f05cb0df36ade7c',
   installMethod: 'installer-script', updateMethod: 'hermes-update',
-  error: 'E2E ASSERTION FAILED: hermes update exited 1 (expected 0)', logs: { update: lockedLog },
+  error: 'E2E ASSERTION FAILED: pantheon update exited 1 (expected 0)', logs: { update: lockedLog },
 }
 
 describe('known install failures', () => {

@@ -12,13 +12,12 @@ the result into one message.
 import re
 
 from ..blocks import PAGE_TYPES, TYPES
-from ..blocks.calculator import arithmetic
-from ..blocks.layout import CONTAINERS, LAYOUT_TYPES
+from ..blocks.layout import LAYOUT_TYPES
 from ..blocks.steps import text_steps
 from ..core.check import child_lists
-from ..core import drawn, store
+from ..core import drawn, store, surface
 
-__all__ = ["CONTAINERS", "RENDERERS", "arithmetic", "blocks_as_text", "replace_tags", "text_only"]
+__all__ = ["RENDERERS", "blocks_as_text", "replace_tags", "text_only"]
 
 LIMIT = 3500
 MORE_NOTE = "… (more in Hermes Desktop)"
@@ -83,17 +82,6 @@ def _fit(pieces: list[str], limit: int | None) -> str:
     if limit is None or len(whole) <= limit:
         return whole
     room = limit - len(MORE_NOTE) - 2
-    if room < 0:
-        # The ask cannot even hold the note: pack whole pieces into the limit WITHOUT one, and when the
-        # first piece does not fit either, say nothing. The result never passes the caller's limit.
-        bare: list[str] = []
-        taken = 0
-        for piece in pieces:
-            if taken + len(piece) + 2 > limit:
-                break
-            bare.append(piece)
-            taken += len(piece) + 2
-        return "\n\n".join(bare)
     kept: list[str] = []
     size = 0
     for piece in pieces:
@@ -134,8 +122,6 @@ TAG = re.compile(r'^[ \t]*::blocks\{id="([^"\n]*)"\}[ \t]*(?=\r?$)', re.MULTILIN
 NOT_SHOWN = "(a visual that only shows in Hermes Desktop)"
 # A Markdown code fence: up to 3 spaces, then 3+ backticks or tildes, then the rest of the line (an info string).
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-# Platforms that draw the tag themselves: Hermes Desktop and its local session.
-DRAWS_BLOCKS = ("local", "desktop")
 
 
 def _board_text(block_id: str, load) -> str:
@@ -171,7 +157,7 @@ def text_only(response_text: str = "", platform: str = "", **kwargs) -> str | No
     session_drawn = drawn.take_marked(str(kwargs.get("session_id") or ""))
     if not isinstance(response_text, str):
         return None
-    if str(platform or "").strip().lower() in DRAWS_BLOCKS:
+    if str(platform or "").strip().lower() in surface.DRAWING:
         try:
             reply = _with_lost_tag(response_text, session_drawn) or response_text
             spaced = _own_paragraphs(reply)

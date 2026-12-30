@@ -23,8 +23,8 @@ from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 
-CATALOG = {'claude-max': ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-           'claude-1': ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+CATALOG = {'claude-max': ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+           'claude-1': ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
            'fork-openai': ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']}
 
 
@@ -133,7 +133,7 @@ async def info(env, sid):
 def test_first_prompt_routes_and_pins_and_later_prompts_never_reroute(env):
     async def go():
         sid = await create(env)
-        assert (await info(env, sid))['model'] == 'claude-opus-5-5'  # the creation pin opens instantly
+        assert (await info(env, sid))['model'] == 'claude-opus-5-6'  # the creation pin opens instantly
         env['fake'].route = {'tier': 'quick', 'reason': 'Quick factual question', 'project': {'match': 'none', 'name': ''}}
         await submit(env, sid, 'what is the capital of Australia?', 'i1')
         first = await info(env, sid)
@@ -156,11 +156,11 @@ def test_a_manual_pick_wins_over_auto(env):
         snap = await rpc(env, 'session.resume', session_id=sid)
         await rpc(env, 'session.mutate', session_id=sid, request_id='pick', operation='model',
                   expected_revision=snap['revision'], expected_generation=snap['execution_generation'],
-                  payload={'model': 'claude-opus-5-5', 'provider': 'claude-1', 'reasoning': 'high'})
+                  payload={'model': 'claude-opus-5-6', 'provider': 'claude-1', 'reasoning': 'high'})
         env['fake'].route = {'tier': 'quick', 'reason': 'Chat', 'project': {'match': 'none', 'name': ''}}
         await submit(env, sid, 'hello there, how are you today?', 'i1')
         after = await info(env, sid)
-        assert (after['model'], after['auto_routed']) == ('claude-opus-5-5', False)
+        assert (after['model'], after['auto_routed']) == ('claude-opus-5-6', False)
         assert assist.get(env['home'], sid)['auto_state'] == 'manual'
     run(go(), env)
 
@@ -177,7 +177,7 @@ def test_a_slow_helper_falls_back_to_the_creation_pin_without_holding_the_turn(e
         assert time.monotonic() - started < 2.0
         assert sent == 'please summarise the attached report for me'
         after = await info(env, sid)
-        assert (after['model'], after['auto_routed']) == ('claude-opus-5-5', False)
+        assert (after['model'], after['auto_routed']) == ('claude-opus-5-6', False)
         assert assist.get(env['home'], sid)['auto_state'] == 'fallback'
     run(go(), env)
 
@@ -232,6 +232,30 @@ def test_project_intent_is_scoped_to_named_work():
     for text in ['not working on Gimme', 'lets work on this thing', 'work on Gimme and HouseCall',
                  'Can you compare Gimme?', 'work on gimmeSomething', 'work on ../../notes']:
         assert explicit_name(text, facts) is None
+
+
+@pytest.mark.parametrize('text', [
+    'lets work on hermes', "let's work on Hermes Agent today", 'the hermes gateway froze again',
+    'the hermes agent keeps dropping my chats'])
+def test_a_nickname_files_the_chat_instead_of_creating_a_project(env, text):
+    """Folding one project into another: its archived name and nicknames lead to the one that stayed."""
+    from hermes_cli import project_places
+    named = 'Hermes Agent' if 'agent' in text.lower() else 'Hermes'
+    env['fake'].route = {'tier': 'everyday', 'reason': 'Bug', 'project': {'match': 'new', 'name': named}}
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        kept = pdb.create_project(conn, name='Pantheon')
+        pdb.archive_project(conn, pdb.create_project(conn, name='Hermes', auto_created=True))
+        for nickname in ('hermes', 'hermes agent'):
+            project_places.add_alias(conn, kept, nickname)
+        assert project_places.find(conn, 'hermes')[0][0].id == kept
+
+    async def go():
+        sid = await create(env)
+        await submit(env, sid, text, 'i1')
+        assert (await info(env, sid))['session_project']['id'] == kept
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert [p.name for p in pdb.list_projects(conn, include_archived=True)] == ['Pantheon', 'Hermes']
+    run(go(), env)
 
 
 def test_a_guessed_project_the_message_never_names_is_not_created(env):
@@ -485,3 +509,17 @@ def test_session_info_carries_the_mutation_fence(env):
         await rpc(env, 'session.mutate', session_id=sid, request_id='pin', operation='sidebar',
                   expected_revision=second['revision'], payload={'pinned': True})
     run(go(), env)
+
+
+def test_busy_board_database_does_not_refuse_an_admitted_prompt(monkeypatch):
+    """A locked projects.db used to answer "send failed" for a message the gateway had already taken."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    from gateway import project_board_sessions, session_assist
+
+    def locked(*_args):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(project_board_sessions, 'sync_membership', locked)
+    session_assist.after_admission(SimpleNamespace(authority=None), SimpleNamespace(session_id='s'), 'hi')

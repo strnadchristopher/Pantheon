@@ -1,4 +1,4 @@
-"""``hermes dashboard`` / ``hermes serve`` for a user who never moved to the gateway.
+"""``pantheon dashboard`` / ``pantheon serve`` for a user who never moved to the gateway.
 
 Naming this home's gateway as the holder of the requested port costs a round trip on the gateway's
 control socket (bounded at 2 s against a slow gateway), so it is asked only once the port is known
@@ -24,7 +24,7 @@ from tests.hermes_cli.live_gateway import (
 
 pytestmark = pytest.mark.platforms("linux")
 
-_OLD_HINT = ("  Port {port} on 127.0.0.1 is already in use — likely another 'hermes serve' / 'hermes dashboard' "
+_OLD_HINT = ("  Port {port} on 127.0.0.1 is already in use — likely another 'pantheon serve' / 'pantheon dashboard' "
              "backend or the Hermes gateway. Stop the other process, or pass --port <other> "
              "(--port 0 picks a free ephemeral port).")
 

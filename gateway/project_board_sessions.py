@@ -6,10 +6,17 @@ import json
 import logging
 import re
 import uuid
+import weakref
 from pathlib import Path
 
+from gateway import asks
+from gateway.agent_identity import agent_name, agent_note, assign_agent
+from gateway.ask_reading import UNWORDED, closing_ask
 from gateway.response_filters import is_intentional_silence_response
+from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
+from gateway.session_restart_resume import dropped, input_seq, is_waiting, marker
+from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
 from hermes_cli.sqlite_util import write_txn
@@ -33,7 +40,7 @@ def database(authority):
 
 async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
                            model=None):
-    """Create a native task chat without attaching the caller as a viewer."""
+    """Create a native task chat without attaching the caller as a viewer. Its agent gets a name to be reached by."""
     from gateway.session_local import commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
@@ -49,20 +56,23 @@ async def create_task_chat(authority, actor, request_id, project, *, client_loca
     await asyncio.to_thread(warm_desktop_route, params)
     staged = stage_local_session(authority, actor, params, client_local=client_local,
                                  desktop_local=desktop_local, project_chat=True)
-    if not isinstance(staged, dict):
-        return staged
-    await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
-                                           epoch=authority.epoch, receipt=staged))
-    return restore_local_session(authority, staged['session_id'])
+    if isinstance(staged, dict):
+        await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
+                                               epoch=authority.epoch, receipt=staged))
+        staged = restore_local_session(authority, staged['session_id'])
+    await tracked_write(authority, partial(assign_agent, authority, staged.session_id))
+    return staged
 
 
-def named_card(authority, card):
-    """Project the current session name (and, In Progress, its latest step) without changing the
-    saved task or its revision."""
+def named_card(authority, card, *, agent=True):
+    """Project the current session name, its agent (and, In Progress, its latest step) without changing
+    the saved task or its revision. ``agent=False`` leaves the agent to a caller that reads them in one go."""
+    if agent and card['session_id'] and (name := agent_name(authority, card['session_id'])):
+        card = dict(card, agent_name=name)
     if card['session_id'] and card['status'] != 'todo':
-        session = authority_persistence(authority).sessions.get(card['session_id'])
-        if session and session.title and session.title.strip():
-            card = dict(card, title=session.title)
+        title = authority_persistence(authority).sessions.get_title(card['session_id'])
+        if title and title.strip():
+            card = dict(card, title=title)
     if card['session_id'] and card['status'] == 'running':
         try:
             activity = latest_action(authority, card['session_id'])
@@ -71,6 +81,8 @@ def named_card(authority, card):
             activity = None
         if activity:
             card = dict(card, activity=activity)
+    if card['session_id'] and card['status'] == 'needs_you':
+        card = attach(authority, card, card['session_id'])
     return card
 
 
@@ -121,7 +133,7 @@ def recover_routing(authority):
             if any(a.request_id == row['attempt'] for a in admissions):
                 board.update(db, row, status='running', detail=None)
             else:
-                board.update(db, row, status='needs_you', detail='Routing stopped before admission. Retry to continue.')
+                board.update(db, row, status='needs_you', detail='A restart stopped this task before it began. Retry it, or move it back to To Do.')
 
 
 def paused(authority, sid, *, routing=False, pending=None):
@@ -206,13 +218,15 @@ def sync_membership(authority, sid, text=''):
                     text = original['original_text'] if original else historical.payload['text']
             at = board.now()
             db.execute("""INSERT INTO project_cards(project_id,id,owner,session_id,body,title,status,created_at,moved_at)
-                          VALUES(?,?,?,?,?,?,'needs_you',?,?)""",
-                       (pid, sid, live.source.user_id, sid, text, board.title(text), at, at))
+                          VALUES(?,?,?,?,?,?,?,?,?)""",
+                       (pid, sid, live.source.user_id, sid, text, board.title(text), 'running' if text else 'done', at, at))
         else:
             changes = {'body': text, 'title': board.title(text)} if text and not row['body'] and row['status'] != 'todo' else {}
             if text:
                 # A dismissed chat that gets a new message is live work again.
                 changes['dismissed_at'] = None
+                if row['status'] == 'done':
+                    changes['status'] = 'running'
             board.update(db, row, project_id=pid, **changes)
 
 
@@ -240,8 +254,8 @@ def project_guidance(authority, sid):
     if not (home / 'projects.db').exists():
         return ''
     project = session_project(authority, sid)
-    if not project:
-        return ''
+    if not project:  # one of Home's assignments outside projects
+        return agent_note(agent_name(authority, sid))
     with database(authority) as db:
         on_board = db.execute("SELECT 1 FROM project_cards WHERE session_id=? AND status!='todo'",
                               (sid,)).fetchone() is not None
@@ -252,17 +266,24 @@ def project_guidance(authority, sid):
             root = found and (found.primary_path or next(
                 (f.path for f in found.folders if f.is_primary), found.folders[0].path if found.folders else None))
             detected = board.detected_quick_check(root)
-        return board.guidance(config, on_board, detected)
+        policy = board.guidance(config, on_board, detected)
+    return '\n'.join(filter(None, (agent_note(agent_name(authority, sid)), policy)))
 
 
 def complete_from_agent(authority, sid):
     """``desktop_project complete``: the running turn declares its board task finished.
 
     The declaration covers the turn that made it; a later user turn clears it (see
-    ``_declared``). A machinery turn (a background notification) does not."""
+    ``_declared``). A machinery turn (a background notification) does not. Work that still waits on an
+    answer is not finished: the ask is settled first, with what was found."""
     store = authority_persistence(authority)
     running = next((a for a in store.admissions.list(session_id=sid) if a.status == 'started'), None)
     turn = running or store.admissions.latest_admission(session_id=sid, payload_marker='text')
+    ask = asks.open_for(store, sid)
+    if ask and turn and (ask['seq'] >= turn.seq or _machinery(turn)):
+        raise ValueError(f'This task still has an open ask ({ask["id"]}): {ask["message"] or ask["text"]} '
+                         'If it was answered or done, call settle with that id and what you checked, then complete. '
+                         'If not, end your turn; the answer arrives as its own turn.')
     with database(authority) as db, write_txn(db):
         row = db.execute("SELECT * FROM project_cards WHERE session_id=? AND status!='todo'", (sid,)).fetchone()
         if row is None:
@@ -278,19 +299,21 @@ def latest_turn_seq(authority, sid):
 
 
 def _machinery_payload(payload):
-    return bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+    return bool(payload.get('local_automation_v1') or payload.get('agent_message_v1')
+                or marker(payload).get('wake') or (payload.get('native_text_v1') or {}).get('automation'))
 
 
 def _machinery(admission):
-    """A background notification or other automation wake, not something the user said."""
+    """A background notification, another agent's message or other automation wake, not something the user said."""
     return _machinery_payload(admission.payload)
 
 
 def _silent(admission, result):
     """A completed turn that said nothing (housekeeping, or ``[SILENT]`` after a background
     notification). A failed, interrupted or unsettled turn always counts. A ``cancelled`` input never
-    ran: it was withdrawn while queued, replaced, or folded into a later notification batch."""
-    if admission.status == 'terminal' and admission.outcome == 'cancelled':
+    ran: it was withdrawn while queued, replaced, or folded into a later notification batch. A
+    ``steered`` one ran inside the turn before it, whose reply answers both."""
+    if admission.status == 'terminal' and admission.outcome in {'cancelled', 'steered'}:
         return True
     if admission.status != 'terminal' or admission.outcome != 'completed' or result.get('failed') or result.get('error'):
         return False
@@ -298,9 +321,28 @@ def _silent(admission, result):
     return not (isinstance(response, str) and response.strip()) or is_intentional_silence_response(response)
 
 
+# What the board reads of a settled turn, per store. The stored result also carries the turn's whole
+# transcript, and every card is projected each second. Compaction and retirement keep these fields.
+_REPLY_FIELDS = ('final_response', 'error', 'failed')
+_REPLIES_HELD = 512
+_replies = weakref.WeakKeyDictionary()
+
+
 def _settled(store, admission):
+    """The settled turn's ``_REPLY_FIELDS``, those it has; ``{}`` while nothing is stored."""
+    held = _replies.setdefault(store, {})
+    key = (admission.admission_id, admission.generation, admission.status, admission.outcome)
+    if (reply := held.get(key)) is not None:
+        return reply
     stored = store.admissions.settled_result(admission_id=admission.admission_id)
-    return ((stored.result or {}).get('result') or {}) if stored else {}
+    if stored is None:
+        return {}
+    result = (stored.result or {}).get('result') or {}
+    reply = {field: result[field] for field in _REPLY_FIELDS if field in result}
+    if len(held) >= _REPLIES_HELD:
+        held.clear()
+    held[key] = reply
+    return reply
 
 
 def _substantive(store, sid, latest):
@@ -320,17 +362,27 @@ def _substantive(store, sid, latest):
     return None
 
 
+def reported_turn(store, sid, latest, *, asked=False):
+    """The turn a notice about *latest* is about, so a wake that says nothing reports nothing again:
+    the last one that said something or, with *asked*, the last one the user started."""
+    if asked:
+        return next((a for a in reversed(store.admissions.list(session_id=sid, pending_only=False))
+                     if 'text' in a.payload and not _machinery(a)), latest)
+    judged = _substantive(store, sid, latest) if latest.status == 'terminal' else None
+    return judged[0] if judged else latest
+
+
 def _declared(store, sid, row, latest):
     """Whether a declared completion still holds: no user turn was admitted after it."""
     if not row['completed_by']:
         return False
     covered = row['completed_seq'] or 0
-    if latest is None or latest.seq <= covered:
+    if latest is None or input_seq(latest) <= covered:
         return True
     if not _machinery(latest):
         return False
     return all(_machinery(a) for a in store.admissions.list(session_id=sid, pending_only=False)
-               if a.seq > covered and 'text' in a.payload)
+               if input_seq(a) > covered and 'text' in a.payload)
 
 
 _QUESTION_TAIL = 80  # transcript rows read to find what a finished turn ended on
@@ -360,6 +412,10 @@ def _calls(tool_calls):
     return found
 
 
+# A prompt whose own words are gone. Nobody can answer these, so an agent has to word them.
+_VAGUE = ('A question is waiting for you', 'Approval needed')
+
+
 def _unanswered(name, arguments, content):
     """The question a timed-out or unanswered clarify or approval left with the user, else None."""
     text = _text(content)
@@ -373,20 +429,21 @@ def _unanswered(name, arguments, content):
         responses = [r for r in reply.get('responses') or () if isinstance(r, dict)]
         open_ = [r for r in responses if r.get('status') == 'unanswered']
         if open_ or reply.get('outcome') in {'timed_out', 'undelivered'}:
-            return str((open_ or responses or [{}])[0].get('question') or 'A question is waiting for you')
+            return str((open_ or responses or [{}])[0].get('question') or _VAGUE[0])
         return None
     if 'timed out without user response' in text or 'approval was withdrawn before the user answered' in text:
         try:
             command = json.loads(arguments).get('command')
         except (ValueError, AttributeError):
             command = None
-        return f'Approval needed: {command}' if command else 'Approval needed'
+        return f'Approval needed: {command}' if command else _VAGUE[1]
     return None
 
 
-def _waiting_question(authority, sid, seq):
-    """What the last substantive turn ended waiting on: its final tool batch was a clarify or an
-    approval the user never answered, or the thread ended with a question in prose."""
+def _waiting_ask(authority, sid, seq, reply=None):
+    """What the last substantive turn ended waiting on, as ``ask_reading.closing_ask`` gives it: its final
+    tool batch was a clarify or an approval the user never answered, or its reply asks for something.
+    *reply* names that turn's answer when a later turn may already be writing to the transcript."""
     memo = getattr(authority, '_board_questions', None)
     if memo is None:
         memo = authority._board_questions = {}
@@ -401,12 +458,14 @@ def _waiting_question(authority, sid, seq):
             current = []
         current.append(message)
     turns.append(current)
-    question = None
+    found = None
     for turn in reversed(turns):
         replies = [m for m in turn if m.role == 'assistant']
         final = _text(replies[-1].content) if replies else ''
         if not final.strip() or is_intentional_silence_response(final):
             continue  # a silent turn: the one before it is what the card shows
+        if reply is not None and final.strip() != reply.strip():
+            continue  # the turn running now
         batches = [index for index, m in enumerate(turn) if m.role == 'assistant' and m.tool_calls]
         if batches:
             calls = _calls(turn[batches[-1]].tool_calls)
@@ -416,30 +475,45 @@ def _waiting_question(authority, sid, seq):
                 name, arguments = calls.get(message.tool_call_id, (message.tool_name or '', '{}'))
                 question = _unanswered(name or message.tool_name or '', arguments, message.content)
                 if question:
+                    question = ' '.join(question.split())
+                    # An approval nobody answered reads as a statement, so it is a task rather than a question.
+                    found = (('question' if question.endswith('?') else 'task', question, '', True)
+                             if len(question) <= asks.TEXT_MAX and question not in _VAGUE else ('task', UNWORDED, '', False))
                     break
-        if question is None:
-            line = final.strip().splitlines()[-1].strip()
-            if line.endswith('?') and not line.startswith(('>', '`', '|')):
-                question = line
+        found = found or closing_ask(final)
         break
     if len(memo) > 512:
         memo.clear()
-    memo[(sid, seq)] = ' '.join(question.split())[:280] if question else None
+    memo[(sid, seq)] = found
     return memo[(sid, seq)]
+
+
+def _waiting_question(authority, sid, seq, reply=None):
+    """The specific words of :func:`_waiting_ask`, whole, or None when the reply states none."""
+    ask = _waiting_ask(authority, sid, seq, reply)
+    return ask[1] if ask and ask[3] else None
 
 
 _SILENCE_PREFIX = re.compile(r'^\s*\[(?:SILENT|静默|沉默|审核)\]\s*[:\-–—]?\s*', re.IGNORECASE)
 
 
+DETAIL_MAX = 240
+
+
 def card_detail(text):
-    """The line a card shows under its title: the reply without silence markers. A reply that is
+    """The line a card shows under its title: the whole sentences of :func:`spoken` that fit."""
+    return board.whole_line(spoken(text), DETAIL_MAX) or None
+
+
+def spoken(text):
+    """A reply without its silence markers. A reply that is
     only a marker, or nothing, gives ``None``; the autonomous lane's ``[SILENT] nothing new`` prefix
     and a marker closing a real reply are control tokens, not something to read."""
     from gateway.response_filters import strip_trailing_silence_marker
     if not isinstance(text, str) or is_intentional_silence_response(text):
         return None
     cleaned = _SILENCE_PREFIX.sub('', strip_trailing_silence_marker(text) or '').strip()
-    return cleaned[:240] or None
+    return cleaned or None
 
 
 # What a card says for a turn that ended without a reply, instead of the bare ledger word.
@@ -449,11 +523,49 @@ _UNFINISHED = {
 }
 
 
+def _held(store, row, sid, seq, found, why, *, old):
+    """The projection of a turn that ended needing something: Needs You once its ask reached the person,
+    In Progress while an agent holds it, None when it is settled. An *old* turn raises nothing new."""
+    ask = asks.open_for(store, sid)
+    # A turn that stated its ask through the tool is not read for a second one, even once that is settled.
+    if ask is None and found and not old and not asks.raised_since(store, sid, seq):
+        kind, text, said, worded = found
+        ask = asks.create(store, session_id=sid, seq=seq, project_id=row['project_id'], kind=kind,
+                          text=text, why=said or why, worded=worded, level='manager')
+    if ask is None or ask['state'] != 'open':
+        return None
+    if ask['level'] == 'person':
+        return dict(status='needs_you', detail=ask['message'] or ask['text'])
+    if not (ask['message'] or ask['worded']):
+        return dict(status='running', detail='Its Project Manager is working out what this still needs.')
+    holder = 'its Project Manager' if ask['level'] == 'manager' else 'the main agent'
+    return dict(status='running', detail=f"Asked {holder}: {ask['text']}"[:240])
+
+
+def _broke(store, sid, admission, summary, reply):
+    """What a turn that did not finish leaves to ask, as ``_held`` takes it. A stop someone asked for is
+    not a blocker, but a question its *reply* still got out is wanted, or else what the thread was waiting
+    on before it. A crash or a restart is one, for the manager to pick up: he hears of it only in an
+    agent's words, as he cannot act on an error."""
+    if admission.outcome != 'interrupted' or dropped(store, admission):
+        return 'task', f'Get this thread going again: {summary}', '', False
+    said = closing_ask(reply)
+    if said and said[0] == 'question' and said[3]:
+        return said
+    lost = asks.cleared_by_input(store, sid)
+    if lost and all(a.outcome in {'interrupted', 'cancelled'} for a in store.admissions.list(session_id=sid, pending_only=False)
+                    if a.seq >= lost['cleared_for'] and 'text' in a.payload):
+        asks.reopen(store, lost['id'], input_seq(admission))
+    return None
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
-    A finished turn is Done only when completion was declared (by the agent or the user) or a
-    linked pull request says so. Otherwise its result waits for the user in Needs You."""
+    Needs You takes a parked prompt, a missed approval, or an ask that climbed to the person
+    (``gateway.asks``). A turn that ended on a question, or broke, asks the thread's Project Manager
+    first and stays In Progress meanwhile, as does a session that is running or that background work
+    will wake (``will_wake``). Any other finished turn is Done, unless its pull request says otherwise."""
     sid = row['session_id']
     store = authority_persistence(authority)
     if sid is None or row['status'] in {'triage', 'todo'}:
@@ -471,32 +583,62 @@ def session_projection(authority, row, link=None):
     if live and admission.status == 'started':
         prompt = live.controls.first_waiting(admission.generation)
         if prompt:
-            return dict(status='needs_you', detail=(prompt.get('question') or prompt.get('description')
-                        or prompt.get('command') or 'Approval required')[:240])
+            return dict(status='needs_you', detail=prompt.get('question') or prompt.get('description')
+                        or prompt.get('command') or 'Approval required')
     declared = _declared(store, sid, row, latest)
     cleared = {} if declared or not row['completed_by'] else dict(completed_by=None, completed_seq=None)
-    if admission.status in {'started', 'queued'}:
-        # A background notification usually ends silently: the card waits for what it says.
-        return {} if _machinery(admission) else dict(status='running', detail=None, **cleared)
+    unmerged = bool(link) and project_pull_request.stored_state(link) not in {'MERGED', 'CLOSED'}
+    finished = row['status'] == 'done' or (declared and not unmerged)
+    if admission.status in {'started', 'queued'} or is_waiting(store, admission):
+        # A turn a restart cut is in progress until its continuation ends. A background notification reopens neither finished work nor a question the user still owes.
+        ask = asks.open_for(store, sid)
+        if _machinery(admission) and (finished or (ask and ask['level'] == 'person')):
+            return {}
+        if ask and not _machinery(admission):
+            asks.clear(store, session_id=sid, before_seq=input_seq(admission), reason=asks.NEW_INPUT)
+        return dict(status='running', detail=None, **cleared)
+    if lapsed := missed(authority, sid):
+        # The agent went on without an answer it asked for: that is the person's to settle, whatever it said after.
+        return dict(status='needs_you', detail=subject(lapsed, names=True), **cleared)
     judged = _substantive(store, sid, admission)
     if judged is None:
-        return cleared  # nothing but silent turns since the card last moved
+        # Nothing but silent turns: they leave the card where it was, and never In Progress for good.
+        stopped = row['status'] == 'running' and not finished and not will_wake(authority, sid)
+        return dict(status='done', **cleared) if stopped else cleared
     admission, result = judged
     if row['attempt'] and admission.seq <= row['prior_seq']:
         return cleared
+    if not _machinery(admission) and asks.open_for(store, sid):
+        # A quick turn may start and end between two reads of the board.
+        asks.clear(store, session_id=sid, before_seq=input_seq(admission), reason=asks.NEW_INPUT)
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
     summary = card_detail(result.get('error') or result.get('final_response')) or _UNFINISHED.get(
         admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
     # A declaration covers the turn it was made on, however that turn ended: a person who marks a
     # failed, interrupted or restart-stopped turn done has read it. A later turn decides afresh.
-    if not successful and not (declared and admission.seq <= (row['completed_seq'] or 0)):
-        return dict(status='needs_you', detail=summary, **cleared)
-    if declared:
+    # A card found already Done raises nothing for the turn it rests on; a later turn, whoever started it, does.
+    read = authority.__dict__.setdefault('_asks_read', {})  # the newest turn read for an ask, per chat
+    old = row['status'] == 'done' and admission.seq <= read.setdefault(sid, admission.seq)
+    read[sid] = admission.seq
+    if declared and asks.open_for(store, sid):
+        # An agent that asked in the turn it completed still waits; a person who marks a card done has read it.
+        asks.clear(store, session_id=sid, before_seq=(row['completed_seq'] or 0) + (row['completed_by'] != 'agent'),
+                   reason='the work was finished')
+    if declared and admission.seq <= (row['completed_seq'] or 0) and not asks.open_for(store, sid):
+        if successful and not finished and will_wake(authority, sid):
+            return dict(status='running', detail=None)  # it lands its own pull request next
         return dict(status='done', detail=summary)
-    if link and project_pull_request.stored_state(link) != 'CLOSED':
-        return dict(status='done', detail=summary)  # the pull request decides (``_project_pr``)
-    question = _waiting_question(authority, sid, admission.seq)
-    return dict(status='needs_you', detail=question or summary, **cleared)
+    if successful:
+        held = _held(store, row, sid, admission.seq, _waiting_ask(authority, sid, admission.seq),
+                     'The thread ended its turn waiting on this.', old=old)
+    else:
+        broke = _broke(store, sid, admission, summary, result.get('final_response') or '')
+        held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
+    if held:
+        return dict(held, **cleared)
+    if successful and not finished and will_wake(authority, sid):
+        return dict(status='running', detail=None, **cleared)
+    return dict(status='done', detail=summary, **cleared)  # an open pull request decides (``_project_pr``)
 
 
 # A pull request the chat itself opened: the result of `gh pr create`, a POST to the pulls API, or a
@@ -629,7 +771,8 @@ def _project_pr(link, config, observation, changes, declared=False):
         state = project_pull_request.stored_state(fresh)
     else:
         fresh, state = observation or (link, stored)
-    status = {'MERGED': 'done', 'OPEN': 'pr_open'}.get(state, 'needs_you')
+    # A closed pull request is an outcome; one GitHub cannot show right now is still open as far as we know.
+    status = {'MERGED': 'done', 'CLOSED': 'done'}.get(state, 'pr_open')
     if state == 'UNAVAILABLE':
         detail = 'GitHub status unavailable'
         # A transient error cannot erase a known close. A new input still retires its link.
@@ -652,7 +795,7 @@ def _project_pr(link, config, observation, changes, declared=False):
 
 
 def refresh(authority, row, config, observation=None):
-    if row['session_id'] and authority_persistence(authority).sessions.get(row['session_id']) is None:
+    if row['session_id'] and authority_persistence(authority).sessions.list_row(row['session_id']) is None:
         with database(authority) as db, write_txn(db):
             current = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?',
                                  (row['project_id'], row['id'])).fetchone()
@@ -675,9 +818,14 @@ def refresh(authority, row, config, observation=None):
     if link and row['status'] != 'triage':
         declared = bool(row['completed_by']) and 'completed_by' not in changes
         _project_pr(link, config, observation, changes, declared)
-    with database(authority) as db, write_txn(db):
+    with database(authority) as db:
+        if all(row[key] == value for key, value in changes.items()):
+            # Nothing to write, so no write lock: every open board polls every card. The row is still
+            # read again, as a person may have changed it since the poll began.
+            return board.card(board.get(db, row['project_id'], row['id']))
         try:
-            return board.card(board.update(db, row, **changes))
+            with write_txn(db):
+                return board.card(board.update(db, row, **changes))
         except AuthorityRefusal as exc:
             if exc.reason != 'revision_conflict':
                 raise

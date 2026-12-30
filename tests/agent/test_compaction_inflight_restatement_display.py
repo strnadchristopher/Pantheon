@@ -95,6 +95,7 @@ def test_real_turn_mid_turn_compaction_shows_the_request_once(db, tmp_path, monk
     compressor = agent.context_compressor
     compressor.tail_mode, compressor.summary_target_ratio, compressor.protect_last_n = "legacy", 0.01, 3
     compressor.tail_token_budget = None
+    compressor.prepared_compaction = None  # a window prepared ahead would keep the request verbatim
     history = []
     for n in range(1, 9):
         agent.client.chat.completions.create.side_effect = [_reply(f"A{n} " + "lorem ipsum " * 300, 5_000)]

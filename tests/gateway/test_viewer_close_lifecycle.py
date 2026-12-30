@@ -485,6 +485,8 @@ async def _hard_killed_mid_turn(tmp_path, monkeypatch):
     """Ctrl+D mid-turn, then the owner dies with no shutdown code (SIGKILL): the started admission
     and the stored close are all that is left; the next owner recovers the admission ``unknown``."""
 
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
     viewer, subscription = await _open(db, authority, tmp_path)
     db.admissions.admit(epoch=authority.epoch, principal_id='native', session_id='chat',

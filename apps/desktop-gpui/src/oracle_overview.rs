@@ -4,9 +4,12 @@
 //! with its counts. This module owns the wire shapes, their order, the three sections, the
 //! project notes Oracle posts in its conversation, and the Oracle label on a message it sent a
 //! Project Manager. Drawing lives in `oracle_overview_ui.rs`, state in `oracle_overview_state.rs`.
+use crate::approvals::WaitKind;
+use crate::oracle_attention::lenient;
 use crate::project_manager::{ACTIVITY_MAX, DETAIL_MAX, clip};
+use crate::transcript::{TaskNotice, TaskState};
 use crate::wire::{Message, Method};
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
 /// The gateway advertises this when Oracle can answer `home.overview`.
 pub const CAPABILITY: &str = "home-overview-v1";
@@ -26,19 +29,6 @@ pub struct ReadOverview {}
 impl Method for ReadOverview {
     const NAME: &'static str = "home.overview";
     type Reply = Overview;
-}
-
-/// One malformed entry is left out; it never costs the person the rest of the overview.
-fn lenient<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let raw = Option::<Vec<serde_json::Value>>::deserialize(de)?.unwrap_or_default();
-    Ok(raw
-        .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
-        .collect())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -83,8 +73,13 @@ pub struct Need {
     #[serde(default)]
     pub session: Option<String>,
     pub title: String,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     #[serde(default)]
     pub detail: String,
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -110,16 +105,14 @@ pub struct Thread {
     pub activity: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
 }
 
 impl Thread {
     pub fn needs_you(&self) -> bool {
         matches!(self.phase, Phase::Blocked | Phase::Stalled)
     }
-}
-
-fn clean_text(text: &str, max: usize) -> String {
-    clip(text, max)
 }
 
 fn clean_opt(text: Option<String>, max: usize) -> Option<String> {
@@ -135,7 +128,7 @@ impl Overview {
             .retain(|project| !project.id.trim().is_empty());
         self.projects.truncate(PROJECTS_MAX);
         for project in &mut self.projects {
-            project.name = clean_text(&project.name, TITLE_MAX);
+            project.name = clip(&project.name, TITLE_MAX);
             if project.name.is_empty() {
                 project.name = "Untitled project".into();
             }
@@ -146,8 +139,8 @@ impl Overview {
             project.needs.retain(|need| !need.title.trim().is_empty());
             project.needs.truncate(NEEDS_MAX);
             for need in &mut project.needs {
-                need.title = clean_text(&need.title, TITLE_MAX);
-                need.detail = clean_text(&need.detail, DETAIL_MAX);
+                need.title = clip(&need.title, TITLE_MAX);
+                need.detail = clip(&need.detail, DETAIL_MAX);
                 need.session = need.session.take().filter(|sid| !sid.trim().is_empty());
             }
             // A count never says less than the needs it lists.
@@ -157,7 +150,7 @@ impl Overview {
         self.threads
             .retain(|thread| !thread.session.trim().is_empty() && !thread.title.trim().is_empty());
         for thread in &mut self.threads {
-            thread.title = clean_text(&thread.title, TITLE_MAX);
+            thread.title = clip(&thread.title, TITLE_MAX);
             thread.activity = clean_opt(thread.activity.take(), ACTIVITY_MAX);
             thread.detail = clean_opt(thread.detail.take(), DETAIL_MAX);
         }
@@ -176,10 +169,6 @@ impl Overview {
                 .iter()
                 .filter(|thread| thread.needs_you())
                 .count()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.projects.is_empty() && self.threads.is_empty()
     }
 
     pub fn project(&self, id: &str) -> Option<&Project> {
@@ -222,10 +211,12 @@ pub struct NeedCard {
     pub session: Option<String>,
     pub card: Option<String>,
     pub title: String,
+    pub agent: Option<String>,
     /// What is needed, in one or two lines.
     pub detail: String,
     /// It stopped rather than asked.
     pub stalled: bool,
+    pub waiting_on: Option<WaitKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,12 +246,14 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                 session: need.session.clone(),
                 card: Some(need.card.clone()).filter(|card| !card.is_empty()),
                 title: need.title.clone(),
+                agent: need.agent_name.clone(),
                 detail: if need.detail.is_empty() {
                     "Waiting for you".into()
                 } else {
                     need.detail.clone()
                 },
                 stalled: false,
+                waiting_on: need.waiting_on,
             }));
         }
         let more = project
@@ -288,6 +281,7 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                 session: Some(thread.session.clone()),
                 card: None,
                 title: thread.title.clone(),
+                agent: None,
                 detail: thread.detail.clone().unwrap_or_else(|| {
                     if stalled {
                         "Stopped making progress".into()
@@ -296,6 +290,7 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                     }
                 }),
                 stalled,
+                waiting_on: thread.waiting_on,
             }));
         }
     }
@@ -389,10 +384,6 @@ impl Counts {
         .filter(|(_, count)| *count > 0)
         .collect()
     }
-
-    pub fn is_quiet(&self) -> bool {
-        self.chips().is_empty()
-    }
 }
 
 /// A labelled chip's frame around its text: its side padding and the gap to the next chip. A
@@ -423,16 +414,6 @@ pub enum NoteKind {
     Finished,
 }
 
-impl NoteKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Reply => "Reply",
-            Self::NeedsYou => "Needs you",
-            Self::Finished => "Finished",
-        }
-    }
-}
-
 /// A note in Oracle's conversation about a project (contract item 4): an assistant row with
 /// `display_metadata.home_project`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,9 +423,36 @@ pub struct ProjectNote {
     pub manager_session: Option<String>,
     pub kind: NoteKind,
     pub line: String,
+    /// The thread the note is about; none when it is about the project itself.
+    pub session: Option<String>,
+    pub title: Option<String>,
 }
 
 impl ProjectNote {
+    /// The note's line without the thread's name, which its link already shows.
+    pub fn detail(&self) -> &str {
+        self.title
+            .as_deref()
+            .and_then(|title| {
+                // The gateway leads with at most 80 characters of the name.
+                let end = title
+                    .char_indices()
+                    .nth(80)
+                    .map_or(title.len(), |(at, _)| at);
+                self.line.strip_prefix(&title[..end])?.strip_prefix(": ")
+            })
+            .unwrap_or(&self.line)
+    }
+
+    /// What the note says in Oracle's chat. Oracle writes its own message about replies and
+    /// questions; finished work has only this one.
+    pub fn words(&self) -> Option<String> {
+        (self.kind == NoteKind::Finished).then(|| match &self.session {
+            Some(session) => format!("{}{session}: {}", crate::session_ref::PREFIX, self.detail()),
+            None => format!("{}: {}", self.name, self.line),
+        })
+    }
+
     pub fn from_message(message: &Message) -> Option<Self> {
         if message.role != "assistant" {
             return None;
@@ -474,24 +482,66 @@ impl ProjectNote {
             .map(|name| clip(name, TITLE_MAX))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Project".into());
+        let text = |key: &str| {
+            meta[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
         Some(Self {
             project,
             name,
-            manager_session: meta["manager_session"]
-                .as_str()
-                .map(str::trim)
-                .filter(|sid| !sid.is_empty())
-                .map(str::to_owned),
+            manager_session: text("manager_session"),
             kind,
             line,
+            session: text("session"),
+            title: text("title"),
         })
     }
 }
 
+/// How a row reads in Oracle's chat, which holds only the person's messages and Oracle's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeRow {
+    /// A message, as it is.
+    Message,
+    /// A notice nobody else words: one plain line with its session link.
+    Words(String),
+    /// Said elsewhere: Oracle's own message, or its attention list.
+    Quiet,
+}
+
+pub fn home_row(message: &Message) -> HomeRow {
+    let words = if let Some(task) = TaskNotice::from_message(message) {
+        // Oracle writes about finished work itself; a question has only its notice.
+        (task.state == TaskState::Blocked).then(|| {
+            let text = message.text();
+            let body = text.split_once(" — ").map_or(&*text, |(_, body)| body);
+            format!("{}{}: {body}", crate::session_ref::PREFIX, task.session)
+        })
+    } else if let Some(note) = ProjectNote::from_message(message) {
+        note.words()
+    } else {
+        return HomeRow::Message;
+    };
+    words.map_or(HomeRow::Quiet, HomeRow::Words)
+}
+
 /// How the gateway records a message Oracle sent a Project Manager on the person's behalf.
 pub const HANDOFF_KIND: &str = "oracle_handoff";
-/// The words the gateway puts before it (what the Project Manager reads).
-pub const HANDOFF_PREFIX: &str = "From Oracle, on the user's behalf:";
+/// The words the gateway puts before it (what the Project Manager reads) are
+/// `From <main agent>, on the user's behalf:`.
+const HANDOFF_PREFACE_END: &str = ", on the user's behalf:";
+/// Who the preface named before it carried the main agent's own name.
+const HANDOFF_FORMER_NAME: &str = "Oracle";
+
+/// The name in a handoff's preface and the words after it.
+fn handoff_preface(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix("From ")?
+        .split_once(HANDOFF_PREFACE_END)
+        .filter(|(name, _)| !name.is_empty() && !name.contains('\n'))
+}
 
 /// A message Oracle sent a Project Manager: what the bubble shows (its words without the
 /// gateway's preface), or `None` for anything else.
@@ -501,11 +551,19 @@ pub fn oracle_handoff(message: &Message) -> Option<String> {
     }
     let text = message.text();
     let trimmed = text.trim_start();
-    let stripped = trimmed.strip_prefix(HANDOFF_PREFIX);
-    if message.display_kind.as_deref() != Some(HANDOFF_KIND) && stripped.is_none() {
+    let preface = handoff_preface(trimmed);
+    // Unmarked, only the former name's preface counts: a person can type the rest.
+    if message.display_kind.as_deref() != Some(HANDOFF_KIND)
+        && preface.is_none_or(|(name, _)| name != HANDOFF_FORMER_NAME)
+    {
         return None;
     }
-    Some(stripped.unwrap_or(trimmed).trim().to_owned())
+    Some(
+        preface
+            .map_or(trimmed, |(_, words)| words)
+            .trim()
+            .to_owned(),
+    )
 }
 
 // --- reading it -----------------------------------------------------------------------------
@@ -617,7 +675,7 @@ mod tests {
             busy.counts.chips(),
             vec![(Chip::Running, 2), (Chip::PrOpen, 1), (Chip::Todo, 3)]
         );
-        assert!(read.project("p_quiet").unwrap().counts.is_quiet());
+        assert!(read.project("p_quiet").unwrap().counts.chips().is_empty());
         // A count never says less than the needs it lists.
         let short = overview(
             json!({"projects": [{"id": "p", "name": "P", "counts": {"needs_you": 0},
@@ -762,9 +820,45 @@ mod tests {
             {"card": "c", "title": "3"}, {"card": "d", "title": "4"}]}]}));
         assert_eq!(needs.projects[0].needs.len(), NEEDS_MAX);
         assert_eq!(needs.projects[0].name, "Untitled project");
-        assert!(overview(json!({})).is_empty());
+        let empty = overview(json!({}));
+        assert!(empty.projects.is_empty() && empty.threads.is_empty());
         assert_eq!(ReadOverview::NAME, "home.overview");
         assert_eq!(serde_json::to_value(ReadOverview {}).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn oracles_chat_holds_messages_not_cards() {
+        let note = |kind: &str, session: Option<&str>| {
+            home_row(&message(
+                json!({"role": "assistant", "text": "x", "display_metadata": {"home_project": {
+                "project": "p", "name": "Gimme", "manager_session": "pm", "kind": kind,
+                "session": session, "title": "Fix login", "line": "Fix login: PR opened."}}}),
+            ))
+        };
+        // Oracle's own message covers a reply and a question.
+        assert_eq!(note("reply", Some("a")), HomeRow::Quiet);
+        assert_eq!(note("needs_you", Some("a")), HomeRow::Quiet);
+        assert_eq!(
+            note("finished", Some("a")),
+            HomeRow::Words("@session:a: PR opened.".into())
+        );
+        assert_eq!(
+            note("finished", None),
+            HomeRow::Words("Gimme: Fix login: PR opened.".into())
+        );
+        let task = |phase: &str, body: &str| {
+            home_row(&message(
+                json!({"role": "assistant", "text": format!("Pack it — {body}"),
+                "display_metadata": {"home_task": {"session": "t", "title": "Pack it", "phase": phase}}}),
+            ))
+        };
+        assert_eq!(task("finished", "Task completed. Done."), HomeRow::Quiet);
+        assert_eq!(
+            task("blocked", "The task needs your input."),
+            HomeRow::Words("@session:t: The task needs your input.".into())
+        );
+        let said = message(json!({"role": "assistant", "text": "Gotcha, sent this to Gimme."}));
+        assert_eq!(home_row(&said), HomeRow::Message);
     }
 
     #[test]
@@ -783,6 +877,8 @@ mod tests {
                 manager_session: Some("pm-gimme".into()),
                 kind: NoteKind::NeedsYou,
                 line: "The icon set needs your choice: Outline or Filled.".into(),
+                session: None,
+                title: None,
             }
         );
         let finished = ProjectNote::from_message(&message(json!({
@@ -800,7 +896,6 @@ mod tests {
         .unwrap();
         assert_eq!(reply.kind, NoteKind::Reply);
         assert_eq!(reply.line, "The PM says the cache work lands today.");
-        assert_eq!(NoteKind::NeedsYou.label(), "Needs you");
         // Not a note: no project, or not the assistant's.
         for value in [
             json!({"role": "assistant", "text": "Hello"}),
@@ -819,7 +914,13 @@ mod tests {
             oracle_handoff(&marked).as_deref(),
             Some("Ship the icon set as Outline.")
         );
-        // The fixture or an older gateway: the preface alone marks it.
+        let named = message(json!({"role": "user", "display_kind": "oracle_handoff",
+            "text": "From Juniper, on the user's behalf:\n\nShip the icon set as Outline."}));
+        assert_eq!(
+            oracle_handoff(&named).as_deref(),
+            Some("Ship the icon set as Outline.")
+        );
+        // An older gateway: the preface alone marks it.
         let prefixed = message(json!({"role": "user",
             "text": "From Oracle, on the user's behalf:\n\nPrioritise the login fix."}));
         assert_eq!(
@@ -834,6 +935,7 @@ mod tests {
         );
         for value in [
             json!({"role": "user", "text": "Ship it."}),
+            json!({"role": "user", "text": "From Sam, on the user's behalf: hello"}),
             json!({"role": "assistant", "text": "From Oracle, on the user's behalf: no"}),
         ] {
             assert_eq!(oracle_handoff(&message(value)), None);

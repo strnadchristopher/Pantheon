@@ -108,7 +108,7 @@ def _migrate_config(home: Path) -> None:
 @pytest.mark.parametrize(("env", "config"), [(_BOT_ENV, ""), (_CALLBACK_ENV, ""), ("", _ENABLED_ONLY)],
                          ids=["bot", "callback", "enabled-only"])
 def test_an_upgrade_crossing_v55_still_installs_the_plugin(tmp_path, monkeypatch, env, config):
-    """`hermes update` migrates config.yaml past v55 before the left-core pass: the shared v55 step records that
+    """`pantheon update` migrates config.yaml past v55 before the left-core pass: the shared v55 step records that
     the home ran WeCom (either mode) in core, so the pass still installs the plugin once."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
     home = _home(tmp_path, env=env, config=_CORE_ERA + config)
@@ -126,13 +126,13 @@ def test_an_upgrade_crossing_v55_still_installs_the_plugin(tmp_path, monkeypatch
                          ids=["enabled-only", "bot", "callback", "both-modes"])
 def test_a_home_from_v55_on_that_sets_wecom_up_is_told_the_install_command(tmp_path, env, config):
     """Labs code is installed only when asked: a home that never ran core's WeCom gets one line naming
-    `hermes plugins install wecom` (one, even with both modes set up), and nothing is installed or written."""
+    `pantheon plugins install wecom` (one, even with both modes set up), and nothing is installed or written."""
     home = _home(tmp_path, env=env, config="_config_version: 55\n" + config)
     before = (home / "config.yaml").read_bytes()
     said = []
     assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                             say=said.append) == []
-    assert len(said) == 1 and "hermes plugins install wecom" in said[0]
+    assert len(said) == 1 and "pantheon plugins install wecom" in said[0]
     assert (home / "config.yaml").read_bytes() == before
 
 
@@ -149,7 +149,7 @@ def test_a_home_that_cannot_prove_it_ran_core_wecom_is_told_the_install_command(
         (home / "cache" / "left-core.failed-wecom").unlink(missing_ok=True)
         assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                                 say=said.append) == []
-        assert len(said) == 1 and "hermes plugins install wecom" in said[0], said
+        assert len(said) == 1 and "pantheon plugins install wecom" in said[0], said
         token = set_hermes_home_override(home)
         try:
             save_config({"display": {"compact": True}}, merge_existing=True)  # the home's first stamp
@@ -168,12 +168,12 @@ def test_a_bare_wecom_in_plugins_disabled_is_kept_with_one_enable_notice(tmp_pat
 
     assert lcm.migrate_home(home, install=install, say=said.append) == ["wecom"]
     assert len(said) == 1 and said[0].count("plugins.disabled lists 'wecom'") == 1, said
-    assert "hermes plugins enable wecom" in said[0]
+    assert "pantheon plugins enable wecom" in said[0]
 
 
 def test_no_channels_install_takes_the_labs_plugin_for_a_set_up_wecom_home(monkeypatch):
     """Neither Channels page lists a Labs platform, so the Channels install route refuses one even for a
-    home that has WeCom (here callback mode) set up: the explicit choice is `hermes plugins install wecom`."""
+    home that has WeCom (here callback mode) set up: the explicit choice is `pantheon plugins install wecom`."""
     import hermes_cli.plugins_cmd_install as pci
     from hermes_cli import plugin_catalog
     from hermes_cli.catalog_platform_listing import install_catalog_platform

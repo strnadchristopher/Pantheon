@@ -141,7 +141,7 @@ def hard_kill(proc):
 
 
 def planned_stop(home, proc, desc):
-    """The ``hermes gateway stop`` contract: marker first, then the owner drains itself.
+    """The ``pantheon gateway stop`` contract: marker first, then the owner drains itself.
 
     The marker names the gateway's own pid from ``identify`` (what the PID file carries), not
     the Popen handle: a Windows uv venv ``python.exe`` is a trampoline whose pid differs."""
@@ -449,14 +449,17 @@ def test_native_owner_hard_kill_recovers_queued_admission_once(harness):
 
     async def after_restart(desc):
         await asyncio.to_thread(wait_status, home, 'queued', 'terminal', 60)
+        # The turn died mid-stream, so it resumes once; its follower then runs behind the continuation.
+        await asyncio.to_thread(wait_status, home, 'follower', 'terminal', 60)
         rows = admissions(home)
-        assert rows['started'] == 'unknown' and rows['follower'] == 'queued', rows
+        assert rows['started'] == 'terminal', rows
+        assert [v for k, v in rows.items() if k.startswith('restart-resume:')] == ['terminal'], rows
         async with websocket(home, desc) as ws:
             resumed = await ok(ws, 'session.resume', session_id=sessions['safe'])
             history = json.dumps(resumed['messages'])
             assert 'NATIVE_ACK_WARM' in history and 'NATIVE_ACK_SAFE_QUEUE' in history, resumed
             paused = await ok(ws, 'session.resume', session_id=sessions['blocked'])
-            assert any(p['status'] == 'unknown' for p in paused['pending']), paused
+            assert paused['pending'] == [], paused
 
     with daemon(home, env, 'first.log', fixture='api_recovery_daemon.py') as (owner, desc, _):
         pids.append(owner.pid); epochs.append(desc['authority_epoch'])
@@ -471,13 +474,15 @@ def test_native_owner_hard_kill_recovers_queued_admission_once(harness):
             assert planned_stop(home, owner, desc) == 0
     texts = [r['text'] for r in peer.requests]
     assert texts.count('SAFE_QUEUE') == 1 and texts.count('BLOCK_STARTED') == 1, texts
-    assert 'NEVER_REPLAY' not in texts, texts
+    resumed = [t for t in texts if t.startswith('[System note:') and t.endswith('BLOCK_STARTED')]
+    assert len(resumed) == 1 and texts.count('NEVER_REPLAY') == 1, texts
+    assert texts.index(resumed[0]) < texts.index('NEVER_REPLAY'), texts
     assert epochs == sorted(set(epochs)) and len(set(pids)) == 3, (pids, epochs)
     print(json.dumps({'pids': pids, 'epochs': epochs, 'inference_texts': texts, 'rows': admissions(home)}))
 
 
 def test_native_safe_mode_cli_executes_in_managed_worker(harness):
-    """`hermes chat --safe-mode -q` over subprocess pipes: the turn runs in an out-of-process
+    """`pantheon chat --safe-mode -q` over subprocess pipes: the turn runs in an out-of-process
     managed worker (pid != owner) that opens no writable canonical sqlite."""
     home, env, peer, url, audit = harness['home'], harness['env'], harness['peer'], harness['url'], harness['audit']
 

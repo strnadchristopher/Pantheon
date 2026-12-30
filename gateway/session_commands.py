@@ -122,15 +122,15 @@ _REFUSED_ARGUMENTS = {
 # with the client. Rides the ``unsupported_command`` refusal as ``data.detail`` (the reason stays the
 # same, so shipped clients keep working); Ink and Desktop print it under the refusal.
 REFUSAL_HINTS = {
-    'backup export': 'Run `hermes profile export [name] -o <file>` in a terminal.',
-    'backup import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
-    'backup snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /backup snapshot restore).',
-    'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
+    'backup export': 'Run `pantheon profile export [name] -o <file>` in a terminal.',
+    'backup import': 'Run `pantheon profile import <archive> [--name <name>]` in a terminal.',
+    'backup snapshot': 'Run `pantheon backup --quick` in a terminal (restore: `pantheon --cli`, then /backup snapshot restore).',
+    'backup': 'Run `pantheon backup --quick` or `pantheon profile export|import` in a terminal.',
     'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
     'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
-    'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
-    'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
-    'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
+    'handoff': 'Hand off from the classic CLI: `pantheon --cli --resume <session>`, then /handoff <platform>.',
+    'pet hatch': 'Generate a pet from the classic CLI (`pantheon --cli`, then /pet hatch), or use /pet to pick one.',
+    'worktree': 'Start in a fresh worktree with `pantheon -w`, or use the classic CLI (`pantheon --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
 }
 
@@ -260,17 +260,21 @@ def _skill_directive(name, arg, route):
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, split_stacked_skill_commands,
+        get_interactive_skill_commands, resolve_slash_key, revoked_command_notice, split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
     key = resolve_slash_key(name, skills)
     if key is None:
+        if notice := revoked_command_notice(name):  # typed, or what a quick alias points at
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
     stacked = build_stacked_skill_invocation_message([key, *extra], instruction, task_id=route) if extra else None
     message = stacked[0] if stacked else build_skill_invocation_message(key, arg, task_id=route)
     if not message:
+        if notice := revoked_command_notice(name):
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('command_unavailable')
     missing = stacked[2] if stacked else []
     return {'type': 'skill', 'name': ', '.join(stacked[1]) if stacked else skills[key]['name'], 'message': message,

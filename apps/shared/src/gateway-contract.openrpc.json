@@ -260,7 +260,7 @@
     },
     {
       "name": "cli.exec",
-      "summary": "Run ``hermes <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal.",
+      "summary": "Run ``pantheon <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal.",
       "params": [
         {
           "name": "params",
@@ -2869,6 +2869,24 @@
       }
     },
     {
+      "name": "projects.get_logo",
+      "summary": "A project's logo as a base64 PNG.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsGetLogoResult"
+        }
+      }
+    },
+    {
       "name": "projects.list",
       "summary": "Every project of the profile (archived included) plus which one is active.",
       "params": [
@@ -2973,6 +2991,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ActiveIdResult"
+        }
+      }
+    },
+    {
+      "name": "projects.set_logo",
+      "summary": "Store or remove a project's logo; its ``icon`` becomes ``logo:<hash>``.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSetLogoParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectResult"
         }
       }
     },
@@ -4871,6 +4907,14 @@
             "title": "Sessions",
             "type": "array"
           },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
           "added": {
             "title": "Added",
             "type": "boolean"
@@ -4924,6 +4968,14 @@
             "title": "Sessions",
             "type": "array"
           },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
           "removed": {
             "title": "Removed",
             "type": "boolean"
@@ -4964,6 +5016,14 @@
               "$ref": "#/components/schemas/CanonicalSessionListRow"
             },
             "title": "Sessions",
+            "type": "array"
+          },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
             "type": "array"
           },
           "profile_id": {
@@ -5022,6 +5082,14 @@
               "$ref": "#/components/schemas/CanonicalSessionListRow"
             },
             "title": "Sessions",
+            "type": "array"
+          },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
             "type": "array"
           }
         },
@@ -5236,6 +5304,60 @@
           "execution_generation"
         ],
         "title": "AdmissionStatus",
+        "type": "object"
+      },
+      "AgentMessageSent": {
+        "additionalProperties": false,
+        "description": "An agent message this call delivered (``agent.message_metadata.agent_messages_sent``). The stored tool\nrow carries the same list as ``display_metadata.agent_messages_sent``.",
+        "properties": {
+          "call": {
+            "title": "Call",
+            "type": "integer"
+          },
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project"
+          }
+        },
+        "required": [
+          "call",
+          "agent_name",
+          "session_id",
+          "status"
+        ],
+        "title": "AgentMessageSent",
         "type": "object"
       },
       "AgentPluginRow": {
@@ -5474,6 +5596,74 @@
         "title": "AgentProcessRow",
         "type": "object"
       },
+      "AgentSender": {
+        "additionalProperties": false,
+        "description": "The project agent that wrote a message, and its thread (``gateway/session_agent_message.py``).\nThe stored user row carries the same object as ``display_metadata.agent_message``.",
+        "properties": {
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project"
+          },
+          "subagent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Id"
+          },
+          "subagent_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Task"
+          }
+        },
+        "required": [
+          "agent_name",
+          "session_id"
+        ],
+        "title": "AgentSender",
+        "type": "object"
+      },
       "AgentsListParams": {
         "additionalProperties": false,
         "properties": {
@@ -5571,6 +5761,65 @@
         ],
         "title": "ApprovalKind",
         "type": "string"
+      },
+      "ApprovalMissedParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "ask_again",
+              "dismiss"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "prompt_id",
+          "action"
+        ],
+        "title": "ApprovalMissedParams",
+        "type": "object"
+      },
+      "ApprovalMissedResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "asked",
+              "dismissed",
+              "already_handled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ApprovalMissedResult",
+        "type": "object"
       },
       "ApprovalPendingParams": {
         "additionalProperties": false,
@@ -5954,6 +6203,107 @@
         "title": "ApprovalResult",
         "type": "object"
       },
+      "ApprovalSettingsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "manual",
+              "smart",
+              "off"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "timeout_s": {
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "always_allowed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Always Allowed",
+            "type": "array"
+          },
+          "protected_files": {
+            "title": "Protected Files",
+            "type": "boolean"
+          },
+          "protected_extra": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Protected Extra",
+            "type": "array"
+          },
+          "started_with_yolo": {
+            "title": "Started With Yolo",
+            "type": "boolean"
+          },
+          "managed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Managed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "timeout_s",
+          "always_allowed",
+          "protected_files",
+          "protected_extra",
+          "started_with_yolo",
+          "managed"
+        ],
+        "title": "ApprovalSettingsResult",
+        "type": "object"
+      },
+      "ApprovalSettingsUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout S"
+          },
+          "revoke": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revoke"
+          }
+        },
+        "title": "ApprovalSettingsUpdateParams",
+        "type": "object"
+      },
       "ArgumentMode": {
         "enum": [
           "options",
@@ -5962,6 +6312,183 @@
         ],
         "title": "ArgumentMode",
         "type": "string"
+      },
+      "Artifact": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "web_app",
+              "report",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "thread": {
+            "title": "Thread",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Size"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "session_id",
+          "thread",
+          "path",
+          "created_at"
+        ],
+        "title": "Artifact",
+        "type": "object"
+      },
+      "ArtifactsListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "image",
+                  "web_app",
+                  "report",
+                  "file"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Query"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          }
+        },
+        "title": "ArtifactsListParams",
+        "type": "object"
+      },
+      "ArtifactsListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next"
+          },
+          "indexing": {
+            "title": "Indexing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "artifacts",
+          "counts",
+          "indexing"
+        ],
+        "title": "ArtifactsListResult",
+        "type": "object"
       },
       "AttachedImageResult": {
         "additionalProperties": false,
@@ -6223,6 +6750,759 @@
           "attached"
         ],
         "title": "AttachedMediaResult",
+        "type": "object"
+      },
+      "AttentionAnswerParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "approval",
+              "clarify"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "choice": {
+            "default": "",
+            "title": "Choice",
+            "type": "string"
+          },
+          "answer": {
+            "default": "",
+            "maxLength": 16384,
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation",
+          "prompt_id",
+          "kind"
+        ],
+        "title": "AttentionAnswerParams",
+        "type": "object"
+      },
+      "AttentionAnswerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "resolved",
+              "already_resolved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "prompt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Id"
+          }
+        },
+        "required": [
+          "status",
+          "prompt_id"
+        ],
+        "title": "AttentionAnswerResult",
+        "type": "object"
+      },
+      "AttentionAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "approval",
+              "clarify",
+              "merge",
+              "review",
+              "answer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionChoice"
+            },
+            "maxItems": 8,
+            "title": "Choices",
+            "type": "array"
+          },
+          "prompt_id": {
+            "default": "",
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Generation"
+          },
+          "command": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Command",
+            "type": "string"
+          },
+          "multi_select": {
+            "default": false,
+            "title": "Multi Select",
+            "type": "boolean"
+          },
+          "free_text": {
+            "default": false,
+            "title": "Free Text",
+            "type": "boolean"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionPullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind",
+          "session_id",
+          "choices"
+        ],
+        "title": "AttentionAsk",
+        "type": "object"
+      },
+      "AttentionCard": {
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "revision",
+          "status"
+        ],
+        "title": "AttentionCard",
+        "type": "object"
+      },
+      "AttentionChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "profile_id",
+          "at"
+        ],
+        "title": "AttentionChangedPayload",
+        "type": "object"
+      },
+      "AttentionChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "AttentionChoice",
+        "type": "object"
+      },
+      "AttentionDismissParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionDismissRow"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "AttentionDismissParams",
+        "type": "object"
+      },
+      "AttentionDismissResult": {
+        "additionalProperties": false,
+        "properties": {
+          "dismissed": {
+            "title": "Dismissed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dismissed"
+        ],
+        "title": "AttentionDismissResult",
+        "type": "object"
+      },
+      "AttentionDismissRow": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "since"
+        ],
+        "title": "AttentionDismissRow",
+        "type": "object"
+      },
+      "AttentionFoldParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "collapsed"
+        ],
+        "title": "AttentionFoldParams",
+        "type": "object"
+      },
+      "AttentionFoldResult": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "collapsed"
+        ],
+        "title": "AttentionFoldResult",
+        "type": "object"
+      },
+      "AttentionGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "needs_you",
+              "running",
+              "done"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "count",
+          "collapsed",
+          "projects"
+        ],
+        "title": "AttentionGroup",
+        "type": "object"
+      },
+      "AttentionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "if_none_match": {
+            "default": "",
+            "title": "If None Match",
+            "type": "string"
+          }
+        },
+        "title": "AttentionParams",
+        "type": "object"
+      },
+      "AttentionProject": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "project_id",
+          "name",
+          "count",
+          "collapsed",
+          "rows"
+        ],
+        "title": "AttentionProject",
+        "type": "object"
+      },
+      "AttentionPullRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "mergeable": {
+            "title": "Mergeable",
+            "type": "boolean"
+          },
+          "checks": {
+            "enum": [
+              "passing",
+              "failing",
+              "pending",
+              "none",
+              "unknown"
+            ],
+            "title": "Checks",
+            "type": "string"
+          },
+          "detail": {
+            "maxLength": 160,
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "url",
+          "repo",
+          "base",
+          "head_sha",
+          "mergeable",
+          "checks",
+          "detail"
+        ],
+        "title": "AttentionPullRequest",
+        "type": "object"
+      },
+      "AttentionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionGroup"
+            },
+            "maxItems": 3,
+            "title": "Groups",
+            "type": "array"
+          },
+          "not_modified": {
+            "default": false,
+            "title": "Not Modified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "groups"
+        ],
+        "title": "AttentionResult",
+        "type": "object"
+      },
+      "AttentionReview": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "artifact",
+              "pr"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 1024,
+            "title": "Target",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "label"
+        ],
+        "title": "AttentionReview",
+        "type": "object"
+      },
+      "AttentionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "title": {
+            "maxLength": 120,
+            "title": "Title",
+            "type": "string"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "kind": {
+            "enum": [
+              "task",
+              "manager",
+              "thread",
+              "chat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "needs_you",
+              "running",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "line": {
+            "maxLength": 240,
+            "title": "Line",
+            "type": "string"
+          },
+          "line_kind": {
+            "enum": [
+              "status",
+              "ask",
+              "action",
+              "thinking",
+              "stalled",
+              "summary"
+            ],
+            "title": "Line Kind",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          },
+          "ask": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionAsk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dismissible": {
+            "title": "Dismissible",
+            "type": "boolean"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
+          }
+        },
+        "required": [
+          "key",
+          "session_id",
+          "title",
+          "kind",
+          "state",
+          "project_id",
+          "line",
+          "line_kind",
+          "since",
+          "ask",
+          "review",
+          "card",
+          "dismissible"
+        ],
+        "title": "AttentionRow",
         "type": "object"
       },
       "AutoContinue": {
@@ -8195,6 +9475,22 @@
             ],
             "default": null,
             "title": "Admission Id"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "steered",
+                  "next_turn"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disposition"
           }
         },
         "required": [
@@ -9070,6 +10366,89 @@
         "title": "CanonicalListResult",
         "type": "object"
       },
+      "CanonicalMissedApproval": {
+        "additionalProperties": false,
+        "description": "An approval that ran out with nobody answering; settle it with ``approval.missed``.",
+        "properties": {
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Targets"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout S"
+          }
+        },
+        "required": [
+          "prompt_id",
+          "at"
+        ],
+        "title": "CanonicalMissedApproval",
+        "type": "object"
+      },
       "CanonicalModelOverride": {
         "additionalProperties": false,
         "properties": {
@@ -9225,7 +10604,8 @@
               {
                 "enum": [
                   "hidden",
-                  "oracle_handoff"
+                  "oracle_handoff",
+                  "agent_message"
                 ],
                 "type": "string"
               },
@@ -9235,6 +10615,22 @@
             ],
             "default": null,
             "title": "Display Kind"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
           }
         },
         "required": [
@@ -9349,6 +10745,45 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "remaining_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining S"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Targets"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
           }
         },
         "required": [
@@ -10943,6 +12378,18 @@
             "default": null,
             "title": "Project Manager"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "unread": {
             "anyOf": [
               {
@@ -11189,6 +12636,17 @@
             "default": null,
             "title": "Queue Held"
           },
+          "usage_hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "prompts": {
             "items": {
               "$ref": "#/components/schemas/CanonicalPendingPrompt"
@@ -11198,6 +12656,17 @@
           },
           "info": {
             "$ref": "#/components/schemas/CanonicalSnapshotInfo"
+          },
+          "missed_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalMissedApproval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "pending_connection": {
             "anyOf": [
@@ -11920,6 +13389,30 @@
               }
             ],
             "default": null
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           }
         },
         "required": [
@@ -11930,7 +13423,7 @@
       },
       "CanonicalSteerParams": {
         "additionalProperties": false,
-        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.",
+        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.\n\n``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries\n``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md).",
         "properties": {
           "profile": {
             "anyOf": [
@@ -12261,6 +13754,22 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
           },
           "turn_author": {
             "anyOf": [
@@ -17939,6 +19448,18 @@
             ],
             "default": null,
             "title": "Job"
+          },
+          "consumes_prepared": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consumes Prepared"
           }
         },
         "required": [
@@ -17965,6 +19486,125 @@
           "admission_id"
         ],
         "title": "CronSubmitResult",
+        "type": "object"
+      },
+      "DailyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pr"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "outcome"
+        ],
+        "title": "DailyResult",
+        "type": "object"
+      },
+      "DailyResultDay": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResultProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day",
+          "label",
+          "summary",
+          "pending",
+          "projects"
+        ],
+        "title": "DailyResultDay",
+        "type": "object"
+      },
+      "DailyResultProject": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResult"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "results"
+        ],
+        "title": "DailyResultProject",
         "type": "object"
       },
       "DecisionActParams": {
@@ -18861,6 +20501,11 @@
             "default": "",
             "title": "Reason",
             "type": "string"
+          },
+          "screen": {
+            "default": "desktop",
+            "title": "Screen",
+            "type": "string"
           }
         },
         "required": [
@@ -19021,6 +20666,30 @@
             ],
             "default": null,
             "title": "Viewer Id"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Screen"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
           }
         },
         "title": "DisplayObserveParams",
@@ -19168,6 +20837,14 @@
             ],
             "default": null
           },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -19186,6 +20863,10 @@
           "viewer_id": {
             "title": "Viewer Id",
             "type": "string"
+          },
+          "screen": {
+            "title": "Screen",
+            "type": "string"
           }
         },
         "required": [
@@ -19199,9 +20880,49 @@
           "profile_key",
           "ticket",
           "path",
-          "viewer_id"
+          "viewer_id",
+          "screen"
         ],
         "title": "DisplayObserveResult",
+        "type": "object"
+      },
+      "DisplayScreen": {
+        "additionalProperties": false,
+        "description": "One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that\nis not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display"
+          },
+          "missing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Missing"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "DisplayScreen",
         "type": "object"
       },
       "DisplayStatus": {
@@ -19346,6 +21067,14 @@
               }
             ],
             "default": null
+          },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
           },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
@@ -19509,6 +21238,14 @@
               }
             ],
             "default": null
+          },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
           },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
@@ -19704,6 +21441,14 @@
             ],
             "default": null
           },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -19895,6 +21640,14 @@
               }
             ],
             "default": null
+          },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
           },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
@@ -20137,6 +21890,18 @@
               }
             ],
             "default": null
+          },
+          "usage_hold_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Usage Hold Id"
           }
         },
         "required": [
@@ -23120,6 +24885,18 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "phase": {
             "enum": [
               "started",
@@ -23140,6 +24917,24 @@
             "maxLength": 160,
             "title": "Detail",
             "type": "string"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -23203,10 +24998,40 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "detail": {
             "maxLength": 160,
             "title": "Detail",
             "type": "string"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -23240,6 +25065,18 @@
               }
             ],
             "title": "Manager Session"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           },
           "counts": {
             "$ref": "#/components/schemas/HomeProjectCounts"
@@ -25402,6 +27239,18 @@
             "title": "Session Id",
             "type": "string"
           },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
+          },
           "created": {
             "title": "Created",
             "type": "boolean"
@@ -27018,6 +28867,55 @@
         "title": "MessageDeltaPayload",
         "type": "object"
       },
+      "MessageHeader": {
+        "additionalProperties": true,
+        "description": "Who wrote a Home row, for the linked header above it (``conclave-v1``, ``gateway/conclave.py``).\n``session_id`` opens that agent's thread.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project"
+          },
+          "thread_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread Title"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "agent_name",
+          "session_id"
+        ],
+        "title": "MessageHeader",
+        "type": "object"
+      },
       "MessageInterimPayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback.",
@@ -27298,6 +29196,29 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/UserEcho"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageHeader"
               },
               {
                 "type": "null"
@@ -28308,6 +30229,292 @@
         "title": "NoticePayload",
         "type": "object"
       },
+      "Notification": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "needs_you",
+              "done"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "routine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routine Id"
+          },
+          "session_name": {
+            "maxLength": 60,
+            "title": "Session Name",
+            "type": "string"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Name"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "maxLength": 140,
+            "title": "Body",
+            "type": "string"
+          },
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationAnswer"
+            },
+            "maxItems": 2,
+            "title": "Answers",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "cleared"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "cleared_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "answered",
+                  "opened",
+                  "dismissed",
+                  "resolved",
+                  "expired",
+                  "superseded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared Reason"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "session_id",
+          "routine_id",
+          "session_name",
+          "title",
+          "body",
+          "answers",
+          "created_at",
+          "state",
+          "cleared_reason"
+        ],
+        "title": "Notification",
+        "type": "object"
+      },
+      "NotificationAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "NotificationAnswer",
+        "type": "object"
+      },
+      "NotificationAnswerParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "answer": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "answer",
+          "request_id"
+        ],
+        "title": "NotificationAnswerParams",
+        "type": "object"
+      },
+      "NotificationAnswerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "accepted",
+              "already_answered",
+              "expired"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "notification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Notification"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "message",
+          "notification"
+        ],
+        "title": "NotificationAnswerResult",
+        "type": "object"
+      },
+      "NotificationChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "notification": {
+            "$ref": "#/components/schemas/Notification"
+          }
+        },
+        "required": [
+          "notification"
+        ],
+        "title": "NotificationChangedPayload",
+        "type": "object"
+      },
+      "NotificationClearParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Ids",
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "opened",
+              "dismissed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ids",
+          "reason"
+        ],
+        "title": "NotificationClearParams",
+        "type": "object"
+      },
       "NotificationClearPayload": {
         "additionalProperties": false,
         "description": "``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the\nNous route, or its free model suppresses the line). ``account``: the account recovered, for every session\nof this backend/profile. A client showing one notice per key for many sessions withdraws only those claims\nand dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright.",
@@ -28337,6 +30544,56 @@
           "key"
         ],
         "title": "NotificationClearPayload",
+        "type": "object"
+      },
+      "NotificationClearResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "title": "NotificationClearResult",
+        "type": "object"
+      },
+      "NotificationListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "NotificationListParams",
+        "type": "object"
+      },
+      "NotificationListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "notifications": {
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            },
+            "title": "Notifications",
+            "type": "array"
+          }
+        },
+        "required": [
+          "notifications"
+        ],
+        "title": "NotificationListResult",
         "type": "object"
       },
       "NotificationShowPayload": {
@@ -33567,7 +35824,7 @@
       },
       "ProfileCreateReceipt": {
         "additionalProperties": false,
-        "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
+        "description": "What ``pantheon profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
             "title": "Path",
@@ -35057,6 +37314,18 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "body": {
             "title": "Body",
             "type": "string"
@@ -35123,6 +37392,24 @@
               }
             ],
             "default": null
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           },
           "created_at": {
             "anyOf": [
@@ -35537,6 +37824,18 @@
             "default": false,
             "title": "Auto Created",
             "type": "boolean"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           }
         },
         "required": [
@@ -36559,6 +38858,26 @@
         "title": "ProjectsForCwdResult",
         "type": "object"
       },
+      "ProjectsGetLogoResult": {
+        "additionalProperties": false,
+        "description": "``data`` is null when the project has no stored logo.",
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          }
+        },
+        "title": "ProjectsGetLogoResult",
+        "type": "object"
+      },
       "ProjectsListParams": {
         "additionalProperties": false,
         "properties": {
@@ -36872,6 +39191,45 @@
           }
         },
         "title": "ProjectsSetActiveParams",
+        "type": "object"
+      },
+      "ProjectsSetLogoParams": {
+        "additionalProperties": false,
+        "description": "``data`` is a base64 PNG, already cropped small (256 KB at most); ``null`` removes the logo.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ProjectsSetLogoParams",
         "type": "object"
       },
       "ProjectsTreeParams": {
@@ -37932,6 +40290,81 @@
         "title": "ProviderUsageWindow",
         "type": "object"
       },
+      "PushRegisterParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "environment": {
+            "enum": [
+              "sandbox",
+              "production"
+            ],
+            "title": "Environment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "environment"
+        ],
+        "title": "PushRegisterParams",
+        "type": "object"
+      },
+      "PushRegisterResult": {
+        "additionalProperties": false,
+        "properties": {
+          "registered": {
+            "title": "Registered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "registered"
+        ],
+        "title": "PushRegisterResult",
+        "type": "object"
+      },
+      "PushUnregisterParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "PushUnregisterParams",
+        "type": "object"
+      },
       "QueuedPrompt": {
         "additionalProperties": false,
         "properties": {
@@ -38592,6 +41025,66 @@
         "title": "RequestCancelPayload",
         "type": "object"
       },
+      "ResultsDaysParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          }
+        },
+        "title": "ResultsDaysParams",
+        "type": "object"
+      },
+      "ResultsDaysResult": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResultDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "title": "ResultsDaysResult",
+        "type": "object"
+      },
       "ResumePhaseStatus": {
         "enum": [
           "loading",
@@ -38639,6 +41132,22 @@
           "request_id": {
             "title": "Request Id",
             "type": "string"
+          },
+          "cold_compaction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "send",
+                  "compact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cold Compaction"
           }
         },
         "required": [
@@ -40259,6 +42768,51 @@
         "title": "RoomTombstone",
         "type": "object"
       },
+      "RoutineChatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "RoutineChatParams",
+        "type": "object"
+      },
+      "RoutineChatResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "created"
+        ],
+        "title": "RoutineChatResult",
+        "type": "object"
+      },
       "RoutineNeedsYouPayload": {
         "additionalProperties": false,
         "description": "A routine newly needs the person (pushed once per need to every socket of the profile).",
@@ -40276,7 +42830,8 @@
               "failed",
               "review",
               "approval",
-              "question"
+              "question",
+              "ask"
             ],
             "title": "Kind",
             "type": "string"
@@ -40315,6 +42870,63 @@
           "needs_you_count": {
             "title": "Needs You Count",
             "type": "integer"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subject"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Key"
+          },
+          "actions": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Actions",
+            "type": "array"
           }
         },
         "required": [
@@ -40391,7 +43003,7 @@
       },
       "RoutinesSnapshotResult": {
         "additionalProperties": true,
-        "description": "``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and\n``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and\n``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,\n``last_result``, ``why``, ``history``, \u2026).",
+        "description": "``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and\n``needs_you: {kind: failed|review|approval|question|ask, reason, at, session_id?} | null``), ``items`` and\n``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,\n``last_result``, ``why``, ``history``, \u2026). With ``routine_repair``: ``name`` is the plain title,\n``slug`` the internal name, ``about`` one line, ``repair`` the self-repair card, and an ``ask`` need\ncarries ``subject``, ``body``, ``key``, ``actions`` and ``note``.",
         "properties": {
           "routines": {
             "items": {
@@ -40947,6 +43559,48 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest"
+          },
+          "latest_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Kind"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -44350,7 +47004,7 @@
       },
       "SessionPruneParams": {
         "additionalProperties": false,
-        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
+        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``pantheon sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
         "properties": {
           "filters": {
             "anyOf": [
@@ -47799,7 +50453,7 @@
       },
       "SharedMetricsUpdateRunParams": {
         "additionalProperties": false,
-        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
+        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``pantheon update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -49135,6 +51789,22 @@
             "default": false,
             "title": "Inline Images",
             "type": "boolean"
+          },
+          "view": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "View"
           }
         },
         "required": [
@@ -49381,6 +52051,48 @@
             ],
             "default": null,
             "title": "Reasoning"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageHeader"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "recipients": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageHeader"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recipients"
           },
           "row_kind": {
             "enum": [
@@ -50821,6 +53533,21 @@
             ],
             "default": null,
             "title": "Image Path"
+          },
+          "agent_messages_sent": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentMessageSent"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Messages Sent"
           }
         },
         "required": [
@@ -51714,6 +54441,48 @@
             ],
             "default": null,
             "title": "Reasoning"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageHeader"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "recipients": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageHeader"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recipients"
           }
         },
         "required": [
@@ -52256,6 +55025,535 @@
         "title": "Usage",
         "type": "object"
       },
+      "UsageHold": {
+        "additionalProperties": false,
+        "description": "The whole hold, never a patch. Replace a local one only with a higher ``revision``.",
+        "properties": {
+          "hold_id": {
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "offered",
+              "waiting",
+              "switching",
+              "resolved"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "reason": {
+            "const": "usage_limit",
+            "title": "Reason",
+            "type": "string"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "exhausted": {
+            "$ref": "#/components/schemas/UsageHoldExhausted"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resets At"
+          },
+          "opened_at": {
+            "title": "Opened At",
+            "type": "number"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/UsageHoldOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHoldSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compacting",
+                  "starting",
+                  "new_chat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Phase"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHoldResolution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "hold_id",
+          "session_id",
+          "revision",
+          "state",
+          "reason",
+          "sentence",
+          "exhausted",
+          "opened_at",
+          "options"
+        ],
+        "title": "UsageHold",
+        "type": "object"
+      },
+      "UsageHoldChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "$ref": "#/components/schemas/UsageHold"
+          }
+        },
+        "required": [
+          "hold"
+        ],
+        "title": "UsageHoldChangedPayload",
+        "type": "object"
+      },
+      "UsageHoldChooseParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "hold_id": {
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "expected_state": {
+            "enum": [
+              "offered",
+              "waiting"
+            ],
+            "title": "Expected State",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "hold_id",
+          "option_id",
+          "expected_state",
+          "request_id"
+        ],
+        "title": "UsageHoldChooseParams",
+        "type": "object"
+      },
+      "UsageHoldChooseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "accepted",
+              "already_chosen",
+              "already_resolved",
+              "option_unavailable"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "hold": {
+            "$ref": "#/components/schemas/UsageHold"
+          }
+        },
+        "required": [
+          "outcome",
+          "hold"
+        ],
+        "title": "UsageHoldChooseResult",
+        "type": "object"
+      },
+      "UsageHoldExhausted": {
+        "additionalProperties": false,
+        "properties": {
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "model_label": {
+            "title": "Model Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "label",
+          "model",
+          "model_label"
+        ],
+        "title": "UsageHoldExhausted",
+        "type": "object"
+      },
+      "UsageHoldGetParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "UsageHoldGetParams",
+        "type": "object"
+      },
+      "UsageHoldGetResult": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "UsageHoldGetResult",
+        "type": "object"
+      },
+      "UsageHoldOption": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "switch",
+              "wait"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Label"
+          },
+          "remaining_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Pct"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resets At"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label"
+        ],
+        "title": "UsageHoldOption",
+        "type": "object"
+      },
+      "UsageHoldResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "continued",
+              "continued_in_new_chat",
+              "superseded",
+              "dismissed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "resolved_by": {
+            "enum": [
+              "choice",
+              "reset",
+              "new_message",
+              "model_change",
+              "dismiss"
+            ],
+            "title": "Resolved By",
+            "type": "string"
+          },
+          "resolved_at": {
+            "title": "Resolved At",
+            "type": "number"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Label"
+          },
+          "continued_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Continued Session Id"
+          }
+        },
+        "required": [
+          "outcome",
+          "resolved_by",
+          "resolved_at"
+        ],
+        "title": "UsageHoldResolution",
+        "type": "object"
+      },
+      "UsageHoldSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "switch",
+              "wait"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Label"
+          },
+          "chosen_at": {
+            "title": "Chosen At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "option_id",
+          "kind",
+          "label",
+          "chosen_at"
+        ],
+        "title": "UsageHoldSelection",
+        "type": "object"
+      },
       "UsageLimit": {
         "additionalProperties": false,
         "description": "``agent/plan_limits.py::LimitHit`` \u2014 a usage-window plan's limit: what ran out, when it resets, and\nthe one-click ways on (switch to a recommended model, use / add credits).",
@@ -52536,6 +55834,17 @@
             },
             "title": "Session Refs",
             "type": "array"
+          },
+          "agent_sender": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentSender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -54751,6 +58060,61 @@
         "title": "WakeStopResult",
         "type": "object"
       },
+      "WorkerAdoption": {
+        "additionalProperties": true,
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``.",
+        "properties": {
+          "execution_id": {
+            "title": "Execution Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_epoch": {
+            "title": "Owner Epoch",
+            "type": "integer"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "dispatch_receipts": {
+            "title": "Dispatch Receipts",
+            "type": "boolean"
+          },
+          "publish_excluded_tail_ids": {
+            "default": false,
+            "title": "Publish Excluded Tail Ids",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "session_id",
+          "kind",
+          "owner_epoch",
+          "generation",
+          "status",
+          "last_sequence",
+          "dispatch_receipts"
+        ],
+        "title": "WorkerAdoption",
+        "type": "object"
+      },
       "WorkerExecution": {
         "additionalProperties": true,
         "description": "A ``worker_executions`` row without its adoption digest.",
@@ -55033,6 +58397,24 @@
       }
     },
     {
+      "name": "approval.missed",
+      "summary": "Settle an approval that timed out with nobody answering; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalMissedParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalMissedResult"
+        }
+      }
+    },
+    {
       "name": "approval.respond",
       "summary": "",
       "params": [
@@ -55047,6 +58429,60 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptResponseResult"
+        }
+      }
+    },
+    {
+      "name": "approvals.settings",
+      "summary": "Read this profile's approval settings.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSettingsResult"
+        }
+      }
+    },
+    {
+      "name": "approvals.settings.update",
+      "summary": "Set the time to answer, or remove one always-allowed entry; applies from the next command.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalSettingsUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSettingsResult"
+        }
+      }
+    },
+    {
+      "name": "artifacts.list",
+      "summary": "What threads made, newest first: images, web apps, reports and other files.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ArtifactsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ArtifactsListResult"
         }
       }
     },
@@ -55501,6 +58937,78 @@
       }
     },
     {
+      "name": "home.attention",
+      "summary": "Every session that needs the person, is working, or recently finished, for Oracle's panel.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.answer",
+      "summary": "Answer a session's parked approval or question from the attention list; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionAnswerParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionAnswerResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.dismiss",
+      "summary": "Hide Done rows on every client until they finish again.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionDismissParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionDismissResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.fold",
+      "summary": "Fold or open a group or a project inside one, on every client.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionFoldParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionFoldResult"
+        }
+      }
+    },
+    {
       "name": "home.overview",
       "summary": "",
       "params": [
@@ -55605,6 +59113,60 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/MediaInputModesResult"
+        }
+      }
+    },
+    {
+      "name": "notifications.answer",
+      "summary": "Answer yes or no to the exact question a notification is about; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationAnswerParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NotificationAnswerResult"
+        }
+      }
+    },
+    {
+      "name": "notifications.clear",
+      "summary": "Clear notifications on every device (opened or dismissed); answers nothing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationClearParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NotificationClearResult"
+        }
+      }
+    },
+    {
+      "name": "notifications.list",
+      "summary": "Every open notification, newest first: read after connecting and on return to the front.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NotificationListResult"
         }
       }
     },
@@ -56023,6 +59585,60 @@
       }
     },
     {
+      "name": "push.register",
+      "summary": "Send this iPhone routine alerts through Apple push, also while the app is closed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PushRegisterParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PushRegisterResult"
+        }
+      }
+    },
+    {
+      "name": "push.unregister",
+      "summary": "Stop sending this iPhone routine alerts (sign-out).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PushUnregisterParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PushRegisterResult"
+        }
+      }
+    },
+    {
+      "name": "results.days",
+      "summary": "Finished work grouped by local day and project, newest first, archived chats included.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ResultsDaysParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ResultsDaysResult"
+        }
+      }
+    },
+    {
       "name": "rollback.session_diff",
       "summary": "The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer.",
       "params": [
@@ -56055,6 +59671,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/RoutinesSnapshotResult"
+        }
+      }
+    },
+    {
+      "name": "routines.chat.resolve",
+      "summary": "The routine's own ongoing chat, created on first use. Never listed as a chat; open it from the routine.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoutineChatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoutineChatResult"
         }
       }
     },
@@ -56366,7 +60000,7 @@
     },
     {
       "name": "session.prune",
-      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
+      "summary": "Local operator only: the owner deletes the ended sessions `pantheon sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
       "params": [
         {
           "name": "params",
@@ -56617,6 +60251,42 @@
       }
     },
     {
+      "name": "usage_hold.choose",
+      "summary": "Choose what a held chat does; the reply follows the stored choice, not the work.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/UsageHoldChooseParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UsageHoldChooseResult"
+        }
+      }
+    },
+    {
+      "name": "usage_hold.get",
+      "summary": "The chat's open usage hold, else the latest resolved one, else null.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/UsageHoldGetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UsageHoldGetResult"
+        }
+      }
+    },
+    {
       "name": "voice.live_default",
       "summary": "The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.",
       "params": [
@@ -56648,7 +60318,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/WorkerExecution"
+          "$ref": "#/components/schemas/WorkerAdoption"
         }
       }
     },
@@ -57242,7 +60912,7 @@
     },
     {
       "name": "display.status",
-      "summary": "This profile's screen started or stopped (also for transitions made outside hermes serve).",
+      "summary": "This profile's screen started or stopped (also for transitions made outside pantheon serve).",
       "params": [
         {
           "name": "payload",
@@ -57284,6 +60954,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/GroupsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "home.attention.changed",
+      "summary": "The attention list may have changed: read home.attention again (at most once a second).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionChangedPayload"
           }
         }
       ]
@@ -57404,6 +61086,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/NoticePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "notification.changed",
+      "summary": "The whole notification: open means show it, cleared means remove it. The only event that notifies.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationChangedPayload"
           }
         }
       ]
@@ -57650,7 +61344,7 @@
     },
     {
       "name": "routines.needs_you",
-      "summary": "A routine newly needs the person (failed, a review, an approval or a question); refetch routines.",
+      "summary": "A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines.",
       "params": [
         {
           "name": "payload",
@@ -58004,6 +61698,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "usage_hold.changed",
+      "summary": "A chat's usage hold started, changed or cleared (state resolved).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/UsageHoldChangedPayload"
           }
         }
       ]

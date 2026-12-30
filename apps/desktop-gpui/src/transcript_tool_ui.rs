@@ -1,34 +1,93 @@
-//! Bounded, inspectable JSON, with uncapped copy and a raw representation.
+//! A tool call's details: each value under its name, long ones folded, with uncapped copy and raw.
 use super::{Presentation, disclosure, expanded};
 use crate::{
     theme::Palette,
-    ui::{column, muted, row},
+    ui::{column, muted, row, transcript_edge},
     workspace::Workspace,
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::{markdown::MdBlock, transcript::tool, wire::Message};
-use serde_json::Value;
+use hermes_desktop_gpui::{
+    transcript::{
+        HighlightRequest,
+        card::{self, Body, Card, Field, Look, Text},
+        tool,
+    },
+    wire::Message,
+};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
-// JSON labels and values use the transcript's shaped ink so they dissolve at
-// the same scroll edge as prose, including multiline string values.
-fn ink(text: impl Into<String>, size: f32, color: Hsla) -> Div {
-    div()
-        .text_color(color)
-        .line_height(crate::theme::scaled(19.))
-        .child(crate::transcript_text::TranscriptText {
-            value: text.into(),
-            selection: None,
-            links: Vec::new(),
-            code: false,
-            highlighting: None,
-            paint: None,
-            observe: None,
-            spans: Vec::new(),
-            size: Some(size),
-            accent: None,
-            fade_tail: 0,
-            fade_alphas: Vec::new(),
+const HEADER: f32 = 20.;
+/// Below the transcript's scroll fade, so a held control stays solid.
+const HOLD: f32 = 44.;
+/// Fields one call draws; Copy all has the rest.
+const BUDGET: usize = 600;
+
+/// One call, parsed once however often its row is drawn.
+struct Call {
+    args: String,
+    result: String,
+    running: bool,
+    /// A plugin's JSON, shown as written.
+    written: bool,
+    card: Card,
+    raw: OnceCell<(String, Text)>,
+}
+
+impl Call {
+    fn raw(&self) -> &(String, Text) {
+        self.raw.get_or_init(|| {
+            let source = if self.written {
+                serde_json::to_string_pretty(&tool::parse(&self.result)).unwrap_or_default()
+            } else {
+                tool::raw(&self.args, &self.result)
+            };
+            let text = Text::raw(&source);
+            (source, text)
         })
+    }
+}
+
+#[derive(Default)]
+struct Calls(BTreeMap<String, Rc<Call>>);
+impl Global for Calls {}
+
+fn call(
+    id: &str,
+    args: &str,
+    result: &str,
+    running: bool,
+    written: bool,
+    cx: &mut App,
+) -> Rc<Call> {
+    let held = cx.try_global::<Calls>().and_then(|calls| calls.0.get(id));
+    if let Some(call) =
+        held.filter(|call| call.running == running && call.args == args && call.result == result)
+    {
+        return call.clone();
+    }
+    let call = Rc::new(Call {
+        args: args.to_owned(),
+        result: result.to_owned(),
+        running,
+        written,
+        card: if written {
+            Card::json(result)
+        } else {
+            Card::call(args, result, running)
+        },
+        raw: OnceCell::new(),
+    });
+    let calls = &mut cx.default_global::<Calls>().0;
+    // Only open rows are drawn, so this is never many.
+    if calls.len() >= 32 {
+        calls.clear();
+    }
+    calls.insert(id.to_owned(), call.clone());
+    call
 }
 
 struct CopyFeedback {
@@ -37,241 +96,441 @@ struct CopyFeedback {
 }
 impl Global for CopyFeedback {}
 
+/// Copies what `source` gives; without a label it is the copy icon.
 fn copy_control(
     id: String,
-    source: String,
-    name: &str,
+    label: Option<&'static str>,
+    source: impl Fn() -> String + 'static,
     palette: Palette,
-    presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let copied = cx
         .try_global::<CopyFeedback>()
         .is_some_and(|state| state.id == id && state.at.elapsed().as_millis() < 1500);
-    div()
-        .id(SharedString::from(id.clone()))
-        .relative()
-        .px(px(8.))
-        .py(px(4.))
-        .text_size(crate::theme::scaled(11.))
-        .text_color(palette.muted)
-        .cursor_pointer()
-        .hover(move |v| v.bg(palette.hover))
-        .children(
-            presentation
-                .probe
-                .as_ref()
-                .map(|p| p.region(format!("transcript-tool-copy/{name}"), None)),
-        )
-        .child(if copied { "Copied" } else { "Copy" })
-        .tooltip(crate::shell_widgets::tooltip(
-            "Copy complete arguments and result",
-            palette,
-        ))
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
-            cx.set_global(CopyFeedback {
-                id: id.clone(),
-                at: std::time::Instant::now(),
-            });
-            cx.stop_propagation();
-            cx.notify();
-            let timer = cx
-                .background_executor()
-                .timer(std::time::Duration::from_millis(1500));
-            cx.spawn(async move |this, cx| {
-                timer.await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }))
+    let base = quiet_control(id.clone(), palette);
+    let base = match label {
+        Some(label) => base.child(if copied { "Copied" } else { label }),
+        None => base
+            .w(px(HEADER))
+            .px_0()
+            .child(crate::icons::icon(
+                if copied { "check" } else { "copy" },
+                palette.muted,
+                13.,
+            ))
+            .tooltip(crate::shell_widgets::tooltip("Copy", palette)),
+    };
+    base.on_click(cx.listener(move |_, _, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(source()));
+        cx.set_global(CopyFeedback {
+            id: id.clone(),
+            at: std::time::Instant::now(),
+        });
+        cx.stop_propagation();
+        cx.notify();
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(1500));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }))
 }
 
-fn control(
-    id: String,
-    label: &'static str,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let click = id.clone();
-    div()
+fn quiet_control(id: String, palette: Palette) -> Stateful<Div> {
+    row()
         .id(SharedString::from(id))
         .relative()
-        .px(px(8.))
-        .py(px(4.))
+        .flex_none()
+        .justify_center()
+        .h(px(HEADER))
+        .px(px(4.))
         .rounded(px(4.))
-        .text_size(crate::theme::scaled(11.))
+        .text_size(crate::theme::scaled(11.5))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover).text_color(palette.ink))
-        .child(label)
-        .on_click(cx.listener(move |app, _, _, cx| {
-            app.toggle_transcript_row(click.clone(), cx);
-            cx.stop_propagation();
-        }))
 }
 
-fn node(
-    value: &Value,
-    key: &str,
-    id: String,
-    depth: usize,
-    path: Option<&str>,
-    all: bool,
-    palette: Palette,
-    presentation: &Presentation,
-    cx: &mut Context<Workspace>,
-    budget: &mut usize,
-) -> AnyElement {
-    if *budget == 0 {
-        return muted("More fields available in Raw or Copy", palette).into_any_element();
-    }
-    *budget -= 1;
-    let compound = value.is_object() || value.is_array();
-    if compound {
-        let open = depth == 0 || expanded(&id, cx);
-        let count = value
-            .as_object()
-            .map(|v| v.len())
-            .or_else(|| value.as_array().map(|v| v.len()))
-            .unwrap_or(0);
-        let click_id = id.clone();
-        let probe = presentation.probe.clone();
-        let header = row()
-            .id(SharedString::from(id.clone()))
-            .relative()
-            .children(
-                probe
-                    .as_ref()
-                    .map(|p| p.region(format!("transcript-field/{key}"), None)),
-            )
-            .w_full()
-            .gap(px(6.))
-            .py(px(5.))
-            .cursor_pointer()
-            .child(disclosure(open, palette))
-            .child(muted(key.to_owned(), palette))
-            .child(
-                muted(
-                    format!(
-                        "{count} {}",
-                        if value.is_array() { "items" } else { "fields" }
-                    ),
-                    palette,
-                )
-                .text_size(crate::theme::scaled(11.)),
-            )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.toggle_transcript_row(click_id.clone(), cx);
-                cx.stop_propagation();
-            }));
-        let mut children = column()
-            .w_full()
-            .min_w_0()
-            .pl(px(if depth > 0 { 14. } else { 0. }));
-        if depth > 0 {
-            children = children.child(crate::ui::transcript_edge::Row(header));
-        }
-        if open && depth < 16 {
-            let fields: Vec<(String, &Value)> = match value {
-                Value::Object(v) => v.iter().map(|(k, v)| (k.clone(), v)).collect(),
-                Value::Array(v) => v
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| (i.to_string(), v))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let path = value["path"]
-                .as_str()
-                .or_else(|| value["file_path"].as_str())
-                .or(path);
-            for (key, value) in fields.iter().take(if all { 2048 } else { 128 }) {
-                let child_id = format!("{id}/{}", key.replace('~', "~0").replace('/', "~1"));
-                children = children.child(node(
-                    value,
-                    key,
-                    child_id,
-                    depth + 1,
-                    path,
-                    all,
-                    palette,
-                    presentation,
-                    cx,
-                    budget,
-                ));
-                if *budget == 0 {
-                    break;
-                }
-            }
-        }
-        return children.into_any_element();
-    }
-    let text = value
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| value.to_string());
-    let (text, clipped) = tool::bounded(&text, all);
-    let color = if key == "exit_code" && value.as_i64().is_some_and(|n| n != 0) {
-        palette.error
-    } else if value.is_boolean() || value.is_number() {
-        palette.brand_ink
-    } else if value.is_null() {
-        palette.muted
-    } else {
-        palette.ink
-    };
-    let content = if let Some(language) = tool::language(key, path).filter(|_| value.is_string()) {
-        let model = presentation.highlighting.clone();
-        crate::ui::render_md_block(
-            &MdBlock::Code {
-                lang: language.into(),
-                text,
-            },
-            palette,
-            None,
-            model.as_ref().map(|m| (m, &**cx)),
-            false,
-            None,
-        )
-        .into_any_element()
-    } else {
-        ink(text, 12., color)
-            .w_full()
-            .min_w_0()
-            .when(matches!(key, "path" | "file_path"), |v| {
-                v.font_family("JetBrains Mono")
-            })
-            .into_any_element()
-    };
-    row()
-        .id(SharedString::from(id))
+/// Prose in the transcript's shaped ink, so it dissolves at the same scroll edge.
+fn ink(text: &str, color: Hsla) -> Div {
+    div()
         .w_full()
-        .items_start()
-        .gap(px(10.))
-        .py(px(5.))
-        .child(
-            div()
-                .w(px(88.))
-                .flex_none()
-                .text_size(crate::theme::scaled(11.))
-                .line_height(crate::theme::scaled(19.))
-                .text_color(palette.muted)
-                .child(ink(key, 11., palette.muted)),
+        .min_w_0()
+        .text_color(color)
+        .child(crate::transcript_text::TranscriptText {
+            value: text.to_owned(),
+            selection: None,
+            links: Vec::new(),
+            code: false,
+            highlighting: None,
+            paint: None,
+            observe: None,
+            spans: Vec::new(),
+            size: Some(13.),
+            accent: None,
+            fade_tail: 0,
+            fade_alphas: Vec::new(),
+        })
+}
+
+struct View<'a> {
+    id: &'a str,
+    call: Rc<Call>,
+    palette: Palette,
+    presentation: &'a Presentation,
+    budget: usize,
+}
+
+impl View<'_> {
+    fn region(&self, key: String) -> Option<Canvas<()>> {
+        self.presentation
+            .probe
+            .as_ref()
+            .map(|probe| probe.region(key, None))
+    }
+
+    /// Monospace text on a quiet panel, highlighted when its language is known.
+    fn code(&self, text: &str, language: Option<&str>, color: Hsla, cx: &App) -> Div {
+        let request = language
+            .filter(|language| *language != "text")
+            .and_then(|language| {
+                let model = self.presentation.highlighting.clone()?;
+                let key = HighlightRequest::bounded(text, language, self.palette.dark)?;
+                Some((model, key))
+            });
+        let paint = request
+            .as_ref()
+            .and_then(|(model, key)| model.read(cx).paint(key));
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(8.))
+            .text_color(color)
+            .child(transcript_edge::surface(
+                self.palette
+                    .ink
+                    .opacity(if self.palette.glass { 0.07 } else { 0.04 }),
+                gpui::transparent_black(),
+                6.,
+            ))
+            .child(crate::transcript_text::TranscriptText {
+                value: text.to_owned(),
+                selection: None,
+                links: Vec::new(),
+                code: true,
+                highlighting: request,
+                paint,
+                observe: None,
+                spans: Vec::new(),
+                size: None,
+                accent: None,
+                fade_tail: 0,
+                fade_alphas: Vec::new(),
+            })
+    }
+
+    fn text(&self, field: &Field, text: &Text, shown: &str, cx: &mut Context<Workspace>) -> Div {
+        let palette = self.palette;
+        let color = if field.failed {
+            palette.error
+        } else {
+            palette.ink.opacity(0.9)
+        };
+        let whole = shown.len() == text.source.len();
+        match text.look {
+            Look::Terminal => self.code(shown, None, color, cx),
+            Look::Code(language) => self.code(shown, Some(language), color, cx),
+            Look::Link if whole => {
+                let url = text.source.clone();
+                div().w_full().child(
+                    div()
+                        .id(SharedString::from(format!("{}/{}/open", self.id, field.id)))
+                        .cursor_pointer()
+                        .child(ink(shown, palette.brand_ink).hover(|s| s.underline()))
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&url);
+                            cx.stop_propagation();
+                        }),
+                )
+            }
+            Look::Path if whole && let Some(tile) = self.presentation.tile => {
+                // A file the tool wrote or read: a click opens it in the viewer, a right click
+                // lists the rest (`file_actions_ui`).
+                let path = text.source.clone();
+                let menu_path = path.clone();
+                div().w_full().child(
+                    div()
+                        .id(SharedString::from(format!("{}/{}/open", self.id, field.id)))
+                        .relative()
+                        .cursor_pointer()
+                        .children(self.region(format!("tool-file/{}", field.id)))
+                        .tooltip(crate::shell_widgets::tooltip("View", palette))
+                        .child(ink(shown, palette.brand_ink).hover(|s| s.underline()))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.file_verb(
+                                tile,
+                                path.clone(),
+                                crate::transcript_selection::FileVerb::Read,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                                let verb =
+                                    crate::transcript_selection::FileVerb::Menu(event.position);
+                                app.file_verb(tile, menu_path.clone(), verb, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            }
+            _ => ink(shown, color),
+        }
+    }
+
+    /// The control that folds or unfolds a value, and its copy. `above` is how far the value's
+    /// top is above the held control when it is clicked.
+    fn controls(
+        &self,
+        field: &Field,
+        toggle: Option<String>,
+        above: Rc<Cell<Pixels>>,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let key = format!("{}/{}", self.id, field.id);
+        let palette = self.palette;
+        let tile = self.presentation.tile;
+        let block = toggle.is_some()
+            || matches!(&field.body, Body::Text(text)
+                if matches!(text.look, Look::Terminal | Look::Code(_)));
+        let call = self.call.clone();
+        let id = field.id.clone();
+        let click = key.clone();
+        let copy = copy_control(
+            format!("{key}-copy"),
+            None,
+            move || call.card.copy(&id),
+            palette,
+            cx,
         )
-        .child(
-            column()
-                .flex_1()
+        .children(self.region(format!("tool-copy/{}", field.id)));
+        row()
+            .flex_none()
+            .gap(px(4.))
+            .children(toggle.map(|label| {
+                quiet_control(format!("{key}-toggle"), palette)
+                    .text_color(palette.brand_ink)
+                    .children(self.region(format!("tool-toggle/{}", field.id)))
+                    .child(label)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.toggle_row_in_place(tile, click.clone(), above.get(), cx);
+                        cx.stop_propagation();
+                    }))
+            }))
+            .child(if block {
+                copy
+            } else {
+                copy.opacity(0.)
+                    .group_hover("tool-field", |s| s.opacity(1.))
+            })
+    }
+
+    fn field(&mut self, field: &Field, cx: &mut Context<Workspace>) -> AnyElement {
+        let palette = self.palette;
+        if self.budget == 0 {
+            return div().into_any_element();
+        }
+        self.budget -= 1;
+        let open = expanded(&format!("{}/{}", self.id, field.id), cx);
+        let (content, part, all) = match &field.body {
+            Body::Text(text) => {
+                let preview = text.preview(open);
+                let content = self.text(field, text, preview.text, cx);
+                (content, preview.part, preview.all)
+            }
+            Body::Fields(fields) => {
+                let (count, all) = card::listed(fields.len(), open);
+                let named = !field.name.is_empty();
+                let content = self.fields(&fields[..count], cx).when(named, |v| {
+                    v.pl(px(12.)).border_l_1().border_color(palette.line)
+                });
+                (content, card::listed_part(fields.len(), count), all)
+            }
+            Body::Items(items) => {
+                let (count, all) = card::listed(items.len(), open);
+                let compact = items
+                    .iter()
+                    .all(|item| matches!(item.body, Body::Text(_)) && item.name.is_empty());
+                let mut list = column()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(if compact { 0. } else { 12. }));
+                // Items with named values of their own need more than a gap to tell them apart.
+                let ruled = items.iter().any(|item| {
+                    matches!(&item.body, Body::Fields(parts)
+                        if parts.iter().any(|part| !part.name.is_empty()))
+                });
+                for (at, item) in items[..count].iter().enumerate() {
+                    if ruled && at > 0 {
+                        list = list.child(div().relative().w_full().h(px(1.)).child(
+                            transcript_edge::surface(gpui::transparent_black(), palette.line, 0.),
+                        ));
+                    }
+                    list = list.child(self.field(item, cx));
+                }
+                (list, card::listed_part(items.len(), count), all)
+            }
+        };
+        let foldable = all.is_some();
+        let toggle = all.map(|all| if open { "Show less".into() } else { all });
+        let held = open && foldable;
+        let above = Rc::new(Cell::new(px(0.)));
+        let mut controls = Some(self.controls(field, toggle, above.clone(), cx));
+        let header = (!field.name.is_empty() || foldable).then(|| {
+            row()
+                .relative()
+                .w_full()
                 .min_w_0()
-                .child(content)
-                .when(clipped, |v| {
+                .h(px(HEADER))
+                .gap(px(8.))
+                .text_size(crate::theme::scaled(11.5))
+                .text_color(palette.muted)
+                .children(self.region(format!("tool-name/{}", field.id)))
+                .when(!field.name.is_empty(), |v| {
                     v.child(
-                        muted("Preview shortened · Show all or Copy for more", palette)
-                            .text_size(crate::theme::scaled(11.)),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(field.name.clone()),
                     )
-                }),
-        )
-        .into_any_element()
+                })
+                .children(part.clone().map(|part| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(palette.muted.opacity(0.8))
+                        .child(part)
+                }))
+                .child(div().flex_1())
+                .when(!held, |v| v.children(controls.take()))
+        });
+        let observed = self.presentation.probe.clone().map(|probe| {
+            let key = format!("tool-value/{}", field.id);
+            let value = match &field.body {
+                Body::Text(text) => text.preview(open).text.to_owned(),
+                _ => String::new(),
+            };
+            let part = part.clone();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    let said = serde_json::json!({"value": value, "part": part});
+                    probe.record(key, bounds, None, Some(said));
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        let note = field.note.clone();
+        column()
+            .group("tool-field")
+            .relative()
+            .w_full()
+            .min_w_0()
+            .gap(px(4.))
+            .children(header.map(transcript_edge::Row))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .child(content)
+                    .children(observed),
+            )
+            .children(note.map(|note| {
+                transcript_edge::Row(muted(note, palette).text_size(crate::theme::scaled(11.5)))
+            }))
+            // Text that is still cut says so where it ends, too.
+            .children(part.filter(|_| held).map(|part| {
+                transcript_edge::Row(muted(part, palette).text_size(crate::theme::scaled(11.5)))
+            }))
+            .children(
+                controls
+                    .filter(|_| held)
+                    .map(|controls| hold(controls, above, palette)),
+            )
+            .into_any_element()
+    }
+
+    fn fields(&mut self, fields: &[Field], cx: &mut Context<Workspace>) -> Div {
+        let mut list = column().w_full().min_w_0();
+        for (index, field) in fields.iter().enumerate() {
+            // A name sits closer to its value than to the value before it.
+            let gap = match (index, field.name.is_empty()) {
+                (0, _) => 0.,
+                (_, true) => 4.,
+                _ => 12.,
+            };
+            let child = self.field(field, cx);
+            list = list.child(div().w_full().min_w_0().pt(px(gap)).child(child));
+        }
+        list
+    }
+}
+
+/// The controls of an unfolded value: in its header, and held in view while the value is scrolled
+/// past, so folding it never needs a trip back to its top.
+fn hold(controls: Div, above: Rc<Cell<Pixels>>, palette: Palette) -> impl IntoElement {
+    let painted = above.clone();
+    canvas(
+        move |bounds, window, cx| {
+            let edge = window.content_mask().bounds.top() + px(HOLD);
+            let top = edge.min(bounds.bottom() - px(HEADER)).max(bounds.top());
+            above.set(top - bounds.top());
+            let controls = controls.when(top > bounds.top(), |v| {
+                v.occlude()
+                    .rounded(px(6.))
+                    .bg(Hsla {
+                        a: 1.,
+                        ..palette.elevated
+                    })
+                    .shadow_sm()
+            });
+            let mut bar = row()
+                .w(bounds.size.width)
+                .h(px(HEADER))
+                .justify_end()
+                .child(transcript_edge::Row(controls))
+                .into_any_element();
+            bar.prepaint_as_root(
+                point(bounds.left(), top),
+                size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::Definite(px(HEADER)),
+                ),
+                window,
+                cx,
+            );
+            bar
+        },
+        move |_, mut bar: AnyElement, window, cx| {
+            // Only the transcript's own list is moved when a value folds.
+            if !transcript_edge::in_transcript(cx) {
+                painted.set(px(0.));
+            }
+            bar.paint(window, cx);
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 pub(super) fn details(
@@ -283,19 +542,11 @@ pub(super) fn details(
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    inspect(
-        id,
-        args,
-        result,
-        running,
-        "Tool details",
-        palette,
-        presentation,
-        cx,
-    )
+    let call = call(id, args, result, running, false, cx);
+    inspect(id, call, palette, presentation, cx)
 }
 
-/// Native Python contributions share the transcript's JSON bounds, copy and scroll behavior.
+/// Native Python contributions share the transcript's JSON bounds and copy.
 pub(crate) fn json(
     id: &str,
     source: &str,
@@ -303,152 +554,121 @@ pub(crate) fn json(
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    inspect(id, "", source, false, "JSON", palette, presentation, cx)
+    let call = call(id, "", source, false, true, cx);
+    inspect(id, call, palette, presentation, cx)
 }
 
 fn inspect(
     id: &str,
-    args: &str,
-    result: &str,
-    running: bool,
-    title: &'static str,
+    call: Rc<Call>,
     palette: Palette,
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let raw_id = format!("{id}-raw");
-    let all_id = format!("{id}-all");
     let raw = expanded(&raw_id, cx);
-    let all = expanded(&all_id, cx);
-    let copy = tool::raw(args, result);
-    let probe = presentation.probe.clone();
+    let tile = presentation.tile;
     let name = id.rsplit('-').next().unwrap_or("tool");
-    let mut body = column()
-        .id(SharedString::from(format!("{id}-body")))
-        .relative()
-        .w_full()
-        .min_w_0()
-        .max_h(px(if all { 520. } else { 280. }))
-        .overflow_y_scroll()
-        .p(px(12.))
-        .gap(px(8.))
-        .children(
-            probe
-                .as_ref()
-                .map(|p| p.region(format!("transcript-tool-body/{name}"), None)),
-        )
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
-    if raw {
-        let (text, _) = tool::bounded(&copy, all);
-        body = body.child(fixed(crate::ui::render_md_block(
-            &MdBlock::Code {
-                lang: "json".into(),
-                text,
-            },
-            palette,
-            None,
-            None,
-            false,
-            None,
-        )));
+    let mut view = View {
+        id,
+        call: call.clone(),
+        palette,
+        presentation,
+        budget: BUDGET,
+    };
+    let body = if raw {
+        let (_, text) = call.raw();
+        let open = expanded(&format!("{id}/raw"), cx);
+        let preview = text.preview(open);
+        let color = palette.ink.opacity(0.9);
+        let above = Rc::new(Cell::new(px(0.)));
+        let toggle = preview.all.map(|all| {
+            let click = format!("{id}/raw");
+            let above = above.clone();
+            row().child(
+                quiet_control(format!("{id}/raw-toggle"), palette)
+                    .text_color(palette.brand_ink)
+                    .children(view.region("tool-toggle/raw".into()))
+                    .child(if open { "Show less".into() } else { all })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.toggle_row_in_place(tile, click.clone(), above.get(), cx);
+                        cx.stop_propagation();
+                    })),
+            )
+        });
+        let mut toggle = toggle;
+        column()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .gap(px(4.))
+            .children(toggle.is_some().then(|| {
+                transcript_edge::Row(
+                    row()
+                        .w_full()
+                        .h(px(HEADER))
+                        .child(
+                            muted(preview.part.unwrap_or_default(), palette)
+                                .text_size(crate::theme::scaled(11.5))
+                                .flex_1(),
+                        )
+                        .when(!open, |v| v.children(toggle.take())),
+                )
+            }))
+            .child(view.code(preview.text, Some("json"), color, cx))
+            .children(toggle.map(|controls| hold(controls, above, palette)))
     } else {
-        let mut budget = if all { 2048 } else { 256 };
-        for (label, source) in [("Arguments", args), ("Result", result)] {
-            if source.is_empty() {
-                continue;
-            }
-            body = body
-                .child(fixed(ink(label, 11., palette.muted)))
-                .child(fixed(node(
-                    &tool::parse(source),
-                    label,
-                    format!("{id}/{label}"),
-                    0,
-                    None,
-                    all,
-                    palette,
-                    presentation,
-                    cx,
-                    &mut budget,
-                )));
-        }
-        if result.is_empty() && running {
-            body = body.child(fixed(muted("Waiting for output…", palette)));
-        }
-    }
+        view.fields(&call.card.fields, cx)
+    };
+    let left_out = view.budget == 0 && !raw;
+    let waiting = call.running && call.result.is_empty();
+    let copied = call.clone();
+    let quiet = |text: &'static str| {
+        transcript_edge::Row(muted(text, palette).text_size(crate::theme::scaled(12.)))
+    };
     column()
         .relative()
         .w_full()
         .min_w_0()
-        .rounded(px(6.))
-        .child(crate::ui::transcript_edge::surface(
-            if palette.glass {
-                palette.elevated.opacity(0.88)
-            } else {
-                palette.ink.opacity(0.025)
-            },
-            palette.line,
-            6.,
-        ))
-        .child(crate::ui::transcript_edge::Row(
-            row()
-                .relative()
-                .w_full()
-                .px(px(6.))
-                .py(px(4.))
-                .border_b_1()
-                .border_color(palette.line)
-                .child(
-                    muted(if running { "Live output" } else { title }, palette)
-                        .text_size(crate::theme::scaled(11.))
-                        .flex_1(),
-                )
-                .child(
-                    control(raw_id, if raw { "Structured" } else { "Raw" }, palette, cx).children(
-                        probe
-                            .as_ref()
-                            .map(|p| p.region(format!("transcript-tool-raw/{name}"), None)),
-                    ),
-                )
-                .child(copy_control(
-                    format!("{id}-copy"),
-                    copy,
-                    name,
-                    palette,
-                    presentation,
-                    cx,
-                )),
-        ))
+        .gap(px(12.))
+        .children(view.region(format!("transcript-tool-body/{name}")))
         .child(body)
-        .child(crate::ui::transcript_edge::Row(
+        .when(!raw && waiting, |v| v.child(quiet("Waiting for output…")))
+        .when(!raw && call.card.silent, |v| v.child(quiet("No output")))
+        .when(left_out, |v| v.child(quiet("Not everything is shown")))
+        .child(transcript_edge::Row(
             row()
                 .w_full()
-                .px(px(6.))
-                .py(px(3.))
-                .border_t_1()
-                .border_color(palette.line)
-                .child(control(
-                    all_id,
-                    if all { "Compact view" } else { "Show all" },
-                    palette,
-                    cx,
-                )),
+                .ml(px(-4.))
+                .gap(px(8.))
+                .child(
+                    quiet_control(raw_id.clone(), palette)
+                        .children(view.region(format!("transcript-tool-raw/{name}")))
+                        .child(if raw { "Formatted" } else { "Raw" })
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.toggle_row_in_place(tile, raw_id.clone(), px(0.), cx);
+                            cx.stop_propagation();
+                        })),
+                )
+                .child(
+                    copy_control(
+                        format!("{id}-copy"),
+                        Some("Copy all"),
+                        move || copied.raw().0.clone(),
+                        palette,
+                        cx,
+                    )
+                    .children(view.region(format!("transcript-tool-copy/{name}"))),
+                ),
         ))
         .into_any_element()
-}
-
-/// A child of the capped, scrolling tool body keeps its natural height: the
-/// body scrolls instead of squeezing a tall code panel, whose text would
-/// otherwise spill over the rows below it.
-fn fixed(child: impl IntoElement) -> Div {
-    div().flex_none().w_full().min_w_0().child(child)
 }
 
 /// A message's thinking: one line ("Thinking · 4s" live, "Thought for 12s"
 /// after) and, when open, the full reasoning inline in the muted ink. Open is
 /// the "Expand thinking" setting (`expand`), flipped by a click on the row.
 /// Without reasoning text the line stands alone and is not clickable.
-pub(super) fn thinking(
+pub(crate) fn thinking(
     message: &Message,
     id: &str,
     expand: bool,
@@ -553,7 +773,7 @@ pub(super) fn thinking(
                                     },
                                     None,
                                     None,
-                                    false,
+                                    &[],
                                     None,
                                 )
                             }),

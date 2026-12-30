@@ -11,7 +11,8 @@ from weakref import WeakValueDictionary
 from pydantic import ValidationError
 
 from agent import title_generator
-from gateway import project_board_files as files, project_board_inspections, project_board_sessions as sessions
+from gateway import (project_board_archive, project_board_files as files, project_board_inspections,
+                     project_board_sessions as sessions)
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -19,6 +20,7 @@ from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import is_project_manager, resolve_rpc
 from gateway.session_runtime_workers import track_mutation
+from gateway.session_waiting import clear as clear_missed
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
@@ -27,6 +29,7 @@ from tui_gateway.contracts.project_board import (BoardActParams, BoardAttachPara
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
+_SETTLE_WAIT = 2
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
     'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
@@ -48,11 +51,12 @@ class BoardCaller:
 
 
 def handlers(connection):
+    from gateway.session_home_attention import handlers as attention
     from gateway.session_home_overview import overview_rpc
     methods = {f'projects.board.{name}': partial(_handle, connection, name)
                for name in ('list', 'save', 'attach', 'detach', 'act', 'delete', 'settings', 'configure')}
     return {**methods, 'projects.manager.resolve': partial(resolve_rpc, connection),
-            'home.overview': partial(overview_rpc, connection)}
+            'home.overview': partial(overview_rpc, connection), **attention(connection)}
 
 
 def _own(actor, row):
@@ -120,16 +124,16 @@ async def _handle(connection, name, ref, params):
             card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
         if card['status'] == 'todo' and card['title'] == board.title(card['body']) and board.needs_title(card['body']):
             _title_later(authority, card)
-        return {'card': card}
+        return {'card': await asyncio.to_thread(sessions.named_card, authority, card)}
     if isinstance(request, BoardAttachParams):
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(files.attach, authority, actor, pid, request.id, request.name,
                                            request.content_base64)
-        return {'card': card}
+        return {'card': await asyncio.to_thread(sessions.named_card, authority, card)}
     if isinstance(request, BoardDetachParams):
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(files.detach, authority, actor, pid, request.id, request.attachment_id)
-        return {'card': card}
+        return {'card': await asyncio.to_thread(sessions.named_card, authority, card)}
     if isinstance(request, BoardDeleteParams):
         async with _lock(authority, (pid, request.id)):
             deleted = await asyncio.to_thread(_read, authority, board.delete, actor, pid, request.id)
@@ -167,12 +171,13 @@ async def _title_todo(authority, card):
 async def _locked_act(connection, request):
     async with _lock(connection.authority, (request.project_id, request.id)):
         card = await _act(connection, request)
+        await project_board_archive.follow(connection.authority, request.project_id, request.id)
         return {'card': await asyncio.to_thread(sessions.named_card, connection.authority, card)}
 
 
 def _rows(db, pid, actor):
     config = board.settings(db, pid)
-    # Dismissed Done cards leave the board; their chats stay in the sidebar.
+    # Dismissed Done cards leave the board; their chats stay in the Archive.
     return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? AND dismissed_at IS NULL '
                                           'ORDER BY rowid', (pid,))
                     if _own(actor, r)]
@@ -200,20 +205,29 @@ async def _list(connection, pid):
 async def _listed_card(authority, row, config):
     lock = _lock(authority, (row['project_id'], row['id']))
     try:
-        # Even a queued merge that is next to acquire this lock must not hold up a poll.
-        async with asyncio.timeout(0):
+        # Even a queued merge that is next to acquire this lock must not hold up a poll. A turn that
+        # just ended is settling the card (``project_board_archive``): a moment later it is current.
+        async with asyncio.timeout(_SETTLE_WAIT if project_board_archive.settling(authority, row) else 0):
             await lock.acquire()
     except TimeoutError:
         return board.card(row)
     try:
-        observation = None
-        if row['pr'] and row['status'] not in {'todo', 'triage'}:
-            link = json.loads(row['pr'])
-            if project_pull_request.stored_state(link) != 'MERGED':
-                observation = project_board_inspections.observe(authority, link, config['base_branch'])
-        return await asyncio.to_thread(sessions.refresh, authority, row, config, observation)
+        return await _refresh(authority, row, config)
     finally:
         lock.release()
+
+
+async def _refresh(authority, row, config):
+    """The card as its chat and pull request stand now. The caller holds the card's lock."""
+    observation = None
+    if row['pr'] and row['status'] not in {'todo', 'triage'}:
+        link = json.loads(row['pr'])
+        if project_pull_request.stored_state(link) != 'MERGED':
+            observation = project_board_inspections.observe(authority, link, config['base_branch'])
+    card = await asyncio.to_thread(sessions.refresh, authority, row, config, observation)
+    if card is not None and project_board_archive.due(card, row):
+        await project_board_archive.follow(authority, row['project_id'], row['id'])
+    return card
 
 
 def _model_pick(request):
@@ -259,6 +273,7 @@ async def _act(connection, request):
         if ref and authority._handle(ref).execution_state == 'running':
             raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
         seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
+        await asyncio.to_thread(clear_missed, authority, row['session_id'])
         return board.card(await asyncio.to_thread(read, _change, row, dict(
             status='done', completed_by='user', completed_seq=seq)))
     if action == 'shelve':
@@ -315,7 +330,7 @@ def _merge(authority, row, request):
     merged = project_pull_request.merge(json.loads(row['pr']), config, request.expected_head_sha,
                                         request.expected_base, before_write=before_write)
     verifying = merged['detail'] == project_pull_request.PENDING_VERIFICATION
-    current = _read(authority, _change, row, dict(status='needs_you' if verifying else 'done',
+    current = _read(authority, _change, row, dict(status='pr_open' if verifying else 'done',
                                                   detail=merged['detail'], pr=json.dumps(merged)))
     if verifying:
         raise AuthorityRefusal('github_unavailable', detail=merged['detail'])
@@ -346,7 +361,7 @@ async def _shelve(connection, ref, row):
                 await connection.interrupt(ref, {'execution_generation': handle.execution_generation, 'hold_queue': True})
             except AuthorityRefusal:
                 if authority._handle(ref).execution_state == 'running':
-                    await asyncio.to_thread(_read, authority, _change, row, dict(status='needs_you', detail='Stop failed'))
+                    await asyncio.to_thread(_read, authority, _change, row, dict(status='running', detail='Stop failed'))
                     raise
         # A queued board submission can be replaced by the edited draft. Preserve ordinary
         # queued follow-ups in the FIFO behind the durable Stop.
@@ -426,5 +441,7 @@ async def _launch(connection, pid, cid, attempt, pick=None):
             with sessions.database(authority) as db, write_txn(db):
                 row = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?', key).fetchone()
                 if row and (row['attempt'], row['status']) == (attempt, 'triage'):
-                    detail = (exc.detail or exc.reason) if isinstance(exc, AuthorityRefusal) else 'Routing failed. Retry to continue.'
+                    # He pressed start, so starting it again is his: say so, with the cause when there is one.
+                    cause = f' ({exc.detail.rstrip(".")})' if isinstance(exc, AuthorityRefusal) and exc.detail else ''
+                    detail = f'This task could not start{cause}. Retry it, or move it back to To Do.'
                     board.update(db, row, status='needs_you', detail=detail)

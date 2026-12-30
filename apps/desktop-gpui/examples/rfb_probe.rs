@@ -92,9 +92,6 @@ fn unix(path: &str, seconds: f32) -> (rfb::Framebuffer, rfb::Stats) {
             }
         }
         let out = decoder.take_output();
-        if std::env::var_os("RFB_PROBE_DEBUG").is_some() {
-            eprintln!("read {n} wrote {}", out.len());
-        }
         socket.write_all(&out).expect("write");
     }
     let span = window_start.elapsed().as_secs_f32();
@@ -125,6 +122,7 @@ fn ws(url: &str, seconds: f32) -> (rfb::Framebuffer, rfb::Stats) {
                         Ok(Notice::Frame) => {
                             last = stream.take_frame().or(last.take());
                         }
+                        Ok(Notice::CutText(_)) => {}
                         Ok(Notice::Closed { code, reason }) => panic!("closed {code:?}: {reason}"),
                         Err(_) => break,
                     }

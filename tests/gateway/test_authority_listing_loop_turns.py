@@ -18,7 +18,7 @@ import pytest_asyncio
 
 from gateway.session_persistence import authority_persistence
 from tests.fixtures.storage_holder import policy_key, raw_holder
-from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 SESSION_COUNT = 300  # more than one LISTING_BATCH
 
@@ -39,6 +39,7 @@ async def owner(tmp_path, monkeypatch):
     for index in range(SESSION_COUNT):
         sid = f'sess-{index:03d}'
         seed_session(store.persistence, sid, 'telegram')
+        seed_messages(store.persistence, sid, {'role': 'user', 'content': 'hi'})
         authority.sessions[sid] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id=sid), sid)
         sids.append(sid)
     connection = AuthorityConnection(authority, object(), {'user_id': 'viewer'})

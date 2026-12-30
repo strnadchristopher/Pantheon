@@ -24,19 +24,19 @@ Cron jobs can:
 All of this is available to Hermes itself through the `cronjob_manage` tool, so you can create, pause, edit, and remove jobs by asking in plain language — no CLI required.
 
 :::tip
-**Which model does a cron job run on?** Resolution at fire time is: per-job pin → `cron.model` in `config.yaml` → the main agent model from `hermes model`.
+**Which model does a cron job run on?** Resolution at fire time is: per-job pin → `cron.model` in `config.yaml` → the main agent model from `pantheon model`.
 
-- **Per-job pin** — a job that carries its own model. Set it to a specific model via the dashboard, `hermes cron create/edit --model … --provider …`, or by editing `~/.hermes/cron/jobs.json`; or **lock in the current main model** with `hermes cron create/edit --pin` (the agent's `cronjob_manage` tool can do this too with `pinned=true`, but only when you ask it to). `--unpin` (`pinned=false`) releases the lock. The agent cannot point a job at a *different* model — inference pins are user-owned.
-- **`cron.model` / `cron.model_provider`** — a cron-fleet default: every unpinned job runs on this model, independent of your chat model. Set it once (`hermes config set cron.model <name>`) and switching your chat model with `hermes model` or `/model` never touches your cron fleet.
-- **Main agent model** — when neither of the above is set, a job runs on whatever `hermes model` / `/model` is set to **at the moment it fires**. Change your main model and every unpinned job follows on its next run.
+- **Per-job pin** — a job that carries its own model. Set it to a specific model via the dashboard, `pantheon cron create/edit --model … --provider …`, or by editing `~/.hermes/cron/jobs.json`; or **lock in the current main model** with `pantheon cron create/edit --pin` (the agent's `cronjob_manage` tool can do this too with `pinned=true`, but only when you ask it to). `--unpin` (`pinned=false`) releases the lock. The agent cannot point a job at a *different* model — inference pins are user-owned.
+- **`cron.model` / `cron.model_provider`** — a cron-fleet default: every unpinned job runs on this model, independent of your chat model. Set it once (`pantheon config set cron.model <name>`) and switching your chat model with `pantheon model` or `/model` never touches your cron fleet.
+- **Main agent model** — when neither of the above is set, a job runs on whatever `pantheon model` / `/model` is set to **at the moment it fires**. Change your main model and every unpinned job follows on its next run.
 
 Whichever provider a job resolves to, its provider-specific request settings (e.g. `request_overrides` such as `extra_body`/`extra_headers` for custom providers) carry into the scheduled run just like an interactive session.
 
-Run `hermes model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
+Run `pantheon model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
 :::
 
 :::tip
-**Per-job reasoning effort.** A job can pin its own thinking level, independent of the model pin: one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. When set, it overrides both the global `agent.reasoning_effort` and per-model `agent.reasoning_overrides` for that job's runs (`none` disables thinking). Set it via `hermes cron create/edit --reasoning-effort high`; pass an empty string on edit to clear the pin and follow config again. (It is deliberately not exposed on the agent's `cronjob_manage` tool — model configuration stays a user decision.) Levels a model doesn't support are clamped or omitted by the provider at request time — pinning `xhigh` on a model that caps at `high` runs at `high`. The pin has no effect on `no_agent` jobs (there is no LLM call to tune). Use it to run heavy scheduled analyses at `high` while cheap recurring jobs run at `minimal`, without touching your global default.
+**Per-job reasoning effort.** A job can pin its own thinking level, independent of the model pin: one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. When set, it overrides both the global `agent.reasoning_effort` and per-model `agent.reasoning_overrides` for that job's runs (`none` disables thinking). Set it via `pantheon cron create/edit --reasoning-effort high`; pass an empty string on edit to clear the pin and follow config again. (It is deliberately not exposed on the agent's `cronjob_manage` tool — model configuration stays a user decision.) Levels a model doesn't support are clamped or omitted by the provider at request time — pinning `xhigh` on a model that caps at `high` runs at `high`. The pin has no effect on `no_agent` jobs (there is no LLM call to tune). Use it to run heavy scheduled analyses at `high` while cheap recurring jobs run at `minimal`, without touching your global default.
 :::
 
 :::warning
@@ -53,7 +53,7 @@ unknown and is not retried automatically.
 
 An interrupted execution or a prepared fire that cannot be found stays paused for operator review.
 Recovery never creates another admission for it. Paused jobs are not automatically resumed, even
-when their completed result is recovered. `hermes cron run` exits nonzero for a known synchronous
+when their completed result is recovered. `pantheon cron run` exits nonzero for a known synchronous
 execution failure; background dispatch is not a terminal success/failure verdict.
 
 ## Creating scheduled tasks
@@ -70,9 +70,9 @@ execution failure; background dispatch is not a terminal success/failure verdict
 ### From the standalone CLI
 
 ```bash
-hermes cron create "every 2h" "Check server status"
-hermes cron create "every 1h" "Summarize new feed items" --skill blogwatcher
-hermes cron create "every 1h" "Use both skills and combine the result" \
+pantheon cron create "every 2h" "Check server status"
+pantheon cron create "every 1h" "Summarize new feed items" --skill blogwatcher
+pantheon cron create "every 1h" "Use both skills and combine the result" \
   --skill blogwatcher \
   --skill maps \
   --name "Skill combo"
@@ -131,21 +131,21 @@ cron:
   preflight: false
 ```
 
-Or: `hermes config set cron.preflight false`
+Or: `pantheon config set cron.preflight false`
 
 ## Moving unpinned jobs to a new global default
 
-An unpinned job follows the main agent model, so `hermes model` moves your cron fleet with it.
+An unpinned job follows the main agent model, so `pantheon model` moves your cron fleet with it.
 When you want a job to *stay* on a model:
 
 ```bash
-hermes cron edit <job_id> --pin                                   # lock the current main model onto one job
-hermes cron edit <job_id> --provider <provider> --model <model>   # pin an explicit model
-hermes cron edit <job_id> --unpin                                 # follow the main model again
-hermes config set cron.model <model>                              # every unpinned job, without touching chat
+pantheon cron edit <job_id> --pin                                   # lock the current main model onto one job
+pantheon cron edit <job_id> --provider <provider> --model <model>   # pin an explicit model
+pantheon cron edit <job_id> --unpin                                 # follow the main model again
+pantheon config set cron.model <model>                              # every unpinned job, without touching chat
 ```
 
-`hermes cron list` and the `cronjob_manage` tool report `pinned` per job.
+`pantheon cron list` and the `cronjob_manage` tool report `pinned` per job.
 
 ## Skill-backed cron jobs
 
@@ -185,7 +185,7 @@ Cron jobs default to running detached from any repo — no `AGENTS.md`, `CLAUDE.
 
 ```bash
 # Standalone CLI (schedule and prompt are positional)
-hermes cron create "every 1d at 09:00" \
+pantheon cron create "every 1d at 09:00" \
   "Audit open PRs, summarize CI health, and post to #eng" \
   --workdir /home/me/projects/acme
 ```
@@ -216,8 +216,8 @@ Each agent run binds its `workdir` to that run's unique task identity. Workdir j
 By default a job's cron expression is read in your agent's timezone (`timezone:` in `config.yaml`). A job can pin its own zone instead, so one agent can serve several markets:
 
 ```bash
-hermes cron create "0 9 * * 1-5" --timezone Asia/Hong_Kong "HK market open brief"
-hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open brief"
+pantheon cron create "0 9 * * 1-5" --timezone Asia/Hong_Kong "HK market open brief"
+pantheon cron create "0 9 * * 1-5" --timezone America/New_York "US market open brief"
 ```
 
 - The expression is the pinned zone's **wall clock**: `0 9 * * *` fires at 09:00 in that zone, and stays at 09:00 across that zone's DST changes.
@@ -225,11 +225,11 @@ hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open bri
 - An offset-less one-shot timestamp (`2026-06-01T09:00:00`) is also read in the job's zone; a timestamp that carries its own offset is already an instant.
 - Changing the zone recomputes `next_run_at` immediately, so the next fire happens at the new zone's wall clock.
 - An `interval` job has a fixed duration and no wall clock, so a pin has no effect on it.
-- The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob(action="list")` show the pinned zone next to the schedule.
+- The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `pantheon cron list`, `/cron list` and `cronjob(action="list")` show the pinned zone next to the schedule.
 
 ### Pinned and local-time jobs in a shipped agent {#pinned-and-local-time-jobs-in-a-shipped-profile}
 
-A [agent distribution](../profile-distributions.md) can ship both kinds of job in one `cron/jobs.json`. Jobs that pin `timezone` fire on that zone's wall clock for every installer. Jobs without it follow each user's own `timezone:` in their `config.yaml`. Leave `timezone:` out of the shipped `config.yaml` if users should keep their own zone: `hermes profile update` preserves a user's `config.yaml` by default.
+A [agent distribution](../profile-distributions.md) can ship both kinds of job in one `cron/jobs.json`. Jobs that pin `timezone` fire on that zone's wall clock for every installer. Jobs without it follow each user's own `timezone:` in their `config.yaml`. Leave `timezone:` out of the shipped `config.yaml` if users should keep their own zone: `pantheon profile update` preserves a user's `config.yaml` by default.
 
 ```json
 {
@@ -242,15 +242,15 @@ A [agent distribution](../profile-distributions.md) can ship both kinds of job i
 }
 ```
 
-With this file a London user gets the pre-market update at 14:00 (13:00 during the week in between, when the UK has left summer time and the US has not), a Hong Kong user at 21:00 or 22:00, and a Los Angeles user at 06:00. All three get the morning brief at 07:00 their own time. Install and update reject a shipped job whose `timezone` is not an IANA zone and name the job, so a typo cannot silently become each user's local time. Write a job with `hermes cron create ... --timezone America/New_York` in the authoring agent and commit the resulting `cron/jobs.json`, or write it by hand: `schedule` may be the same string `hermes cron create` takes, and the scheduler fills in `next_run_at` and the runtime fields. Give every shipped job a stable `id`, because update matches on it.
+With this file a London user gets the pre-market update at 14:00 (13:00 during the week in between, when the UK has left summer time and the US has not), a Hong Kong user at 21:00 or 22:00, and a Los Angeles user at 06:00. All three get the morning brief at 07:00 their own time. Install and update reject a shipped job whose `timezone` is not an IANA zone and name the job, so a typo cannot silently become each user's local time. Write a job with `pantheon cron create ... --timezone America/New_York` in the authoring agent and commit the resulting `cron/jobs.json`, or write it by hand: `schedule` may be the same string `pantheon cron create` takes, and the scheduler fills in `next_run_at` and the runtime fields. Give every shipped job a stable `id`, because update matches on it.
 
 ## Catch-up window
 
 A missed cron occurrence is run late only inside a catch-up window: half the job's period, clamped to 2 minutes–2 hours. `--grace-minutes` overrides that per job (0–1440):
 
 ```bash
-hermes cron edit market-open --grace-minutes 0    # never catch up: skip a missed occurrence
-hermes cron edit market-open --grace-minutes 180  # run up to 3h late
+pantheon cron edit market-open --grace-minutes 0    # never catch up: skip a missed occurrence
+pantheon cron edit market-open --grace-minutes 180  # run up to 3h late
 ```
 
 `0` means never catch up; `--grace-minutes ""` restores the computed window. It only applies to cron expressions — `once` and `interval` schedules have no missed wall clock to catch up on.
@@ -276,12 +276,12 @@ The `<job_id>` placeholder below (and in [Lifecycle actions](#lifecycle-actions)
 ### Standalone CLI
 
 ```bash
-hermes cron edit <job_id> --schedule "every 4h"
-hermes cron edit <job_id> --prompt "Use the revised task"
-hermes cron edit <job_id> --skill blogwatcher --skill maps
-hermes cron edit <job_id> --add-skill maps
-hermes cron edit <job_id> --remove-skill blogwatcher
-hermes cron edit <job_id> --clear-skills
+pantheon cron edit <job_id> --schedule "every 4h"
+pantheon cron edit <job_id> --prompt "Use the revised task"
+pantheon cron edit <job_id> --skill blogwatcher --skill maps
+pantheon cron edit <job_id> --add-skill maps
+pantheon cron edit <job_id> --remove-skill blogwatcher
+pantheon cron edit <job_id> --clear-skills
 ```
 
 Notes:
@@ -308,15 +308,15 @@ Cron jobs now have a fuller lifecycle than just create/remove.
 ### Standalone CLI
 
 ```bash
-hermes cron list
-hermes cron pause <job_id_or_name>
-hermes cron resume <job_id_or_name>
-hermes cron run <job_id_or_name>
-hermes cron cancel <job_id_or_name>
-hermes cron remove <job_id_or_name>
-hermes cron edit <job_id_or_name> [...flags]
-hermes cron status
-hermes cron tick
+pantheon cron list
+pantheon cron pause <job_id_or_name>
+pantheon cron resume <job_id_or_name>
+pantheon cron run <job_id_or_name>
+pantheon cron cancel <job_id_or_name>
+pantheon cron remove <job_id_or_name>
+pantheon cron edit <job_id_or_name> [...flags]
+pantheon cron status
+pantheon cron tick
 ```
 
 What they do:
@@ -330,24 +330,24 @@ What they do:
 - `tick` — run one scheduler pass and exit (for a system crontab or other external
   scheduler). **The gateway must be running:** agent jobs execute inside the gateway, and a
   tick never starts one. With no gateway up, agent jobs are skipped with a logged reason
-  (`hermes cron list` shows it) and fire on the next tick after `hermes gateway start`; their
+  (`pantheon cron list` shows it) and fire on the next tick after `pantheon gateway start`; their
   schedule is not advanced or penalised. `no_agent` script jobs still run from a bare tick.
 
 **Name-based lookup.** The mutating verbs (`pause`, `resume`, `run`, `cancel`, `remove`, `edit`) plus the agent's `cronjob_manage` tool now accept a job **name** (case-insensitive) in place of the hex ID. The agent and CLI both prefer an exact ID match if one exists; ambiguous name matches (multiple jobs sharing the same name) are refused with the full list of candidate IDs so you can pick one explicitly. Names are not unique, so this guard is load-bearing — it prevents silently mutating the wrong job when two share a name.
 
-### Pausing everything: `hermes pause`
+### Pausing everything: `pantheon pause`
 
-`hermes pause [--reason ...]` is the global emergency stop (`hermes resume` lifts it). While it is engaged no scheduled cron fire starts, whichever door it arrives through: the built-in ticker skips its dispatch, the managed-cron (hosted scheduler) fire webhook answers `503` with `Retry-After: 60` so the scheduler redelivers the fire after you resume, and the [misfire catch-up](#misfire-catch-up) sweep stays idle instead of force-firing everything that was held back. Runs already in flight are never killed, and nothing is lost: due work catches up on the first tick or sweep after `hermes resume`. Explicit manual runs (`hermes cron run`, the dashboard's Trigger button) are an operator override and still execute while paused.
+`pantheon pause [--reason ...]` is the global emergency stop (`pantheon resume` lifts it). While it is engaged no scheduled cron fire starts, whichever door it arrives through: the built-in ticker skips its dispatch, the managed-cron (hosted scheduler) fire webhook answers `503` with `Retry-After: 60` so the scheduler redelivers the fire after you resume, and the [misfire catch-up](#misfire-catch-up) sweep stays idle instead of force-firing everything that was held back. Runs already in flight are never killed, and nothing is lost: due work catches up on the first tick or sweep after `pantheon resume`. Explicit manual runs (`pantheon cron run`, the dashboard's Trigger button) are an operator override and still execute while paused.
 
-### Stopping a run in flight: `hermes cron cancel`
+### Stopping a run in flight: `pantheon cron cancel`
 
 `pause` only suppresses future fires — a run that is already executing keeps going until it
 finishes or hits a timeout. When a run is wedged (a script blocked on network I/O, an agent
 turn that will not end), stop just that run:
 
 ```bash
-hermes cron cancel <job_id_or_name>
-hermes cron cancel <job_id_or_name> --reason "wedged on the staging API"
+pantheon cron cancel <job_id_or_name>
+pantheon cron cancel <job_id_or_name> --reason "wedged on the staging API"
 ```
 
 The schedule is untouched: the job stays enabled and its next fire happens as planned. What
@@ -361,14 +361,14 @@ changes is the current run.
 
 The cancel is a *request*, not a kill: it is recorded against that run's execution id and picked
 up at the run's next cancel check (well under a second for a script). The run then books a
-`cancelled` row with its reason, so `hermes cron runs <job_id>` shows why it stopped instead of an
+`cancelled` row with its reason, so `pantheon cron runs <job_id>` shows why it stopped instead of an
 unexplained timeout or a bare failure. A cancelled run sends no failure notice and does not count
 toward the job's failure streak. The same stop is available as `POST /api/cron/jobs/{id}/cancel`,
 as the agent's `cronjob_manage` action `cancel`, and in the Desktop: a job with a run in flight
 shows **Stop** in its header (it reads **Stopping…** until the run has booked its `cancelled`
 row, then a *Run cancelled* toast confirms it).
 
-**Removing a job stops its live run.** `hermes cron remove` (and the dashboard/Desktop delete or
+**Removing a job stops its live run.** `pantheon cron remove` (and the dashboard/Desktop delete or
 the agent's `remove` action) cancels a run that is in flight, booked `cancelled` with the reason
 "job removed while running", instead of letting it keep spending tokens on a result nothing
 will keep.
@@ -382,8 +382,8 @@ already performed — it stops the run, it does not roll it back.
 Create a canary without a create-then-pause scheduling race:
 
 ```bash
-hermes cron create "every 1h" "Post the digest" --paused --paused-reason "Awaiting review"
-hermes cron resume <job_id>
+pantheon cron create "every 1h" "Post the digest" --paused --paused-reason "Awaiting review"
+pantheon cron resume <job_id>
 ```
 
 `--paused` stores `enabled: false`, `state: paused`, `next_run_at: null`, a pause
@@ -441,24 +441,24 @@ over ones that create new jobs each run.
 **Cron execution is handled by the gateway daemon.** The gateway ticks the scheduler every 60 seconds, running any due jobs in isolated agent sessions.
 
 ```bash
-hermes gateway install     # Install as a user service
-sudo hermes gateway install --system   # Linux: boot-time system service for servers
-hermes gateway             # Or run in foreground
+pantheon gateway install     # Install as a user service
+sudo pantheon gateway install --system   # Linux: boot-time system service for servers
+pantheon gateway             # Or run in foreground
 
-hermes cron list
-hermes cron status
+pantheon cron list
+pantheon cron status
 ```
 
-`hermes cron status` reports whether the scheduler is alive (gateway process, ticker heartbeat, last successful tick) and the soonest scheduled run across your active jobs, ordered by actual instant even when jobs store different UTC offsets. A `next_run_at` that is already more than 15 minutes in the past is never shown as an upcoming "Next run": `cron status` prints `⚠ Next run <time> is OVERDUE — passed 7h ago but the job has not fired`, `cron list` and the in-chat `/cron list` label the row `Overdue:`, the dashboard and the Desktop cron panel (including a Bot's Routines card) show `Overdue since`, and when the scheduler has stopped ticking `status` (with the gateway down) and the dashboard Cron page also say when it last ticked. That is the signature of a scheduler that stopped ticking — restart the gateway (`hermes gateway restart`) so the next tick picks the overdue job up, or run it right away with `hermes cron run <id>`.
+`pantheon cron status` reports whether the scheduler is alive (gateway process, ticker heartbeat, last successful tick) and the soonest scheduled run across your active jobs, ordered by actual instant even when jobs store different UTC offsets. A `next_run_at` that is already more than 15 minutes in the past is never shown as an upcoming "Next run": `cron status` prints `⚠ Next run <time> is OVERDUE — passed 7h ago but the job has not fired`, `cron list` and the in-chat `/cron list` label the row `Overdue:`, the dashboard and the Desktop cron panel (including a Bot's Routines card) show `Overdue since`, and when the scheduler has stopped ticking `status` (with the gateway down) and the dashboard Cron page also say when it last ticked. That is the signature of a scheduler that stopped ticking — restart the gateway (`pantheon gateway restart`) so the next tick picks the overdue job up, or run it right away with `pantheon cron run <id>`.
 
-For a named agent served by the default-agent multiplexer, `hermes cron status` names that scheduler host and reports the named agent's own heartbeat health. Missing or stale heartbeats point to `hermes --profile default gateway restart`. `cron list` and `cron create` also warn when that heartbeat is missing or stale; `cron status` additionally checks the last successful tick and reports tick errors.
+For a named agent served by the default-agent multiplexer, `pantheon cron status` names that scheduler host and reports the named agent's own heartbeat health. Missing or stale heartbeats point to `pantheon --profile default gateway restart`. `cron list` and `cron create` also warn when that heartbeat is missing or stale; `cron status` additionally checks the last successful tick and reports tick errors.
 
 #### Cron store not writable (full disk, read-only mount, permissions)
 
 When the cron store (`~/.hermes/cron/`, or the agent's own `cron/` directory) can't be written, for example because the disk is full (`ENOSPC`), the mount is read-only (`EROFS`) or the permissions are wrong (`EACCES`), the scheduler does not run a job whose run it can't record. That prevents double fires after recovery. The ticker keeps running. It stops attempting the doomed writes and re-checks the store about once a minute. The outage shows up in four places:
 
-- `hermes cron status` probes the store itself and leads with `⚠ Cron store is NOT writable — scheduled jobs are being skipped`. Below that it shows the store path, the OS error, the last successful write and how many due runs have not fired. `hermes cron list` prints a one-line banner.
-- `hermes doctor` warns when the store is not writable, or when its filesystem has less than 100 MB free.
+- `pantheon cron status` probes the store itself and leads with `⚠ Cron store is NOT writable — scheduled jobs are being skipped`. Below that it shows the store path, the OS error, the last successful write and how many due runs have not fired. `pantheon cron list` prints a one-line banner.
+- `pantheon doctor` warns when the store is not writable, or when its filesystem has less than 100 MB free.
 - The gateway posts one notice to the agent's home channels when the store becomes unwritable and one when it has stayed writable for an hour (a store that fails again within that hour posts nothing more, so the last notice always matches its state). Both respect `display.suppress_warning_notifications` and use the agent's `display.language`.
 - Monitoring exports `hermes.cron.store.writable` (0 while any agent's store served by this gateway is unwritable, else 1) and `hermes.cron.store.skipped_runs` (summed over those stores).
 
@@ -493,7 +493,7 @@ The lasting fix is a user session for the gateway user: `sudo loginctl enable-li
 
 The worker is the gateway's own interpreter running `python -m cron.scheduler`, with the gateway's checkout pinned on its `PYTHONPATH` (plus any entries the gateway itself was started with), so it imports the same Hermes tree the gateway runs — regardless of the venv's editable-install mapping, the unit's `WorkingDirectory`, or `PYTHONSAFEPATH` on the host. A worker that dies before acknowledging the handoff records its own stderr tail in the job's last error and in the execution ledger, so the failing import (or whatever killed it) is named instead of a bare exit code.
 
-A worker (or a gateway) that spans an in-place `hermes update` keeps the code it booted on: the whole bookkeeping path that runs after a job finishes (status, next run, execution ledger, incidents, failure notice) is loaded when the cron package is imported, never on first use minutes later against a tree that has since moved on. Delivery targets are resolved once before the job body too (agent jobs in preflight, script-only jobs right before their script), so `deliver: telegram:<chat>` and other platform targets do not first import plugin or send code after the run. The finished run is therefore always recorded, and its delivery handed off, on the generation that started it; from the restart-safe worker the platform send itself is made by the gateway through the delivery queue.
+A worker (or a gateway) that spans an in-place `pantheon update` keeps the code it booted on: the whole bookkeeping path that runs after a job finishes (status, next run, execution ledger, incidents, failure notice) is loaded when the cron package is imported, never on first use minutes later against a tree that has since moved on. Delivery targets are resolved once before the job body too (agent jobs in preflight, script-only jobs right before their script), so `deliver: telegram:<chat>` and other platform targets do not first import plugin or send code after the run. The finished run is therefore always recorded, and its delivery handed off, on the generation that started it; from the restart-safe worker the platform send itself is made by the gateway through the delivery queue.
 
 ### Execution history
 
@@ -501,7 +501,7 @@ Hermes records each claimed cron attempt in the agent-local
 `~/.hermes/cron/executions.db` before executor or provider dispatch. Attempts
 move through `claimed`, `running`, and one immutable terminal state:
 `completed`, `failed`, or `unknown`. After restart — and before every manual
-`hermes cron run` / `/cron run`, so a one-shot invocation with no scheduler
+`pantheon cron run` / `/cron run`, so a one-shot invocation with no scheduler
 running heals the ledger too — Hermes marks an abandoned attempt `unknown` only
 when the original PID and process-start fingerprint prove that its owner is
 gone, or when a live owner has been **silent** for longer than the derived
@@ -511,7 +511,7 @@ tools or streaming, so a healthy multi-hour job is never reclaimed mid-run, whil
 a worker deadlocked on a lock stops stamping and is released once the bound
 passes. Unknown attempts are audit records and are never automatically rerun.
 
-Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
+Inspect recent attempts with `pantheon cron runs [job-id] --limit 20` (alias:
 `history`); each row shows the run's status and what happened to its message
 (`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
 ledger is included in quick backups.
@@ -537,8 +537,8 @@ a bad import after a half-applied update, a provider client that cannot be
 constructed — counts and alerts the same as one the agent itself failed. When
 a *recurring* job's streak reaches the threshold, the failure message
 delivered to chat gains a review nudge telling you the job has failed N runs
-in a row and suggesting you fix, pause (`hermes cron pause <job>`), or remove
-it. Any successful run resets the streak, and `hermes cron list` shows the
+in a row and suggesting you fix, pause (`pantheon cron pause <job>`), or remove
+it. Any successful run resets the streak, and `pantheon cron list` shows the
 streak alongside a failing job's last run. One-shot jobs never nudge.
 
 ```yaml
@@ -615,7 +615,7 @@ the job plus a normalized signature of the error text (case, whitespace and
 measured durations such as `idle for 603s` are ignored), in the same per-agent
 ledger database as the execution history; the first failure of a signature is
 always delivered, and repeats are then withheld while the incident is `alerted`
-(the run is still recorded — `hermes cron runs` and the failure streak see it,
+(the run is still recorded — `pantheon cron runs` and the failure streak see it,
 only the ping is held back).
 
 ```yaml
@@ -630,9 +630,9 @@ so the same error after a green run alerts again. If the incident ledger cannot
 be read, the ping is delivered rather than swallowed.
 
 ```bash
-hermes cron incidents                 # list incidents (newest activity first)
-hermes cron incidents --state alerted # filter: detected | alerted | resolved | closed
-hermes cron incidents ack <id>        # acknowledge — silence this signature for good
+pantheon cron incidents                 # list incidents (newest activity first)
+pantheon cron incidents --state alerted # filter: detected | alerted | resolved | closed
+pantheon cron incidents ack <id>        # acknowledge — silence this signature for good
 ```
 
 Acknowledging an incident silences the failure ping for that exact signature
@@ -653,14 +653,44 @@ reminder cooldown) → `resolved` (the job ran OK afterwards; re-opens on a
 repeat) or `closed` (acknowledged; terminal for that signature). Stored error
 text is secret-redacted and truncated before it is written.
 
-### Fleet health check: `hermes cron doctor`
+### Self-repair and phone alerts for routines
 
-`hermes cron doctor` is a read-only health check over every active job. It prints grouped, per-job issues and exits `1` while any finding stands, including historical late or catch-up dispatches (`0` when no findings remain).
+When a routine run fails, one agent repair run looks for the cause on the routine's own model
+route. The same failure is not investigated again until `retry_after_hours` has passed. To turn
+repair off for one routine, use the Routines view or set `routine_repair: false` on the job.
 
-A successful catch-up does not clear the lateness warning; the next on-time dispatch does. A watchdog such as `hermes cron doctor || alert` can therefore keep alerting for a full schedule interval after the host wakes, even if the catch-up succeeds.
+A routine that newly needs you (it failed, wants a review, or waits on an approval or a question)
+can also alert your phone.
+
+```yaml
+cron:
+  routine_repair:
+    enabled: true               # false = no repair runs for any routine
+    max_turns: 40               # turn limit for one repair run
+    per_day: 8                  # repair runs per day across all routines
+    per_routine_per_day: 2      # repair runs per day for one routine
+    retry_after_hours: 24       # wait before investigating the same failure again
+    notify_fixed: false         # true = also list quiet fixes among the routine's updates
+  routine_ask_remind_hours: 24  # at most one reminder per this many hours for an open question; 0 = never
+  routine_phone_notify: true    # run the phone notifier when no Pantheon client is in the foreground;
+                                # false = desktop push only
+  routine_push_apns:            # Apple push to the Pantheon iPhone app; empty = off
+    key_path: ""                # path of an APNs auth key (.p8) on this host
+    key_id: ""
+    team_id: ""
+    topic: com.mapleavenuelabs.pantheon
+```
+
+With `routine_push_apns` set, the phone notifier is only the fallback.
+
+### Fleet health check: `pantheon cron doctor`
+
+`pantheon cron doctor` is a read-only health check over every active job. It prints grouped, per-job issues and exits `1` while any finding stands, including historical late or catch-up dispatches (`0` when no findings remain).
+
+A successful catch-up does not clear the lateness warning; the next on-time dispatch does. A watchdog such as `pantheon cron doctor || alert` can therefore keep alerting for a full schedule interval after the host wakes, even if the catch-up succeeds.
 
 ```bash
-hermes cron doctor
+pantheon cron doctor
 ```
 
 Checks per active job:
@@ -677,7 +707,7 @@ Checks per active job:
 - configured `workdir` that no longer exists.
 
 Doctor never mutates jobs or state — it only reports. Pair it with
-`hermes cron incidents` (durable failure records) and `hermes cron runs`
+`pantheon cron incidents` (durable failure records) and `pantheon cron runs`
 (attempt ledger) when digging into a flagged job.
 
 ## Delivery options
@@ -732,8 +762,8 @@ Execution and delivery are tracked separately. When the agent run succeeds but
 the output never reaches the target (platform 5xx, rate limit, stale session,
 adapter returned no positive evidence of a send), the job records
 `last_status: delivery_failed` — never a plain `ok` — with the reason in
-`last_delivery_error`. `hermes cron list` shows it in yellow as
-`delivery_failed: <reason>`, `hermes cron doctor` reports it as a delivery
+`last_delivery_error`. `pantheon cron list` shows it in yellow as
+`delivery_failed: <reason>`, `pantheon cron doctor` reports it as a delivery
 issue, and a manual `cronjob run` reports `success: false` with the delivery
 error. A delivery failure does not count toward the job's `failure_streak`
 (the agent did its job); the next fully successful run returns the status to
@@ -743,12 +773,12 @@ A failed delivery stays visible after later runs:
 
 - **An incident, and a notice when there is somewhere else to send it.** Each
   failed send opens (or refreshes) one `delivery_failed` incident per job and
-  target, listed by `hermes cron incidents`. One `ran, but delivering its
+  target, listed by `pantheon cron incidents`. One `ran, but delivering its
   result failed: <reason>` notice goes to the job's `failure_deliver` when set.
   Otherwise it goes to the home channel of the platform that refused, but only
   when that home is a different destination: the target that refused is never
   sent to again. With neither, nothing is sent and the failure stays in
-  `hermes cron runs` and `hermes cron incidents`. The notice follows the same
+  `pantheon cron runs` and `pantheon cron incidents`. The notice follows the same
   throttle as failure pings: a target that refuses every run sends one notice,
   then a reminder only after `cron.failure_repeat_alert_hours`. Acking the
   incident silences it. The next clean send resolves it. A notice that itself
@@ -759,7 +789,7 @@ A failed delivery stays visible after later runs:
 - **`last_delivery_error` survives silent runs.** A `[SILENT]` or `no_change`
   tick sends nothing, so it keeps the previous send's error. Only a later send
   clears it.
-- **`hermes cron runs` prints each run's delivery outcome**: `delivered`,
+- **`pantheon cron runs` prints each run's delivery outcome**: `delivered`,
   `NOT delivered`, `delivery pending`, `not delivered: no target`,
   `nothing sent` (a silent run) or `notice withheld`.
 - **Continuity says when the user never saw the last output.** With
@@ -802,7 +832,7 @@ a reply from the CLI or TUI keeps the run read-only.
 `bot-chat` delivers the output **into an agent's canonical "Bot Chat" session as a real message**. Unlike every other target — where the recipient is a human reading a channel — the recipient here is the bot itself: it receives the output as an incoming message, acts on anything that needs action, and responds in its chat. Use it when scheduled output should be *processed*, not just posted.
 
 - `bot-chat` (bare) targets the job's own agent.
-- `bot-chat:<profile>` targets another agent **on the same machine**. Names are validated against `hermes profile list` when the job is created; agents on other gateways or machines can never be targeted, so same-named agents across machines are unambiguous.
+- `bot-chat:<profile>` targets another agent **on the same machine**. Names are validated against `pantheon profile list` when the job is created; agents on other gateways or machines can never be targeted, so same-named agents across machines are unambiguous.
 - Each delivery costs the target bot one full agent turn — mind the schedule frequency.
 - Composes with other targets (`bot-chat,telegram`) but is never included in `all`.
 - If the canonical chat is open in a mailbox-capable Desktop/TUI backend, delivery is **durably queued immediately**, whether the bot is idle or busy. Only that live owner runs the incoming turn; cron does not start a competing CLI writer. An agent that has no Bot Chat yet gets one created on first delivery. If the target agent's gateway is not running, or refuses the delivery for its own state (draining for a restart or update, compression busy, a full queue), nothing was handed over: the output is parked under its receipt ID in `cron/bot_chat_pending/` and a later tick hands it to the gateway once (parked outputs go oldest first). The run shows `delivery_queued` meanwhile. Cron never starts its own Bot Chat turn. A refusal about the delivery itself (for example a permission error) is recorded `delivery_failed` with the reason and is not retried.
@@ -865,9 +895,9 @@ A single job can override the global setting, for example to get one briefing de
 From the CLI:
 
 ```bash
-hermes cron create "0 8 * * *" "Morning briefing" --no-wrap-response   # deliver raw
-hermes cron edit <job_id> --wrap-response                               # force the wrapper on
-hermes cron edit <job_id> --inherit-wrap-response                       # follow the global setting again
+pantheon cron create "0 8 * * *" "Morning briefing" --no-wrap-response   # deliver raw
+pantheon cron edit <job_id> --wrap-response                               # force the wrapper on
+pantheon cron edit <job_id> --inherit-wrap-response                       # follow the global setting again
 ```
 
 Through the `cronjob` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
@@ -898,13 +928,13 @@ the adapter: an explicit `success` that is not a filtered drop
 `success` but neither piece of evidence — the shape Slack, Matrix and
 Mattermost adapters return — is still accepted (it is not proof of failure),
 but the run is recorded on the job as `last_delivery_unverified` and surfaces
-in `hermes cron list`:
+in `pantheon cron list`:
 
 ```
 ⚠ Delivery UNVERIFIED: adapter acked slack:C0123456 without message_id/raw_response
 ```
 
-and in `hermes cron doctor` as `last delivery unverified (...)`. The marker is
+and in `pantheon cron doctor` as `last delivery unverified (...)`. The marker is
 cleared by the next run that delivers with evidence. An empty payload (no text
 and no media) is never handed to an adapter; it fails closed and is reported in
 `last_delivery_error` instead of being logged as delivered.
@@ -1050,7 +1080,7 @@ by the explanation:
 The nightly export subagent exited with "disk full"; no report was produced.
 ```
 
-The run is then recorded as failed (`last_status`, failure streak, `hermes cron runs` and `hermes cron incidents`
+The run is then recorded as failed (`last_status`, failure streak, `pantheon cron runs` and `pantheon cron incidents`
 all reflect it) and the failure notice is delivered like any other failed run. The full response is still saved
 under `~/.hermes/cron/output/` for triage. The marker is strict: mentioning or quoting `[CRON_FAILURE]` anywhere
 else in a report leaves the run successful. Script-only (`no_agent`) jobs ignore it — a script signals failure
@@ -1120,7 +1150,7 @@ A timed-out send is recorded in `last_delivery_error` as `standalone send to <ta
 For recurring jobs that don't need LLM reasoning — classic watchdogs, disk/memory alerts, heartbeats, CI pings — pass `no_agent=True` at creation time. The scheduler runs your script on schedule and delivers its stdout directly, skipping the agent entirely:
 
 ```bash
-hermes cron create "every 5m" \
+pantheon cron create "every 5m" \
   --no-agent \
   --script memory-watchdog.sh \
   --deliver telegram \
@@ -1234,7 +1264,9 @@ cronjob(
 
 The first run has no previous output, so the prompt runs as-is. Silent monitor ticks (`no_change`), empty output, and `wakeAgent=false` audit records are skipped when selecting context, so a quiet period preserves the latest substantive output. Audit files remain on disk. Error documents remain eligible to give the next run recovery context; this is not a success-only history filter. On later runs the previous output is prepended with continuity framing ("avoid repeating what was already reported"). It combines freely with upstream jobs (`context_from=["<other_job_id>"]` plus `continuity=true`), and `continuity=false` on update turns it off while preserving other `context_from` entries. Internally the flag is stored as the reserved `self` entry in `context_from`.
 
-From the CLI: `hermes cron create "every 6h" "Scan for news" --continuity`, and `hermes cron edit <job_id> --continuity` / `--no-continuity` to toggle it on an existing job. The same toggle appears in the dashboard's cron editor and the routine dialog in the desktop Agents pane.
+**Long text:** a source job's output, a pre-check script's output and a monitor's change block reach the prompt whole up to 100,000 characters (`context_from` sources share that, with at least 8,000 each). Beyond it the prompt keeps part of the text and names the file that holds all of it. Script output stays whole when the job has neither the `file` nor the `terminal` toolset.
+
+From the CLI: `pantheon cron create "every 6h" "Scan for news" --continuity`, and `pantheon cron edit <job_id> --continuity` / `--no-continuity` to toggle it on an existing job. The same toggle appears in the dashboard's cron editor and the routine dialog in the desktop Agents pane.
 
 **When to use it:**
 
@@ -1252,7 +1284,7 @@ If the primary API key is rate-limited or the provider returns an error, the cro
 
 A job with its own `provider`, `model` or `base_url` (set with `--provider` / `--model`, `--pin`, the dashboard, or `jobs.json`) never falls back to the global chain. The pin says which route the job runs on, and a fallback entry is a different provider and usually a different model, so when the pinned route fails the run fails and the failure alert says so. This is the same rule [subagent delegation](./delegation.md) applies to a pinned child. To keep fallback for a job, leave it unpinned: it follows `cron.model` / `cron.model_provider` (or the main model) and walks the chain like any other unpinned job.
 
-Before this rule, a pinned job whose provider failed could run on the first working `fallback_providers` entry instead, with a one-line notice in its output. If you relied on that, unpin the job (`hermes cron edit <job_id> --unpin`) and set the model through `cron.model` instead.
+Before this rule, a pinned job whose provider failed could run on the first working `fallback_providers` entry instead, with a one-line notice in its output. If you relied on that, unpin the job (`pantheon cron edit <job_id> --unpin`) and set the model through `cron.model` instead.
 
 A single rate-limited key therefore does not fail a run that has another credential for the same provider, and unpinned jobs still survive a provider outage when a chain is configured.
 
@@ -1277,11 +1309,11 @@ On hosted (managed-cron) deployments, a scheduled fire travels from the platform
 These misses are stamped on the job record as `last_fire_error` (timestamp + reason) and surfaced by:
 
 - `cronjob_manage` tool → `action: "list"` — the `last_fire_error` field
-- `hermes cron list`: a red missed-fire warning under the job
-- `hermes cron doctor`: a per-job missed-fire finding that makes the command exit `1`
+- `pantheon cron list`: a red missed-fire warning under the job
+- `pantheon cron doctor`: a per-job missed-fire finding that makes the command exit `1`
 - The dashboard job view
 
-The stamp always reflects **current** auto-fire health: it is overwritten by newer misses and cleared automatically by the next successful run. If you see it, the job and its schedule are fine — the gateway side of the fire path needs attention (most commonly, restart the gateway through its supervisor so it loads the full agent environment: `hermes gateway restart`).
+The stamp always reflects **current** auto-fire health: it is overwritten by newer misses and cleared automatically by the next successful run. If you see it, the job and its schedule are fine — the gateway side of the fire path needs attention (most commonly, restart the gateway through its supervisor so it loads the full agent environment: `pantheon gateway restart`).
 
 ### Local missed-run policy
 
@@ -1290,7 +1322,7 @@ passed, the job **catches up once** when the scheduler is back: a slot missed
 inside a restart gap fires exactly one time, a slot that already ran before the
 restart is never run again, and a long outage collapses into a single run rather
 than one run per missed slot. Paused jobs never catch up. Each catch-up shows in
-`hermes cron list` as `⚠ late` / `⚠ catch-up after missed fire`.
+`pantheon cron list` as `⚠ late` / `⚠ catch-up after missed fire`.
 
 To avoid that catch-up load after a planned gateway stop, set:
 
@@ -1299,7 +1331,7 @@ cron:
   catch_up_missed: false   # default: true
 ```
 
-Or run `hermes config set cron.catch_up_missed false`. With this opt-out, a recurring
+Or run `pantheon config set cron.catch_up_missed false`. With this opt-out, a recurring
 job later than its existing grace window (half its period, clamped to 120 seconds–2
 hours) is re-anchored to its next future occurrence without firing now. The skip is
 logged. Jobs inside grace and explicit manual triggers still run normally; if the
@@ -1309,8 +1341,8 @@ This does not change resume behavior or the hosted-provider sweep below.
 **Per job.** A job can override the default with `catch_up`:
 
 ```bash
-hermes cron create "0 7 * * 1-5" "Morning brief" --catch-up off   # a stale brief is useless: skip
-hermes cron edit <job> --catch-up on                                # always run once on return
+pantheon cron create "0 7 * * 1-5" "Morning brief" --catch-up off   # a stale brief is useless: skip
+pantheon cron edit <job> --catch-up on                                # always run once on return
 ```
 
 (`cronjob_manage` takes `catch_up: true|false`; the Desktop job editor has the same choice as
@@ -1324,7 +1356,7 @@ and the job still runs once for it.
 **Missed runs are visible.** Every slot the scheduler passes over is booked as one `missed ×N`
 row in the execution ledger: `missed ×3 (skipped, catch-up off; next run …)` for a skip, and
 `missed ×2 (collapsed into one catch-up run)` beside the one run that caught up for three slots.
-The rows show in `hermes cron runs <job>` and in the dashboard/Desktop run history.
+The rows show in `pantheon cron runs <job>` and in the dashboard/Desktop run history.
 
 ### Misfire catch-up
 
@@ -1448,16 +1480,16 @@ The context is appended to the job's stored prompt under a `## Run Context`
 header for that single fire only — it is never persisted to the job
 definition, and it passes the same prompt-injection scan as stored prompts.
 
-Runtimes that can't receive detached results (one-shot `hermes -z`, `hermes
+Runtimes that can't receive detached results (one-shot `pantheon -z`, `pantheon
 cron run` from the CLI, cron child sessions, Kanban workers) fall back to
 synchronous execution automatically.
 
 ## Toolsets available to cron jobs
 
-Cron runs each job in a fresh agent session with no chat platform attached. By default the cron agent gets **the toolset you configured for the `cron` platform in `hermes tools`** — not the CLI default, not everything under the sun.
+Cron runs each job in a fresh agent session with no chat platform attached. By default the cron agent gets **the toolset you configured for the `cron` platform in `pantheon tools`** — not the CLI default, not everything under the sun.
 
 ```bash
-hermes tools
+pantheon tools
 # → pick the "cron" platform in the curses UI
 # → toggle toolsets on/off just like you would for Telegram/Discord/etc.
 ```
@@ -1471,7 +1503,7 @@ cronjob(action="create", name="weekly-news-summary",
         prompt="Summarize this week's AI news: ...")
 ```
 
-When `enabled_toolsets` is set on a job it wins; otherwise the `hermes tools` cron-platform config wins; otherwise Hermes falls back to the built-in defaults. If the cron-platform toolset config cannot be read at all (for example a malformed `platform_toolsets` block in `config.yaml`), the run fails with a recorded error instead of quietly running with every tool — check `hermes cron list` / `hermes cron doctor`. This matters for cost control: carrying `browser`, `delegation` into every tiny "fetch news" job bloats the tool-schema prompt on every LLM call.
+When `enabled_toolsets` is set on a job it wins; otherwise the `pantheon tools` cron-platform config wins; otherwise Hermes falls back to the built-in defaults. If the cron-platform toolset config cannot be read at all (for example a malformed `platform_toolsets` block in `config.yaml`), the run fails with a recorded error instead of quietly running with every tool — check `pantheon cron list` / `pantheon cron doctor`. This matters for cost control: carrying `browser`, `delegation` into every tiny "fetch news" job bloats the tool-schema prompt on every LLM call.
 
 If the job drives a site you're logged into, the login has to be in place before the run — a scheduled tick has nobody to answer a prompt. [Scheduled and unattended runs](./browser.md#scheduled-and-unattended-runs) covers that setup.
 
@@ -1596,10 +1628,10 @@ The referenced jobs' most recent completed outputs are injected above the prompt
 
 Jobs are stored in `~/.hermes/cron/jobs.json`. Output from job runs is saved to `~/.hermes/cron/output/{job_id}/{timestamp}.md`.
 
-Job definitions are plain JSON on disk: they survive `hermes update`, gateway restarts, and machine reboots. A job that was mid-run during a restart is marked `unknown` in the execution ledger — it is not automatically retried, but the job's next scheduled tick fires normally. See [Execution history](#execution-history) for details.
+Job definitions are plain JSON on disk: they survive `pantheon update`, gateway restarts, and machine reboots. A job that was mid-run during a restart is marked `unknown` in the execution ledger — it is not automatically retried, but the job's next scheduled tick fires normally. See [Execution history](#execution-history) for details.
 
 :::tip
-Ask the agent to manage jobs through the `cronjob_manage` tool, `hermes cron edit`, or `/cron` — not by patching `jobs.json` directly. Direct edits can fail silently when [file write safety](../security.md#file-write-safety) blocks the path (for example when `HERMES_WRITE_SAFE_ROOT` is set), and the [file-mutation verifier](../configuration.md#file-mutation-verifier) footer is the authoritative signal that nothing was saved.
+Ask the agent to manage jobs through the `cronjob_manage` tool, `pantheon cron edit`, or `/cron` — not by patching `jobs.json` directly. Direct edits can fail silently when [file write safety](../security.md#file-write-safety) blocks the path (for example when `HERMES_WRITE_SAFE_ROOT` is set), and the [file-mutation verifier](../configuration.md#file-mutation-verifier) footer is the authoritative signal that nothing was saved.
 :::
 
 If a hand edit leaves `jobs.json` malformed, the scheduler repairs it on the next load instead of stopping: entries in the `jobs` list that are not JSON objects are dropped, and a `repeat.completed` that is not a non-negative integer is reset to a valid count (0 when it can't be read). Each repair is logged as a warning (value types only, never contents).

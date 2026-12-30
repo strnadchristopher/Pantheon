@@ -55,6 +55,7 @@ SESSIONS = {
     "xlarge": ("KPI very large chat", 2000),
 }
 BACKGROUND = 60
+ORACLE = 4000  # messages in Oracle, the chat every client opens on
 OPEN_ORDER = ["small", "medium", "large", "xlarge"]
 TYPED = "measure typing latency here"
 
@@ -175,6 +176,10 @@ def seed(backend, gateway_cls, out: Path) -> dict:
             # Keep all four benchmark chats solidly inside "Last 7 days" (~70h ago, far from both the 24h
             # Today/Yesterday and 48h Yesterday/Last 7 days boundaries so calibrate() and journey() always agree).
             spec.append([snap["stored_session_id"], count, now - 86400 * 3 + 3600 + offset * 600])
+        snap = gw.call("session.resume", session_id="", home=True)
+        gw.call("session.detach", session_id=snap["session_id"], subscription_id=snap["subscription_id"])
+        made["oracle"] = snap["stored_session_id"]
+        spec.append([snap["stored_session_id"], ORACLE, now - 86400 * 3])
     finally:
         gw.close()
     backend.stop()
@@ -338,12 +343,27 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
         ns, state = marks.paint_after(t_launch, lambda s: s.get("boot") in ("Ready", "Welcome")
                                       and int(s.get("rows", 0)) >= BACKGROUND, what="ready with rows")
         r["start_interactive_ms"] = ms(ns - t_launch)
+        ns, oracle = marks.paint_after(t_launch, lambda s: is_sid("oracle")(s) and int(s["msgs"]) > 0, what="Oracle")
+        sent = marks.other_after("resume_sent", t_launch)
+        r["oracle_open"] = {"from_launch_ms": ms(ns - t_launch), "messages": int(oracle["msgs"]),
+                            "from_request_ms": ms(ns - sent[0][0]) if sent else None}
         if state.get("boot") == "Welcome":
             drive.key("Escape")
             marks.paint_after(time.time_ns(), lambda s: s.get("boot") == "Ready", what="ready")
         x11.resize(window, *VIEWPORT)
         time.sleep(0.5)
         marks.idle(0.6)
+
+        # Oracle, scrolled up for a while: older pages join above (none when it opened whole).
+        t0 = time.time_ns()
+        pages = [int(marks.state()["msgs"])]
+        for _ in range(12):
+            drive.wheel([VIEWPORT[0] // 2, VIEWPORT[1] // 3], 150, 4, 0.008)
+            if (held := int(marks.state()["msgs"])) != pages[-1]:
+                pages.append(held)
+        marks.idle(0.6)
+        cpu = [us / 1000 for _, us in marks.frames_between(t0, time.time_ns())]
+        r["oracle_scroll_up"] = {"messages": pages, "frame_cpu_ms": dist(cpu)}
 
         # Cold opens: first open of each session in this client, gateway restarted before the run.
         opens = {}
@@ -420,7 +440,7 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
         marks.paint_after(time.time_ns() - int(5e8), lambda s: s.get("draft") == "0", timeout=5, what="empty draft")
         marks.idle(0.4)
 
-        # Sidebar, right sidebar and the command palette popover.
+        # Sidebar and the command palette popover.
         def toggle(key, mods, field, label):
             before = marks.state().get(field)
             t0 = drive.key(key, *mods)
@@ -431,8 +451,6 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
 
         r["sidebar_close"] = toggle("d", ("Control_L",), "sidebar", "sidebar")
         r["sidebar_open"] = toggle("d", ("Control_L",), "sidebar", "sidebar")
-        r["right_sidebar_open"] = toggle("d", ("Control_L", "Shift_L"), "right", "right sidebar")
-        r["right_sidebar_close"] = toggle("d", ("Control_L", "Shift_L"), "right", "right sidebar")
         r["palette_open"] = toggle("k", ("Control_L",), "overlay", "palette")
         r["palette_close"] = toggle("Escape", (), "overlay", "palette")
         r["ok"] = True
@@ -446,14 +464,14 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
     return r
 
 
-SHOTS = ["01-start", "02-transcript", "03-transcript-scrolled", "04-right-sidebar", "05-composer",
-         "06-palette", "07-sidebar-closed"]
+SHOTS = ["01-start", "02-transcript", "03-transcript-scrolled", "04-composer", "05-palette",
+         "06-sidebar-closed"]
 
 
 def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) -> list[str]:
     """The main surfaces of one client, captured from Gamescope at the same states for every label:
     the sidebar and landing, the very large transcript (markdown, tables, code) at its end and scrolled,
-    the right sidebar, a typed composer, the command palette popover and the closed sidebar."""
+    a typed composer, the command palette popover and the closed sidebar."""
     directory = out / "shots" / label
     directory.mkdir(parents=True, exist_ok=True)
     proc, window, marks, t_launch = launch(binary, out, f"shots-{label}", x11)
@@ -484,20 +502,17 @@ def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) ->
         drive.wheel(points["transcript"], 25, 4, 0.02)
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
         shot("03-transcript-scrolled", settle=2.5)
-        drive.key("d", "Control_L", "Shift_L")
-        shot("04-right-sidebar")
-        drive.key("d", "Control_L", "Shift_L")
         drive.click(points["draft"])
         x11.type_ascii("A draft typed for the capture")
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
-        shot("05-composer")
+        shot("04-composer")
         x11.key("a", "Control_L")
         x11.key("BackSpace")
         drive.key("k", "Control_L")
-        shot("06-palette")
+        shot("05-palette")
         drive.key("Escape")
         drive.key("d", "Control_L")
-        shot("07-sidebar-closed")
+        shot("06-sidebar-closed")
     except Exception as exc:  # health: allow BLE001 -- the captures taken so far still compare
         print(f"SHOTS {label} stopped: {type(exc).__name__}: {exc}", flush=True)
     finally:

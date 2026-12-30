@@ -66,10 +66,10 @@ once resumed, do that one step in the new owner's trees; a freeze that also stop
 watcher lets the resumed pnpm write for up to one poll (250 ms) before it is killed; and a
 process pnpm started that left its tree (daemonized) is not killed; nor is pnpm when
 node-deps, its relay and the watcher are all SIGKILLed at once (`pkill -9 node`), and it
-keeps writing into whatever tree the next owner certifies. `hermes update`, or
+keeps writing into whatever tree the next owner certifies. `pantheon update`, or
 deleting `node_modules`, repairs a tree left that way. A live owner is waited for at most
 10 minutes; then the run fails. Downloads retry with pnpm's defaults, except for a source
-launch (`hermes --tui`, the dashboard), which retries once unless the user set a count
+launch (`pantheon --tui`, the dashboard), which retries once unless the user set a count
 where pnpm 12 reads one (`pnpm_config_fetch_retries`, or `fetchRetries` in pnpm's
 `config.yaml` or `pnpm-workspace.yaml`; pnpm 12 ignores `fetch-retries` in an npmrc and
 `npm_config_fetch_retries`), so an unreachable registry fails it in about 10 s instead of 70 s.
@@ -256,7 +256,7 @@ uses `python -m pm.build_env --prune-cache --cache PATH`; add `--ci` only when t
 cache will not be packaged for offline installation.
 
 Native bundle staging keeps its HOME and PM state temporary, but not its uv
-cache. `scripts.bundles.stage --cache PATH` (or `hermes pm bundle --cache PATH`)
+cache. `scripts.bundles.stage --cache PATH` (or `pantheon pm bundle --cache PATH`)
 selects the persistent cache explicitly. Direct staging also accepts the
 provider's `UV_CACHE_DIR`; otherwise it uses the output parent's `.uv-cache`.
 The PM runtime and application dependency builds receive this same cache.

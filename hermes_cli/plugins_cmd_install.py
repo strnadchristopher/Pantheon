@@ -1,4 +1,4 @@
-"""``hermes plugins install``: dependency/env consent, the atomic clone-scan-publish installer core, and
+"""``pantheon plugins install``: dependency/env consent, the atomic clone-scan-publish installer core, and
 the dashboard/TUI non-interactive install.
 
 Sibling of :mod:`hermes_cli.plugins_cmd` (the facade re-exports the names other modules use and is
@@ -22,7 +22,7 @@ from hermes_cli.plugin_install_phase import InstallPhase
 logger = logging.getLogger(__name__)
 
 # Answers to the dependency questions, reused while one plugin is installed into several profile
-# homes that share one environment (memory-provider migration on ``hermes update``, #125794).
+# homes that share one environment (memory-provider migration on ``pantheon update``, #125794).
 _shared_answers: ContextVar[Optional[dict]] = ContextVar("plugin_dependency_answers", default=None)
 
 
@@ -37,7 +37,7 @@ def shared_dependency_answers():
 
 
 # Pinned checkouts already cloned in this block, reused while one catalog entry is installed into
-# several profile homes (the default plugins on ``hermes update``): ``(url, commit, subdir)`` ->
+# several profile homes (the default plugins on ``pantheon update``): ``(url, commit, subdir)`` ->
 # ``(copy, head)``, with the copies under a temporary directory removed when the block ends.
 _shared_clones: ContextVar[Optional[tuple[Path, dict]]] = ContextVar("plugin_shared_clones", default=None)
 
@@ -177,7 +177,7 @@ def _install_plugin_python_deps(
             if node_reason:
                 console.print(f"[yellow]⚠[/yellow] Node deps: {node_reason}")
         else:
-            console.print("[dim]Skipped Node deps — run `hermes plugins install` again to retry.[/dim]\n")
+            console.print("[dim]Skipped Node deps — run `pantheon plugins install` again to retry.[/dim]\n")
 
     if not has_python:
         return True, None
@@ -212,12 +212,12 @@ def _consent_python_deps(
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         console.print(
             "[dim]Non-interactive install — skipping dependency install. "
-            "Run `hermes plugins enable` when ready to prepare them.[/dim]\n"
+            "Run `pantheon plugins enable` when ready to prepare them.[/dim]\n"
         )
         return False, _ConsentRefusal("dependency install skipped (non-interactive)", "non_interactive")
     if not _ask_yes_no(("python", plugin_name, deps), "  Prepare these with Hermes through PM now? [y/N]: ", console):
         console.print(
-            "[dim]Skipped — run `hermes plugins enable` when ready "
+            "[dim]Skipped — run `pantheon plugins enable` when ready "
             "to prepare them.[/dim]\n"
         )
         return False, _ConsentRefusal("dependency install declined", "deps_declined")
@@ -592,9 +592,11 @@ def _install_plugin_core(
             from pm.environments import cli_command_name
             from pm.paths import repo_root
 
+            command = cli_command_name(repo_root())
+            command = "pantheon" if command == "hermes" else command  # a channel build keeps its own name
             raise _pc().PluginOperationError(
                 f"Plugin '{plugin_name}' already exists. Use force reinstall "
-                f"or run `{cli_command_name(repo_root())} plugins update {plugin_name}`.",
+                f"or run `{command} plugins update {plugin_name}`.",
                 failure_class="already_installed")
         if target.exists() and requested_revision is None and isinstance(prior, dict) and prior.get("pinned") is True:
             raise _pc().PluginOperationError(
@@ -609,7 +611,7 @@ def _install_plugin_core(
         # Saved update_url tag (settled: claims vs provenance): the
         # manifest's update_url is COPIED into the row at install. Check
         # time compares manifest vs tag; a mismatch is needs-fixing and
-        # only `hermes plugins trust-update-url` moves the tag.
+        # only `pantheon plugins trust-update-url` moves the tag.
         if manifest.get("update_url"):
             from hermes_cli.plugins_updates import https_update_url
             try:
@@ -712,9 +714,9 @@ def _not_enabled_notice(target: Path, installed_name: str) -> str:
     from providers import _plugin_disabled
     if _pc()._default_on(target, "user") and not _plugin_disabled(target):
         return (f"[dim]Plugin installed. Provider plugins are active without an entry in plugins.enabled; "
-                f"`hermes plugins disable {installed_name}` turns it off.[/dim]")
+                f"`pantheon plugins disable {installed_name}` turns it off.[/dim]")
     return (f"[dim]Plugin installed but not enabled. "
-            f"Run `hermes plugins enable {installed_name}` to activate.[/dim]")
+            f"Run `pantheon plugins enable {installed_name}` to activate.[/dim]")
 
 
 def cmd_install(
@@ -873,11 +875,11 @@ def cmd_install(
 
 
 def _select_memory_provider(name: str, console, *, select: bool) -> None:
-    """Make *name* the live memory provider (deps prepared through PM first, as ``hermes memory setup``
+    """Make *name* the live memory provider (deps prepared through PM first, as ``pantheon memory setup``
     does), or say how to; ``plugins enable`` cannot activate one (#119909)."""
     if not select:
         console.print(
-            f"[dim]Memory provider installed but not active. Run `hermes memory setup` "
+            f"[dim]Memory provider installed but not active. Run `pantheon memory setup` "
             f"(or set memory.provider: {name}) to use it.[/dim]")
         return
     from hermes_cli.memory_setup import prepare_memory_provider_dependencies
@@ -890,7 +892,7 @@ def _select_memory_provider(name: str, console, *, select: bool) -> None:
     except Exception as exc:  # resolver conflict, network, PM refusal: report, leave the selection alone
         logger.debug("memory provider %s dependency preparation failed", name, exc_info=True)
         console.print(f"[red]✗[/red] Could not prepare {name}'s dependencies: {exc}")
-        console.print("[dim]memory.provider is unchanged; run `hermes memory setup` after resolving it.[/dim]")
+        console.print("[dim]memory.provider is unchanged; run `pantheon memory setup` after resolving it.[/dim]")
         return
     # The loader refuses a provider parked in plugins.disabled; lift that through the same admission transaction.
     from hermes_cli.plugins_admission import AdmissionRefused
@@ -909,7 +911,7 @@ def _select_memory_provider(name: str, console, *, select: bool) -> None:
     console.print(
         f"[green]✓[/green] [bold]{name}[/bold] set as memory.provider"
         f"{f' (replacing {previous})' if previous and previous != name else ''}. "
-        f"Run `hermes memory setup {name}` to configure it; new sessions use it.")
+        f"Run `pantheon memory setup {name}` to configure it; new sessions use it.")
 
 
 def _catalog_install_on_disk(catalog_name: str, ref: Optional[str],
@@ -918,7 +920,7 @@ def _catalog_install_on_disk(catalog_name: str, ref: Optional[str],
     names catalog entry *catalog_name*, else None. A refused enable leaves the published clone in
     place (there is no rollback), so the card's Try again, or the model asking again, stopped at
     "already exists" on a second clone and the plugin could never be turned on from the card.
-    Like ``hermes plugins enable``, the tree is used at the commit it has; an explicit *ref*, or the
+    Like ``pantheon plugins enable``, the tree is used at the commit it has; an explicit *ref*, or the
     commit an install dialog reviewed (*inspected_sha*), only matches a tree checked out at that commit.
     Any other tree is not reused: the fresh install then answers "already exists" instead of enabling
     code nobody reviewed."""

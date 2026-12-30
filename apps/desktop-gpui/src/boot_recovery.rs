@@ -1,5 +1,6 @@
 use crate::{
     probe::{self, Control},
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::Workspace,
@@ -8,7 +9,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::local_runtime::command;
 use std::path::PathBuf;
 
-const DESKTOP_DOCS: &str = "https://hermes-agent.nousresearch.com/docs/user-guide/desktop";
+const DESKTOP_DOCS: &str = "https://github.com/strnadchristopher/Pantheon#install-pantheon";
 
 pub struct BootRecovery {
     pub visible: bool,
@@ -306,11 +307,12 @@ with path.open("rb") as stream:
                     .when(details, |body| body.child(toggle))
                     .when(details && self.boot_recovery.expanded, |body| {
                         body.child(div().id("boot-output").max_h(px(128.)).overflow_y_scroll()
-                            .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(reason.to_owned()))
+                            .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(reason.to_owned())
+.scrollbar(palette))
                     }))
                 .child(row().gap(px(8.)).flex_wrap()
                     .child(retry)
-                    .child(button("repair-guide", "Repair install", palette)
+                    .child(button("repair-guide", "Install guide", palette)
                         .on_click(|_, _, cx| cx.open_url(DESKTOP_DOCS)))
                     .child(button("machine-settings", "Machine settings", palette)
                         .on_click(cx.listener(|app, _, window, cx| {
@@ -319,7 +321,7 @@ with path.open("rb") as stream:
                         })))
                     .child(button("open-logs", "Open logs", palette)
                         .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)))))
-                .child(muted("Repair can take a few minutes on a fresh machine.", palette).text_size(crate::theme::scaled(12.)))
+                .child(muted("Running the install command again repairs a broken install.", palette).text_size(crate::theme::scaled(12.)))
                 .child(row().justify_center().child(
                     button("recent-logs", if self.boot_recovery.recent_logs.is_some() { "Hide recent logs" } else { "Show recent logs" }, palette)
                         .text_size(crate::theme::scaled(12.))
@@ -327,7 +329,8 @@ with path.open("rb") as stream:
                 ))
                 .when_some(self.boot_recovery.recent_logs.clone(), |card, logs| {
                     card.child(div().id("recent-gateway-logs").max_h(px(128.)).overflow_y_scroll()
-                        .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(logs))
+                        .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(logs)
+.scrollbar(palette))
                 }))
     }
 }

@@ -109,7 +109,7 @@ def test_owner_profile_settings_apply_to_rest_and_rpc(monkeypatch, tmp_path, dis
         observed.append(str(home))
         return {"display": {} if str(home) == str(enabled_home) else disabled}
 
-    monkeypatch.setattr(config_mod, "load_config", config)
+    monkeypatch.setattr(config_mod, "load_config_readonly", config)
     row = _row()
     for adapter in (
         lambda home: _project_for_display([row], home=home)[0],
@@ -168,7 +168,7 @@ def test_rest_pages_bind_the_history_owner_for_messages_and_around(
     )
     monkeypatch.setattr(
         config_mod,
-        "load_config",
+        "load_config_readonly",
         lambda: {
             "display": {
                 "show_commentary": str(get_hermes_home_override())
@@ -216,7 +216,7 @@ def test_unscoped_rest_history_uses_custom_home_of_its_database(monkeypatch, tmp
     )
     monkeypatch.setattr(
         config_mod,
-        "load_config",
+        "load_config_readonly",
         lambda: {
             "display": {
                 "show_commentary": str(get_hermes_home_override()) != str(custom)
@@ -262,7 +262,7 @@ def test_cold_resume_uses_the_resumed_session_home(monkeypatch, tmp_path):
     home = tmp_path / "disabled"
     monkeypatch.setattr(
         config_mod,
-        "load_config",
+        "load_config_readonly",
         lambda: {
             "display": {"show_commentary": str(get_hermes_home_override()) != str(home)}
         },
@@ -289,7 +289,7 @@ def test_joined_canonical_commentary_uses_sanitized_display_copy(monkeypatch):
     from hermes_cli import config as config_mod
 
     monkeypatch.setattr(
-        config_mod, "load_config", lambda: {"display": {"show_commentary": False}}
+        config_mod, "load_config_readonly", lambda: {"display": {"show_commentary": False}}
     )
     hidden = project_history_commentary([row])[0]
     assert hidden["display_content"] == visible_commentary(raw)
@@ -330,7 +330,7 @@ def test_mixed_canonical_content_is_sanitized_without_truncating_possible_final(
     from hermes_cli import config as config_mod
 
     monkeypatch.setattr(
-        config_mod, "load_config", lambda: {"display": {"show_commentary": False}}
+        config_mod, "load_config_readonly", lambda: {"display": {"show_commentary": False}}
     )
     for projected in (_project_for_display([row])[0], _history_to_messages([row])[0]):
         assert projected["display_commentary"] == []
@@ -353,7 +353,7 @@ def test_stream_recovered_final_without_final_sidecar_is_authoritative(
     for visible in (True, False):
         monkeypatch.setattr(
             config_mod,
-            "load_config",
+            "load_config_readonly",
             lambda visible=visible: {"display": {"show_commentary": visible}},
         )
         for projected in (
@@ -388,7 +388,7 @@ def test_canonical_content_matching_final_item_is_never_stripped(
     for visible in (True, False):
         monkeypatch.setattr(
             config_mod,
-            "load_config",
+            "load_config_readonly",
             lambda visible=visible: {"display": {"show_commentary": visible}},
         )
         for projected in (
@@ -412,7 +412,7 @@ def test_mixed_canonical_preserves_final_repetition_of_a_commentary_phrase(monke
     for visible in (True, False):
         monkeypatch.setattr(
             config_mod,
-            "load_config",
+            "load_config_readonly",
             lambda visible=visible: {"display": {"show_commentary": visible}},
         )
         for projected in (
@@ -430,7 +430,7 @@ def test_mixed_canonical_preserves_final_repetition_of_a_commentary_phrase(monke
     })
     row["content"] = "Checking\n\nSecond update\n\nFinal: Checking completed."
     monkeypatch.setattr(
-        config_mod, "load_config", lambda: {"display": {"show_commentary": True}}
+        config_mod, "load_config_readonly", lambda: {"display": {"show_commentary": True}}
     )
     for projected in (_project_for_display([row])[0], _history_to_messages([row])[0]):
         assert projected["display_content"] == row["content"]
@@ -476,7 +476,7 @@ def test_overlapping_public_items_do_not_leave_partial_text_in_final_or_thinking
     for visible in (True, False):
         monkeypatch.setattr(
             config_mod,
-            "load_config",
+            "load_config_readonly",
             lambda visible=visible: {"display": {"show_commentary": visible}},
         )
         for projected in (
@@ -492,7 +492,7 @@ def test_overlapping_public_items_do_not_leave_partial_text_in_final_or_thinking
     for visible in (True, False):
         monkeypatch.setattr(
             config_mod,
-            "load_config",
+            "load_config_readonly",
             lambda visible=visible: {"display": {"show_commentary": visible}},
         )
         for projected in (
@@ -506,7 +506,7 @@ def test_overlapping_public_items_do_not_leave_partial_text_in_final_or_thinking
 
     row["content"] = "Start\nTail publicFinal answer."
     monkeypatch.setattr(
-        config_mod, "load_config", lambda: {"display": {"show_commentary": True}}
+        config_mod, "load_config_readonly", lambda: {"display": {"show_commentary": True}}
     )
     for projected in (_project_for_display([row])[0], _history_to_messages([row])[0]):
         assert projected["display_content"] == row["content"]

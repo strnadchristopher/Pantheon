@@ -245,7 +245,7 @@ class GatewayTopicThreadsMixin:
         rename would otherwise land its title after a newer switch renamed the topic."""
         if not title or not await asyncio.to_thread(self._is_telegram_topic_lane, source):
             return
-        from gateway.session_authority import keyed_turn
+        from gateway.session_keyed_turn import keyed_turn
         locks = self.__dict__.setdefault("_topic_switch_locks", {})
         async with keyed_turn(locks, self._telegram_topic_key(source)):
             route = await asyncio.to_thread(self.session_store.peek_session_id, session_entry.session_key)

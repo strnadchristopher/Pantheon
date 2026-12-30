@@ -1,9 +1,10 @@
 """#134889 F1: ``agent.restart_drain_timeout`` stays 0, and a turn a restart interrupts says so.
 
 With the 0 s default a restart or stop interrupts in-flight turns at once. The admission settles
-``interrupted`` (never replayed: ``tests/gateway/test_journey_new_session_queued_work.py`` restart
-case, ``tests/gateway/test_prompt_queued_transfer.py`` owner-restart case), and its
-``message.complete`` carries a named notice in ``warning``, the slot Ink and Desktop already render.
+``interrupted`` (its row never runs again), and its ``message.complete`` carries a named notice in
+``warning``, the slot Ink and Desktop already render. A person's turn cut by a restart is continued
+by the next owner (``gateway/session_restart_resume.py``) and the notice says so; a stop without a
+restart asks the person to send the message again.
 """
 import asyncio
 import sqlite3
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gateway.session_restart_resume import RESUMING_NOTICE
 from gateway.session_settlement_recovery import (
     RESTART_INTERRUPT_NOTICE,
     SHUTDOWN_INTERRUPT_NOTICE,
@@ -49,12 +51,12 @@ def _cause(message, **extra):
     return {'result': {'interrupted': True, 'interrupt_message': message, **extra}}
 
 
-@pytest.mark.parametrize(('cause', 'notice'), [('Gateway restarting', RESTART_INTERRUPT_NOTICE),
+@pytest.mark.parametrize(('cause', 'notice'), [('Gateway restarting', RESUMING_NOTICE),
                                                ('Gateway shutting down', SHUTDOWN_INTERRUPT_NOTICE)])
 def test_turn_interrupted_by_the_owner_stop_carries_a_named_notice(cause, notice):
     frame = _publish('interrupted', _cause(cause))
     assert frame['status'] == 'interrupted' and frame['warning'] == notice
-    assert 'will not be run again' in notice
+    assert ('picks the turn back up' if cause == 'Gateway restarting' else 'will not be run again') in notice
     EVENTS['message.complete'].payload.model_validate({k: frame[k] for k in ('text', 'status', 'warning')})
 
 
@@ -72,7 +74,7 @@ def test_a_turn_warning_is_not_overwritten():
 
 
 def test_classic_cli_view_prints_the_restart_notice_for_an_interrupted_turn(capsys):
-    """The attached classic CLI (``hermes chat``) prints the notice on stderr; a completed turn's
+    """The attached classic CLI (``pantheon chat``) prints the notice on stderr; a completed turn's
     warning stays unprinted there, as before."""
     from hermes_cli.gateway_chat_view import GatewayChatView
 
@@ -223,8 +225,8 @@ def test_managed_worker_turn_settles_with_the_cause_of_the_stop_that_reached_it(
         assert 'warning' not in complete, complete
         assert _notices(db) == []
     else:
-        assert complete['warning'] == RESTART_INTERRUPT_NOTICE
-        assert _notices(db) == [RESTART_INTERRUPT_NOTICE]  # GW-21: a reconnecting viewer reads it too
+        assert complete['warning'] == RESUMING_NOTICE
+        assert _notices(db) == [RESUMING_NOTICE]  # GW-21: a reconnecting viewer reads it too
 
 
 @pytest.mark.parametrize('user_stopped_first', [False, True])
@@ -359,9 +361,17 @@ def _notices(db):
     return [m['content'] for m in transcript_rows(db, 's') if m.get('display_kind') == FAILED_TURN_DISPLAY_KIND]
 
 
-@pytest.mark.parametrize(('cause', 'notice'), [('Gateway restarting', RESTART_INTERRUPT_NOTICE),
-                                               ('Gateway shutting down', SHUTDOWN_INTERRUPT_NOTICE)])
-def test_owner_stop_reason_is_in_the_transcript_for_a_viewer_that_reconnects(tmp_path, cause, notice):
+def _continuations(authority):
+    """What the next owner admits for the settled turn, then what a second boot adds."""
+    from gateway.session_restart_resume import resume_at_boot
+    store = authority.persistence
+    epoch = store.runtime.begin_epoch(instance_id='next-owner')
+    return resume_at_boot(store, epoch, set()), resume_at_boot(store, epoch, set())
+
+
+@pytest.mark.parametrize(('cause', 'notice', 'resumes'), [('Gateway restarting', RESUMING_NOTICE, 1),
+                                                        ('Gateway shutting down', SHUTDOWN_INTERRUPT_NOTICE, 0)])
+def test_owner_stop_reason_is_in_the_transcript_for_a_viewer_that_reconnects(tmp_path, cause, notice, resumes):
     """#134889 GW-21: a viewer that reconnects after the restart reads the transcript, not the live
     frame. The reason commits as a Hermes notice in the settlement's own write, once; the live
     ``message.complete.warning`` stays."""
@@ -377,6 +387,8 @@ def test_owner_stop_reason_is_in_the_transcript_for_a_viewer_that_reconnects(tmp
                       result={'result': {'final_response': 'partial reply', 'messages': [], 'interrupted': True,
                                          'interrupt_message': cause}})
         assert _notices(db) == [notice]
+        # The notice keeps its promise: one continuation after a restart, none after a plain stop.
+        assert _continuations(authority) == (resumes, 0)
 
 
 @pytest.mark.parametrize('cause', [None, 'User requested stop'])
@@ -443,9 +455,10 @@ def test_restart_notice_replaces_the_core_failed_turn_boundary_of_the_same_turn(
     with db:
         assert _notices(db) == [FAILED_TURN_NOTICE]  # the real core closer wrote it
         commit_and_publish(authority, live, ref, row, '', 'interrupted', {'result': result}, {})
-        expected = RESTART_INTERRUPT_NOTICE if principal == 'person' else AUTOMATION_INTERRUPTED_NOTICE
+        expected = RESUMING_NOTICE if principal == 'person' else AUTOMATION_INTERRUPTED_NOTICE
         assert _notices(db) == [expected]
         assert [m['role'] for m in transcript_rows(db, 's')] == ['user', 'assistant']
+        assert _continuations(authority) == ((1 if principal == 'person' else 0), 0)
 
 
 def test_an_earlier_turns_failed_boundary_is_kept_and_the_restart_notice_appended(tmp_path, monkeypatch):
@@ -455,7 +468,7 @@ def test_an_earlier_turns_failed_boundary_is_kept_and_the_restart_notice_appende
     db, authority, live, ref, row, result = _core_closed_turn(tmp_path, monkeypatch, earlier_failed=True)
     with db:
         commit_and_publish(authority, live, ref, row, '', 'interrupted', {'result': result}, {})
-        assert _notices(db) == [FAILED_TURN_NOTICE, RESTART_INTERRUPT_NOTICE]
+        assert _notices(db) == [FAILED_TURN_NOTICE, RESUMING_NOTICE]
 
 
 @pytest.mark.platforms("linux")

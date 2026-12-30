@@ -23,9 +23,8 @@ FORK = "https://github.com/strnadchristopher/Pantheon"
 BETA_REF = "refs/heads/beta"
 FEEDS = {
     "stable": FORK + "/releases/latest/download/latest.json",
-    "beta": "https://api.github.com/repos/strnadchristopher/Pantheon/git/ref/heads/beta",
+    "beta": FORK + ".git",
 }
-FEED = FEEDS["stable"]
 BUILD = re.compile(r"(\d{8}\.\d{4})-([0-9a-f]{12})")
 SHA = re.compile(r"[0-9a-f]{40}")
 _FEED_LOCK = Lock()
@@ -78,16 +77,32 @@ def channel() -> str:
     return chosen if chosen in FEEDS else "stable"
 
 
+def _beta_commit() -> str:
+    """The beta branch's commit, asked over Git: GitHub's API allows an address 60 anonymous
+    requests an hour, which every Pantheon process and tool behind it shares."""
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            done = subprocess.run([*_git(), "ls-remote", "--exit-code", FEEDS["beta"], BETA_REF], cwd=scratch,
+                                  env=_environment(Path(scratch)), stdin=subprocess.DEVNULL, capture_output=True,
+                                  check=True, text=True, encoding="utf-8", timeout=15)
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"Could not read the Pantheon beta branch: {exc.stderr.strip() or exc}") from exc
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"Could not read the Pantheon beta branch: {exc}") from exc
+    commit, _, ref = done.stdout.strip().partition("\t")
+    if ref != BETA_REF:
+        raise ValueError("Invalid Pantheon beta branch ref")
+    return commit
+
+
 def latest(name: str | None = None) -> Release:
     name = name or channel()
-    with httpx.Client(follow_redirects=name == "stable", timeout=15) as client:
+    if name == "beta":
+        return Release.beta(_beta_commit())
+    with httpx.Client(follow_redirects=True, timeout=15) as client:
         result = client.get(FEEDS[name], headers={"Cache-Control": "no-cache"})
         result.raise_for_status()
         data = result.json()
-    if name == "beta":
-        if data["ref"] != BETA_REF or data["object"]["type"] != "commit":
-            raise ValueError("Invalid Pantheon beta branch ref")
-        return Release.beta(data["object"]["sha"])
     candidate = Release.parse(data["buildId"], data["commit"])
     if candidate.is_beta:
         raise ValueError("Invalid stable release identity")
@@ -417,8 +432,8 @@ def _selected_release(root):
 
 def _handoff(build, name):
     foreground = ("For a foreground gateway, stop it and relaunch with "
-                  "hermes fork-runtime run -- gateway run, preserving its profile and launch arguments.")
-    verify = (f"Reconnect and check again, or run hermes fork-runtime --channel {name} check on the backend host. "
+                  "pantheon fork-runtime run -- gateway run, preserving its profile and launch arguments.")
+    verify = (f"Reconnect and check again, or run pantheon fork-runtime --channel {name} check on the backend host. "
               "Confirm the running commit matches the selected commit.")
     if sys.platform == "win32":
         launcher = ("For a Scheduled Task or Startup launcher, stop the gateway and retarget the launcher to "
@@ -426,8 +441,8 @@ def _handoff(build, name):
                     "point --python at the selected release's venv\\Scripts\\python.exe.")
     else:
         launcher = (f"For the Linux gateway and dashboard user units, stop both and run "
-                    f"hermes fork-runtime services apply {build} in a terminal. "
-                    "Start both units explicitly, then run hermes fork-runtime services verify.")
+                    f"pantheon fork-runtime services apply {build} in a terminal. "
+                    "Start both units explicitly, then run pantheon fork-runtime services verify.")
     return [foreground, launcher, verify]
 
 
@@ -463,14 +478,36 @@ def _check_release(root, name, release, running):
         "running_commit": running_commit,
         "running_version": running.get("version"),
         "message": message,
-        "update_command": f"hermes fork-runtime --channel {name} apply {available}" if available else None,
+        "update_command": f"pantheon fork-runtime --channel {name} apply {available}" if available else None,
         "handoff_required": handoff_required,
         "handoff": _handoff(release.build, name) if available or handoff_required else [],
     }
 
 
+def _checkout_update_status(root, running):
+    """The update report for a source checkout that ``pantheon update`` maintains, or None.
+
+    The one-command install leaves a git checkout with no staged release and no user services, so
+    the release switcher could download a build but never start it, even one older than the checkout.
+    """
+    from hermes_cli.config import detect_install_method
+    from hermes_cli.fork_runtime_update import cutover_problem, read_job
+    from hermes_cli.source_check import check_for_updates
+
+    if _selected_release(root) or detect_install_method() != "git" or not cutover_problem():
+        return None
+    behind = check_for_updates().get("behind")
+    return {
+        "running_commit": running.get("sha"), "running_version": running.get("version"),
+        "available": None, "terminal_command": "pantheon update" if behind else None,
+        "check_failed": behind is None, "job": read_job(root),
+        "message": "Couldn't reach the update source. Try again later." if behind is None
+                   else "Update this backend with pantheon update.",
+    }
+
+
 def runtime_update_status(name, stage=True):
-    from hermes_cli.fork_runtime_update import auto_stage, read_job
+    from hermes_cli.fork_runtime_update import auto_stage, newest_staged, read_job
     from hermes_cli.version_info import get_code_identity
 
     # This HTTP handler runs on the backend serving the client. Its cached startup
@@ -483,10 +520,15 @@ def runtime_update_status(name, stage=True):
             # Poll the local job without refetching the release feed every two seconds.
             candidate = Release.parse(job["build"], job["commit"])
             return {**_check_release(root, name, candidate, running), "job": job}
+        if checkout := _checkout_update_status(root, running):
+            return checkout
         status = check(root, name, running_identity=running)
         # Older desktops expect a detected release to download at once. Current ones pass
         # stage=False and download only when Update backend is pressed (start_stage).
         status["job"] = auto_stage(root, name, status) if stage else read_job(root)
+        staged = newest_staged(root)
+        status["staged"] = staged.build if staged and staged.commit != running.get("sha") else None
+        status["can_restart"] = True  # this backend has POST .../fork-runtime/restart
         return status
     except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
         return {"running_commit": running.get("sha"), "running_version": running.get("version"),

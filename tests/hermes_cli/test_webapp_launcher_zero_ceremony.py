@@ -1,4 +1,4 @@
-"""``hermes webapp`` opens the Webapp on the first try.
+"""``pantheon webapp`` opens the Webapp on the first try.
 
 A config that keeps the Webapp off is turned on with the config writer that keeps comments; a gateway
 that started before that change restarts once and is asked again; ``--host``/``--port`` save where the
@@ -210,12 +210,12 @@ def test_a_new_address_whose_restart_fails_asks_for_it_and_opens_nothing(world, 
     world["restarts"][0] = "Refusing to restart: 1 chat is still running"
     assert launcher.cmd_webapp(_args(port=9200)) == 1
     out = capsys.readouterr().out
-    assert "1 chat is still running" in out and "Run hermes -p default gateway restart" in out
+    assert "1 chat is still running" in out and "Run pantheon -p default gateway restart" in out
     assert _launches(world) == 0 and world["calls"]["opened"] == []
 
 
 def test_a_failed_restart_names_the_profile_whose_gateway_it_was(world, capsys):
-    """A standalone profile runs its own gateway: a bare ``hermes gateway restart`` follows the sticky
+    """A standalone profile runs its own gateway: a bare ``pantheon gateway restart`` follows the sticky
     profile to another one, so the hint names the profile the automatic restart targeted."""
     work = world["root"] / "profiles" / "work"
     work.mkdir(parents=True)
@@ -225,7 +225,7 @@ def test_a_failed_restart_names_the_profile_whose_gateway_it_was(world, capsys):
     world["restarts"][0] = "Refusing to restart: 1 chat is still running"
     assert launcher.cmd_webapp(_args(port=9200)) == 1
     assert world["calls"]["restarted"] == [work]
-    assert "Run hermes -p work gateway restart to serve the Webapp" in capsys.readouterr().out
+    assert "Run pantheon -p work gateway restart to serve the Webapp" in capsys.readouterr().out
 
 
 def test_a_bind_beyond_this_machine_keeps_the_sign_in_gate(world, capsys):
@@ -241,8 +241,8 @@ def test_a_bind_beyond_this_machine_keeps_the_sign_in_gate(world, capsys):
     assert launcher.cmd_webapp(_args(host="0.0.0.0")) == 1
     out = capsys.readouterr().out
     assert "host: 0.0.0.0" in world["config"].read_text(encoding="utf-8")
-    assert ("only behind sign-in" in out and "hermes webapp register" in out
-            and "hermes webapp password" in out and reason in out)
+    assert ("only behind sign-in" in out and "pantheon webapp register" in out
+            and "pantheon webapp password" in out and reason in out)
     assert world["calls"]["opened"] == []
 
 
@@ -295,7 +295,7 @@ def test_the_restart_runs_the_gateway_restart_command_without_input_and_reports_
 
 @pytest.mark.parametrize("profile", [None, "work"])
 def test_the_restart_names_the_gateway_homes_profile_and_runs_in_that_home(monkeypatch, tmp_path, profile):
-    """``-p default`` for the root: without it the child follows a sticky ``hermes profile use`` and
+    """``-p default`` for the root: without it the child follows a sticky ``pantheon profile use`` and
     restarts another profile's gateway. The child runs in the gateway's home either way."""
     root = tmp_path / ".hermes"
     target = root / "profiles" / profile if profile else root
@@ -473,7 +473,7 @@ def test_a_setting_the_administrator_manages_is_left_as_it_is(world, capsys, tmp
 def test_what_the_administrator_already_sets_opens_without_a_write_or_restart(world, tmp_path, profile, pinned,
                                                                               config, flags):
     """The gateway serves what the managed scope pins, so a run that asks for the same (including
-    ``hermes -p <profile> webapp`` for a profile the default gateway serves) just opens it."""
+    ``pantheon -p <profile> webapp`` for a profile the default gateway serves) just opens it."""
     _pin(world, tmp_path, pinned)
     world["config"].write_text(config, encoding="utf-8")
     if profile:

@@ -1,4 +1,4 @@
-"""``hermes acp`` subcommand parser."""
+"""``pantheon acp`` subcommand parser."""
 
 from __future__ import annotations
 

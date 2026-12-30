@@ -37,9 +37,11 @@ def _words(tool: str) -> list[str]:
 
 def _changes_things(tool: str) -> bool:
     """A write word anywhere in the name, unless the name opens with a read verb (after one vendor word): get_draft
-    reads; gmail_create_label and close_incident write."""
+    and gmail_get_draft read; gmail_create_label, close_incident and delete_list write."""
     words = _words(tool)
-    if any(w in READ_VERBS for w in words[:2]):
+    # A leading write word is the verb, not a vendor: the read word after it is what it acts on.
+    verb = words[1:2] if words and words[0] not in READ_VERBS + WRITE_WORDS else words[:1]
+    if any(w in READ_VERBS for w in verb):
         return False
     return any(w in WRITE_WORDS for w in words)
 

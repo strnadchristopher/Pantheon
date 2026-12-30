@@ -77,7 +77,7 @@ def normalize_targets(raw: Any) -> tuple[list[HostedTarget], list[str], Optional
 INSTALL_RETIRED = (
     "'install' is no longer an action: there is no bundled MCP catalog. A server already in mcp_servers "
     "uses enable or authorize (targets {\"name\": ..., \"mcp\": true}); a new one is added by the user "
-    "with `hermes mcp add <name> --url <url>` (or --command for a local server)."
+    "with `pantheon mcp add <name> --url <url>` (or --command for a local server)."
 )
 
 

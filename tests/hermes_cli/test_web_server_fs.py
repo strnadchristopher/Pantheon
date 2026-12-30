@@ -780,8 +780,7 @@ def test_a_file_url_is_decoded_once_by_every_read(client, tmp_path, endpoint):
 @pytest.mark.parametrize("endpoint", ["read-text", "read-data-url", "download"])
 def test_a_file_url_that_encodes_a_separator_is_refused(client, tmp_path, endpoint, name):
     """A ``file:`` URL that percent-encodes a separator (``%2f``; ``%5c`` where it decodes to one)
-    is refused, as the shared parser in ``apps/shared/src/file-url.ts`` refuses it in the renderer
-    and Electron: decoding it would add a segment, and ``..%2fsecret.md`` would read a file outside
+    is refused: decoding it would add a segment, and ``..%2fsecret.md`` would read a file outside
     the folder the URL names."""
     folder = tmp_path / "docs"
     folder.mkdir()

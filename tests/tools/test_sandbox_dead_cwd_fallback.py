@@ -95,3 +95,15 @@ def test_a_fallback_into_a_directory_whose_name_ends_in_a_space_stays_there(tmp_
     assert env.cwd == str(parent.resolve())
     again = env.execute("pwd", timeout=30, allow_cwd_fallback=True)
     assert again.get("cwd_fallback") is None and again["output"].rstrip("\n") == str(parent.resolve())
+
+
+def test_a_command_that_prints_its_own_wrapper_is_not_read_as_a_cwd_fallback(tmp_path):
+    """``pgrep -af`` lists the shell running the wrapper script, whose text used to contain the markers."""
+    env = _BashSandbox(cwd=str(tmp_path), timeout=30)
+
+    result = env.execute("tr '\\0' ' ' < /proc/$$/cmdline 2>/dev/null || ps -ww -o command= -p $$; echo after",
+                         timeout=30, allow_cwd_fallback=True)
+
+    assert result.get("cwd_fallback") is None and env.cwd == str(tmp_path.resolve())
+    assert "export AI_AGENT" in result["output"] and "builtin printf" in result["output"]  # the listing is whole
+    assert result["output"].rstrip().endswith("after")

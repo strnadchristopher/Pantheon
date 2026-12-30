@@ -10,7 +10,6 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
 
 from cron import routine_usage as usage
 from cron.constants import is_recurring

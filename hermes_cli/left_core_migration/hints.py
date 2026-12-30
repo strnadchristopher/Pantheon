@@ -95,7 +95,7 @@ def provider_install_hint(name: str) -> str:
     """For a provider name nothing resolves to that a left-core plugin supplies: the sentence naming its
     install command for the active home (its enable command when installed but disabled; its load error and
     update command when installed but it failed to load), else ``""``.
-    Appended to every "unknown provider" error (runtime resolution, ``/model``, ``hermes model``, ``hermes
+    Appended to every "unknown provider" error (runtime resolution, ``/model``, ``pantheon model``, ``pantheon
     auth add``)."""
     feature = _provider_feature(name)
     if feature is None:
@@ -112,7 +112,7 @@ def provider_install_hint(name: str) -> str:
     error = _load_error(feature)
     return (f"{feature.label} moved out of core into the '{feature.plugin}' plugin, which is installed but failed "
             f"to load{f' ({error})' if error else ''}: run `{command.replace(' install ', ' update ')}`, or "
-            f"see `hermes logs` for the cause.")
+            f"see `pantheon logs` for the cause.")
 
 
 def _load_error(feature: LeftCoreFeature) -> str:
@@ -171,9 +171,9 @@ def legacy_plugin_keys(plugin: str) -> set[str]:
 
 
 def moved_command_hint(prog: str, value: str, action: str = "") -> str:
-    """For a command a left-core plugin took over: ``hermes auth [<action>] <cli>`` (core's old login
-    spelling), core's old nested spelling (``hermes mcp serve``), or the plugin's own ``hermes <cli>`` /
-    ``hermes <command>`` / ``hermes <old_cli>`` while the plugin is not loaded, the line saying where it
+    """For a command a left-core plugin took over: ``pantheon auth [<action>] <cli>`` (core's old login
+    spelling), core's old nested spelling (``pantheon mcp serve``), or the plugin's own ``pantheon <cli>`` /
+    ``pantheon <command>`` / ``pantheon <old_cli>`` while the plugin is not loaded, the line saying where it
     went and how to get it for the active home, else ``""``."""
     from hermes_constants import get_hermes_home
     home = Path(get_hermes_home())
@@ -182,10 +182,10 @@ def moved_command_hint(prog: str, value: str, action: str = "") -> str:
         present = plugin_present(moved.plugin, home)
         get = "" if present else f" Install it with: `{_install_command(moved.plugin, home)}`."
         return (f"{moved.label} moved out of core into the '{moved.plugin}' plugin: `{moved.old_command}` is now "
-                f"`hermes {moved.command}`.{get}")
-    if prog == "hermes auth":
+                f"`pantheon {moved.command}`.{get}")
+    if prog == "pantheon auth":
         feature = next((f for f in table.LEFT_CORE if f.cli and f.cli == value), None)
-    elif prog == "hermes":
+    elif prog == "pantheon":
         feature = next((f for f in table.LEFT_CORE if value and value in (f.cli, f.command, *f.old_cli)), None)
     else:
         feature = None
@@ -195,12 +195,12 @@ def moved_command_hint(prog: str, value: str, action: str = "") -> str:
     if not plugin_present(feature.plugin, home):
         get = f" Install it with: `{install}`."
     else:
-        get = f" Enable it with: `{install.replace(' install ', ' enable ')}`." if prog == "hermes" else ""
-    if prog == "hermes auth":
-        old = " ".join(p for p in ("hermes auth", action, value) if p)
+        get = f" Enable it with: `{install.replace(' install ', ' enable ')}`." if prog == "pantheon" else ""
+    if prog == "pantheon auth":
+        old = " ".join(p for p in ("pantheon auth", action, value) if p)
         return (f"{feature.label} moved out of core into the '{feature.plugin}' plugin: `{old}` is now "
-                f"`hermes {value} {action or 'login'}`.{get}")
-    label = f"`hermes {value}`" if value in feature.old_cli else feature.label
+                f"`pantheon {value} {action or 'login'}`.{get}")
+    label = f"`pantheon {value}`" if value in feature.old_cli else feature.label
     if plugin_present(feature.plugin, home) and _host_isolated(home):
         # The plugin loads in the plugin host, which registers no CLI commands: enabling changes nothing.
         return (f"{label} moved out of core into the '{feature.plugin}' plugin, whose commands are not available "

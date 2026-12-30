@@ -1,7 +1,7 @@
 """config.yaml / gateway.json → ``GatewayConfig.from_dict`` schema (the ``load_gateway_config`` phases).
 
 Precedence for top-level keys: key-presence at the TOP LEVEL of config.yaml wins; the nested
-``gateway.<key>`` form (what ``hermes config set gateway.<key>`` produces) is consulted only when the
+``gateway.<key>`` form (what ``pantheon config set gateway.<key>`` produces) is consulted only when the
 top-level key is absent — not merely falsy/mistyped — so a present-but-empty top-level value is never
 silently replaced by the nested one. Both overwrite whatever legacy gateway.json set.
 """
@@ -40,7 +40,7 @@ def load_legacy_gateway_json(home: Path) -> Any:
 
 # --- top-level key bridging ----------------------------------------------------
 #
-# Top-level settings are also accepted nested under ``gateway:`` (what ``hermes config set
+# Top-level settings are also accepted nested under ``gateway:`` (what ``pantheon config set
 # gateway.<key>`` produces). This loader builds gw_data FLAT and never forwards the yaml ``gateway:``
 # section, so even keys GatewayConfig.from_dict can fall back on itself (loop_watchdog*,
 # multiplex_profiles, ...) must be bridged here or they are silently ignored on real startup.
@@ -505,12 +505,14 @@ def read_yaml_layers(home: Path, *, strict_managed: bool = False) -> dict:
     ``load_gateway_config()`` on which files count. *strict_managed* raises instead of silently
     dropping an unreadable or malformed managed layer.
     """
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
 
     config_path = Path(home) / "config.yaml"
     yaml_cfg: dict = {}
     if config_exists(config_path):
-        yaml_cfg = read_config_doc(config_path) or {}
+        # Parsed once per file version: platform_blocks callers come through here repeatedly, and a parse
+        # holds the GIL against the loop. The shared document is safe because expansion below rebuilds it.
+        yaml_cfg = read_config_doc_readonly(config_path) or {}
 
     from hermes_cli.config import _expand_env_vars
 

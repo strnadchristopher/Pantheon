@@ -17,6 +17,7 @@ use super::{Boot, Operation, Workspace};
 use crate::{
     editor::Editor,
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{column, row},
 };
@@ -946,8 +947,8 @@ impl Workspace {
                     .w_full()
                     .max_h(px(280.))
                     .overflow_y_scroll()
-                    .track_scroll(&tile.slash.scroll)
-                    .children(children),
+                    .children(children)
+                    .scrollbar_on(&tile.slash.scroll, palette),
             )
             .on_mouse_down_out(cx.listener(move |app, _, _, cx| {
                 app.slash_dismiss(key, cx);
@@ -1048,7 +1049,6 @@ impl Workspace {
         };
         let (name, arg) = (name.to_lowercase(), arg.to_owned());
         let session_id = tile.session.as_ref().map(|s| s.session_id.clone());
-        let running = tile.running;
         let clear = |cx: &mut Context<Self>| {
             draft.update(cx, |editor, cx| {
                 editor.last_sent = editor.text.clone();
@@ -1082,7 +1082,6 @@ impl Workspace {
         };
         // A running turn takes commands the way the gateway's busy contract allows; the
         // gateway answers with its own refusal otherwise, shown in place.
-        let _ = running;
         let sent = self.call(
             Operation::Command {
                 tile: key,

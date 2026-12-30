@@ -104,6 +104,9 @@ def test_a_cd_inside_the_sandbox_home_survives_while_host_workspaces_are_still_d
 
 def test_file_tools_anchor_relative_paths_at_their_own_sandbox_home(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "homebox")
+    # An environment an earlier test left live for the shared key would answer instead of this backend.
+    monkeypatch.setattr("terminal_backends.lifecycle.get_active_env", lambda _task_id: None)
+    monkeypatch.setattr("terminal_backends.workspace_paths._ssh_home_failed_at", {})
     monkeypatch.setattr(file_tools, "_get_file_ops",
                         lambda task_id="default": SimpleNamespace(env=_create("homebox", task_id)))
     assert file_tools_paths._container_default_cwd("sess") == "/home/sess"

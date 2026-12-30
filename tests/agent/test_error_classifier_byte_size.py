@@ -70,3 +70,38 @@ def test_sdk_400_field_length_is_not_a_body_byte_cap(body):
     assert isinstance(error, openai.BadRequestError)
     result = classify_api_error(error)
     assert (result.reason, result.should_compress) == (FailoverReason.format_error, False), str(error)
+
+
+@pytest.mark.parametrize("status", [400, None])
+@pytest.mark.parametrize("message", [
+    "Response payload too large",
+    "Response size exceeds the limit of 8000 bytes",
+    "Response body is larger than the maximum allowed size",
+    "Response: body size exceeds 50331648 bytes",
+    "Response content-length exceeds 50331648 bytes",
+    "Response content-length exceeds the limit of 50331648 bytes",
+    "Response content-length 50331649 exceeds 50331648 bytes",
+    "Response content-length 50331649 exceeds the limit of 50331648 bytes",
+    "Response  decoded body exceeds 50331648 bytes",
+])
+def test_response_size_does_not_trigger_request_compression(message, status):
+    for count in (1, 100):
+        assert not classify_api_error(_APIError(message, status_code=status), num_messages=count).should_compress
+    token = message + "; prompt is too long"
+    assert classify_api_error(_APIError(token, status_code=status)).reason == FailoverReason.context_overflow
+    mixed = message + "; request body too large"
+    assert classify_api_error(_APIError(mixed, status_code=status)).reason == FailoverReason.payload_too_large
+
+
+@pytest.mark.parametrize("message", [
+    # A 400 carrying only the literal "payload too large" is routed by upstream ee8a1cb534's 400
+    # literal check, which Pantheon has not taken; until then it stays format_error (as on beta).
+    pytest.param("MCP tool response payload too large", marks=pytest.mark.xfail(
+        strict=True, reason="needs upstream ee8a1cb534's 400 _PAYLOAD_TOO_LARGE_PATTERNS check")),
+    "function response size exceeds the limit",
+    "function_response.response payload exceeds the limit of 1048576 bytes",
+    "The request/response size exceeds the limit",
+    "request and response size exceeds the limit",
+])
+def test_request_history_response_caps_still_compress(message):
+    assert classify_api_error(_APIError(message, status_code=400), num_messages=1).should_compress

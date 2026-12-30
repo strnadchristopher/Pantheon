@@ -1,11 +1,11 @@
 # Pantheon fork releases
 
-Pantheon reviews upstream changes through `hermes upstream scan` and the Updates
-workspace. Use `hermes upstream register-weekly` in the profile that owns the checkout
+Pantheon reviews upstream changes through `pantheon upstream scan` and the Updates
+workspace. Use `pantheon upstream register-weekly` in the profile that owns the checkout
 to schedule a local briefing on Sunday at 09:00 America/Chicago. The briefing reports
-new groups and is silent when there are none. Each `hermes upstream take` creates a
+new groups and is silent when there are none. Each `pantheon upstream take` creates a
 local review branch and worktree based on the checkout that was scanned. The owner can
-record a manual adaptation with `hermes upstream adapt GROUP --commit SHA --reason TEXT`.
+record a manual adaptation with `pantheon upstream adapt GROUP --commit SHA --reason TEXT`.
 
 Pantheon deletes low-value test files on purpose and records them in
 `pm/pantheon-pruned-tests.txt`. Upstream edits to those files do not count as
@@ -30,7 +30,7 @@ Desktop and backend channels are selectable independently. See the
 bootstrap, one-time beta migration, toolchain recovery and rollback.
 
 The stable workflow checks `main` nightly and can also be started manually by the
-maintainer. When there is a new release candidate, all twelve Python slices, the
+maintainer. When there is a new release candidate, all sixteen Python slices, the
 Linux GPUI test suite and both packaging legs start independently. The packages
 must pass the Linux and Windows install rehearsals. The stable publish job
 requires every result to be successful and rechecks that the tested commit is
@@ -76,7 +76,7 @@ Keep publish disabled for timing runs. Use the stand-in GitHub command in
 admission, including failed, cancelled and skipped predecessors.
 
 - Run every slice with `HERMES_TEST_POOLED=1 HERMES_TEST_FORKSERVER=1
-  HERMES_TEST_FILE_TIMEOUT=600 HERMES_TEST_SLICE=I/12 scripts/run_tests.sh`.
+  HERMES_TEST_FILE_TIMEOUT=600 HERMES_TEST_SLICE=I/16 scripts/run_tests.sh`.
   Record tool/dependency setup, pre-compile, batch and isolated file counts,
   per-file and slice wall times, and the slowest-to-median slice spread. Compare
   the exact test-file union and failure/skip counts. Use the same locked test
@@ -138,11 +138,11 @@ Hermes GenUI 0.4.0 draws interactive boards inside replies. A fresh fork backend
 When connecting to a separately managed Hermes backend, its operator controls installation. A backend running this fork already has the plugin. For an upstream backend running 0.22.5 or later, the operator can inspect and install the reviewed revision in the intended profile using the ordinary CLI. Use the backend's profile option if necessary. Existing copies and explicit disables should be reviewed before installation.
 
 ```sh
-hermes plugins show hermes-genui
-hermes plugins install sagarmainkar/hermes-genui --ref 4d20b252a47b61df1e43465ce8b0bba4ce5410af --enable
+pantheon plugins show hermes-genui
+pantheon plugins install sagarmainkar/hermes-genui --ref 4d20b252a47b61df1e43465ce8b0bba4ce5410af --enable
 ```
 
-To opt out, run `hermes plugins disable hermes-genui` on the backend. Start a new chat to see changes to tools and prompt instructions.
+To opt out, run `pantheon plugins disable hermes-genui` on the backend. Start a new chat to see changes to tools and prompt instructions.
 
 ## Noah subscription routing
 
@@ -183,7 +183,7 @@ groups separately in the tooltip. An existing `antigravity-cli` account entry
 continues to opt in.
 
 The Desktop status bar polls the authenticated `fork.subscriptions` method.
-On Noah, `hermes usage --fork-subscriptions` returns the same JSON shape for SSH
+On Noah, `pantheon usage --fork-subscriptions` returns the same JSON shape for SSH
 consumers. The account IDs are `openai`, `claude-1`, `claude-2`, and
 `antigravity-cli`. Each row carries `age_s` and `five_hour` and `weekly`
 windows. The latter have status `known`, `unknown`, `unsupported`, or
@@ -213,8 +213,8 @@ gateway's `running_commit` and `running_version` for the owning profile, and
 reports the selection separately as `current` (build ID) and `selected_commit`.
 
 ```sh
-hermes fork-runtime --channel beta check
-hermes fork-runtime --channel beta apply FULL_SHA_FROM_CHECK
+pantheon fork-runtime --channel beta check
+pantheon fork-runtime --channel beta apply FULL_SHA_FROM_CHECK
 ```
 
 For Stable, pass `--channel stable` and the versioned build ID returned by
@@ -228,10 +228,10 @@ build whose timestamp predates it. Beta staging checks enabled plugin
 requirements against the locked graph.
 
 For a foreground gateway, let active work finish, stop the existing gateway,
-and launch the replacement with `hermes fork-runtime run -- gateway run`. Use
+and launch the replacement with `pantheon fork-runtime run -- gateway run`. Use
 the same profile, launch arguments and environment as the previous process.
 On Windows, retarget an existing Scheduled Task or Startup launcher to that
-command using the original `hermes` executable as the launcher, then start it
+command using the original `pantheon` executable as the launcher, then start it
 again. For local startup from Pantheon, launch Desktop with `--python` pointing
 to `%LOCALAPPDATA%\hermes-fork-runtime\releases\<build>\venv\Scripts\python.exe`
 after stopping the existing owner. Use the same `--root` for all `fork-runtime`
@@ -241,7 +241,7 @@ After relaunch, reconnect Desktop and choose **Check again**, or repeat the CLI
 `check` from the gateway's owning profile. Confirm that `running_commit` equals
 `selected_commit` and check the running version. `fork-runtime run -- --version`
 prints the selected executable's version before handoff. To restore a previous
-selection, use `hermes fork-runtime rollback` and repeat the launcher handoff.
+selection, use `pantheon fork-runtime rollback` and repeat the launcher handoff.
 
 For Linux systemd user services, arrange a maintenance window with both gateway
 and dashboard users. Let work finish and stop both units before applying. The
@@ -249,20 +249,20 @@ command prompts in a terminal and refuses active units or pending jobs. It keeps
 each unit's CLI arguments, environment, including its profile, and working
 directory. It replaces each unit's launcher with its verified staged entry point
 through a systemd drop-in and checks the effective arguments after reload.
-Supported launchers include a direct `hermes` command, `python -m hermes_cli.main`,
+Supported launchers include a direct `pantheon` command, `python -m hermes_cli.main`,
 `python /…/hermes_cli/main.py`, and Hermes' generated inline source launcher.
 
 ```sh
 systemctl --user stop hermes-gateway.service hermes-dashboard.service
-hermes fork-runtime services apply <verified-build>
+pantheon fork-runtime services apply <verified-build>
 systemctl --user start hermes-gateway.service hermes-dashboard.service
-hermes fork-runtime services verify
+pantheon fork-runtime services verify
 ```
 
 Verification checks both main processes against the staged build and reports
 the commit and package version. Check that the messaging gateway answers and
 that Desktop connects to the backend and shows the target running commit. If
 either service fails, use the same maintenance window to stop both units and run
-`hermes fork-runtime services rollback`. It restores the previous service
+`pantheon fork-runtime services rollback`. It restores the previous service
 definitions for an explicit start. Rehearse profile data recovery separately
 before deploying a release that changes its storage schema.

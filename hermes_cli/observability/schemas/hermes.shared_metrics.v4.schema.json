@@ -3653,6 +3653,7 @@
           "properties": {
             "toolset": {
               "enum": [
+                "agent_messages",
                 "bot_room",
                 "browser",
                 "catalog",
@@ -3710,6 +3711,7 @@
                 "terminal",
                 "todo",
                 "tts",
+                "upstream",
                 "video",
                 "video_gen",
                 "vision",
@@ -5565,6 +5567,7 @@
             },
             "tool_name": {
               "enum": [
+                "agent_message",
                 "annotate_preview",
                 "browser_back",
                 "browser_cdp",
@@ -5621,6 +5624,7 @@
                 "manage_catalog",
                 "manage_connections",
                 "memory",
+                "pantheon_upstream",
                 "patch",
                 "process_manage",
                 "react_to_message",

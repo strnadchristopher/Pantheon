@@ -29,9 +29,6 @@ fn option_value(o: &Value) -> Option<f64> {
         number(o)
     }
 }
-fn unit_of(c: &Value) -> String {
-    word(c, &["unit", "suffix"])
-}
 fn start(c: &Value) -> f64 {
     match c["kind"].as_str() {
         Some("choice") => list(c, &["options"])
@@ -98,13 +95,7 @@ fn places(o: &Value, unit: &str, n: Option<f64>) -> u8 {
 }
 /// A value with its unit at fixed places: ("$", 2) 33.984 → "$33.98"; ("%", 0) 18 → "18%".
 pub(crate) fn amount_at(n: f64, unit: &str, decimals: u8) -> String {
-    let (prefix, suffix) = split_unit(unit);
-    let gap = if suffix.is_empty() || suffix == "%" {
-        ""
-    } else {
-        " "
-    };
-    format!("{prefix}{}{gap}{suffix}", fixed(n, decimals))
+    with_unit(&fixed(n, decimals), unit)
 }
 /// A text with each `{formula}` hole worked out; "–" where one can't be.
 pub(super) fn fill(text: &str, vars: &BTreeMap<String, f64>) -> String {
@@ -133,7 +124,7 @@ pub(super) fn fill(text: &str, vars: &BTreeMap<String, f64>) -> String {
 
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let vars = state(b, path, view);
-    let mut root = Node::new(path, Kind::Column, "");
+    let mut root = Node::new(path, Kind::Card, "");
     let heading = title(b);
     if !heading.is_empty() {
         root.children
@@ -150,7 +141,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .enumerate()
         .filter_map(|(i, c)| control(c, path, i, &vars))
         .collect();
-    let mut panel = Node::new(format!("{path}/panel"), Kind::Card, "");
+    let mut panel = Node::new(format!("{path}/panel"), Kind::Column, "");
     let shows_results = !results.is_empty();
     if shows_results {
         panel
@@ -158,11 +149,6 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             .push(Node::new(format!("{path}/results"), Kind::Row, "").children(results));
     }
     if !rows.is_empty() {
-        if shows_results {
-            panel
-                .children
-                .push(Node::new(format!("{path}/rule"), Kind::Divider, ""));
-        }
         panel
             .children
             .push(Node::new(format!("{path}/controls"), Kind::Group, "").children(rows));
@@ -238,7 +224,7 @@ fn control(c: &Value, path: &str, i: usize, vars: &BTreeMap<String, f64>) -> Opt
     }
     let bind = word(c, &["bind"]);
     let value = *vars.get(&bind)?;
-    let unit = unit_of(c);
+    let unit = word(c, &["unit", "suffix"]);
     let label = match word(c, &["label"]) {
         l if l.is_empty() => bind.clone(),
         l => l,

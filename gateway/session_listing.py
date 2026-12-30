@@ -87,6 +87,13 @@ def _native_reader(authority, actor):
             and {'session:read', 'session:create'} <= actor.capabilities)
 
 
+def stored_page_key(authority, actor, wanted):
+    """What a stored page depends on besides the store: two callers with one key are shown the same rows. The
+    transport counts only as whether it is the native one, the single thing the listing asks of it."""
+    return (actor.subject, actor.profile_id, actor.capabilities, _native_reader(authority, actor),
+            tuple(sorted(wanted.items())))
+
+
 def legacy_readable(authority, actor, sid, *, known_row=None):
     """Whether this picker lists old local row *sid* (unadopted: no receipt, no route) to *actor*, so a
     read of it may show it without adopting it (``gateway/session_stored_reads.py``)."""
@@ -170,7 +177,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     Canonical sessions still open are in the live feed. A stored query for their exact ID also
     includes them so session links can resolve while a turn is queued or running.
     Old local rows have no policy receipt until explicit resume; listing them must not claim or restore
-    anything. *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the
+    anything. *workspace*: only the folder's rows (``pantheon -c``'s rule). *picker*: each row carries the
     picker fields, from the columns the listing already read (``gateway/session_picker_fields.py``), and
     the listing is the whole chat list: canonical sessions open in some client (this one included) or
     running a turn are listed too, in the same activity order, with ``running`` set. A picker never

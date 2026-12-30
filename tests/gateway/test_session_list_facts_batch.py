@@ -57,6 +57,8 @@ def test_decorate_rows_uses_the_resolved_compression_tip(tmp_path, monkeypatch):
     monkeypatch.setattr(session_assist, 'authority_persistence',
                         lambda authority: SimpleNamespace(sessions=Sessions(), state_meta=meta))
     monkeypatch.setattr(session_assist, '_home', lambda authority: tmp_path)
+    monkeypatch.setattr('gateway.agent_identity.authority_persistence',
+                        lambda authority: SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path)))
     out = session_assist.decorate_rows(object(), [dict(r) for r in rows])
     assert seen == [['tip', 'plain']]
     assert [(r['unread'], r.get('project'), r.get('project_manager')) for r in out] == [

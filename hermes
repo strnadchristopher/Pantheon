@@ -2,7 +2,7 @@
 """
 Hermes Agent CLI launcher.
 
-This wrapper should behave like the installed `hermes` command, including
+This wrapper should behave like the installed `pantheon` command, including
 subcommands such as `gateway`, `cron`, and `doctor`.
 """
 

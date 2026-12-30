@@ -2,6 +2,7 @@ use super::{Boot, Operation, Overlay, Tile, Workspace};
 use crate::{
     editor::Editor,
     probe::{self, Control},
+    scrollbar::Scrolls,
     theme::{self, Palette},
     ui::{button, column, muted, row},
 };
@@ -21,6 +22,8 @@ pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
     pub catalog_etag: Option<String>,
     pub quotas: Vec<QuotaAccount>,
+    /// The last quota read failed; `quotas` still holds the one before it.
+    pub(super) quota_failed: bool,
     pub(super) requested: Option<std::time::Instant>,
 
     scope: Option<String>,
@@ -57,6 +60,7 @@ impl Picker {
             catalog: None,
             catalog_etag: None,
             quotas: Vec::new(),
+            quota_failed: false,
             requested: None,
             scope: None,
             refresh_error: None,
@@ -79,15 +83,16 @@ impl Picker {
             self.favorites.clear();
             self.pins.clear();
             self.quotas.clear();
+            self.quota_failed = false;
             self.scope = Some(scope);
         }
     }
 
     pub fn reset(&mut self) {
-        // bind_scope clears catalogs when the machine/profile changes; a reconnect keeps rows.
+        // bind_scope clears catalogs and quotas when the machine/profile changes; a reconnect keeps them.
         self.requested = None;
         self.refresh_error = None;
-        self.quotas.clear();
+        self.quota_failed = false;
     }
 }
 
@@ -95,7 +100,7 @@ impl Tile {
     pub(crate) fn composer_route(&self) -> (Option<&str>, Option<&str>) {
         // An attached chat displays its route without opting into client-side seat routing.
         if self.model_rollback.is_none()
-            && let Some(session) = &self.session
+            && let Some(session) = self.shown_session()
             && let Some(model) = session.info.model.as_deref().filter(|m| !m.is_empty())
         {
             return (Some(model), session.info.provider.as_deref());
@@ -287,7 +292,7 @@ impl Workspace {
     }
 
     pub(super) fn read_fork_quotas(&mut self, cx: &mut Context<Self>) {
-        self.call(Operation::ReadForkQuotas, ReadForkQuotas {}, cx);
+        self.models.quota_failed = !self.call(Operation::ReadForkQuotas, ReadForkQuotas {}, cx);
     }
 
     pub(super) fn model_choice_supported(&self) -> bool {
@@ -304,7 +309,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let enabled = self.boot == Boot::Ready;
         let (model, provider) = tile.composer_route();
-        let routed = tile.session.as_ref().filter(|session| {
+        let routed = tile.shown_session().filter(|session| {
             tile.model_rollback.is_none() && session.info.auto_routed == Some(true)
         });
         let auto = model.is_none() || routed.is_some();
@@ -369,13 +374,11 @@ impl Workspace {
                         .child(crate::icons::icon("wand", palette.muted, 11.)),
                 )
             })
-            .child(div().flex_none().child(theme::icon(
-                "chevron-down",
-                "⌄",
-                palette.muted,
-                12.,
-                self.portal_icons,
-            )))
+            .child(
+                div()
+                    .flex_none()
+                    .child(theme::icon("chevron-down", palette.muted, 12.)),
+            )
             .tooltip(move |_, cx| crate::composer_ui::hint(hint.clone(), palette, cx))
             .tab_stop(enabled)
             .when(tile.key == self.active, |pill| {
@@ -536,7 +539,7 @@ impl Workspace {
             if snapshot.revision.is_none() {
                 return false;
             }
-            if !unchanged && !self.send_model(model, None, cx) {
+            if !unchanged && !self.send_model_for(self.active, model, None, cx) {
                 return false;
             }
         } else if self.model_choice_supported() {
@@ -591,17 +594,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Writes the active chat's model pick; `confirm` is the token a guarded pick handed out.
-    fn send_model(
-        &mut self,
-        model: Option<ModelChoice>,
-        confirm: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.send_model_for(self.active, model, confirm, cx)
-    }
-
-    /// Writes one tile's model pick through the existing fenced session switch.
+    /// Writes one tile's model pick through the existing fenced session switch; `confirm` is the
+    /// token a guarded pick handed out.
     pub(super) fn send_model_for(
         &mut self,
         key: u64,
@@ -680,6 +674,11 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
+        // Seat names for a possible "Switched to …" line, read before the tile borrow.
+        let seat_catalog = choice
+            .as_ref()
+            .filter(|c| model_routing::is_seat(&c.provider))
+            .and_then(|_| self.models.catalog.as_ref()?.as_ref().ok().cloned());
         let Some(tile) = self.tile_mut(key).filter(|tile| {
             tile.session
                 .as_ref()
@@ -710,7 +709,12 @@ impl Workspace {
                             c,
                             Some(&receipt.model),
                             receipt.provider.as_deref(),
+                        ) || model_routing::seat_moved(
+                            c,
+                            Some(&receipt.model),
+                            receipt.provider.as_deref(),
                         )
+                        .is_some()
                     })
             }
             _ => false,
@@ -749,6 +753,19 @@ impl Workspace {
             }
             Ok(ModelReply::Applied(receipt)) if saved => {
                 tile.generation = receipt.execution_generation;
+                // The gateway moved a seat that cannot run the model: adopt its seat, say so once.
+                let moved = choice.as_ref().and_then(|c| {
+                    model_routing::seat_moved(c, Some(&receipt.model), receipt.provider.as_deref())
+                });
+                let choice = choice.map(|mut c| {
+                    if let Some(seat) = &moved {
+                        c.provider = seat.clone();
+                    }
+                    c
+                });
+                let note = moved.as_ref().map(|seat| {
+                    model_routing::seat_move_note(seat_catalog.as_ref(), seat, &receipt.model)
+                });
                 let choice = choice.or_else(|| {
                     Some(ModelChoice {
                         provider: receipt.provider.clone().unwrap_or_default(),
@@ -766,7 +783,8 @@ impl Workspace {
                     snapshot.revision = Some(receipt.revision);
                     snapshot.execution_generation = receipt.execution_generation;
                 }
-                tile.notice = None;
+                tile.quiet_notice = note.clone();
+                tile.notice = note;
                 if let Some(stored) = stored {
                     if pinned {
                         self.models.pins.insert(stored.clone());
@@ -1006,11 +1024,11 @@ impl Workspace {
                     .relative()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.models.scroll)
                     .max_h((height - px(176.)).clamp(px(36.), px(224.)))
                     .px(px(6.))
                     .py(px(4.))
-                    .children(items),
+                    .children(items)
+                    .scrollbar_on(&self.models.scroll, palette),
             )
             .when_some(self.models.refresh_error.clone(), |m, e| {
                 m.child(muted(e, palette).px(px(12.)))

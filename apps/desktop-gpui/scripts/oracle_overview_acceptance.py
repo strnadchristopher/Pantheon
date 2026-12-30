@@ -6,7 +6,8 @@ threads (the project named quietly) and Oracle's own thread that asked; Working 
 loose thread with its latest step and the project with threads running; Projects lists every
 project with count chips. A card opens its thread in the pane and Back (or Escape) returns to
 the overview; `overview_changed` re-reads it at once; the pane hides to a dot while something
-needs the person; the divider resizes and resets; a project note in the conversation and a
+needs the person; the divider resizes and resets; the sidebar's sash resizes with no chat
+tiled; a project note in the conversation and a
 project row open the project view, whose conversation labels Oracle's message as Oracle's; a
 failed refresh keeps the last answer; the empty overview says so calmly; and the narrow window
 slides the pane over the conversation.
@@ -16,7 +17,9 @@ import subprocess
 import time
 
 from frame_capture import CaptureError
-from parity_driver import Unavailable, apply_rect, require
+from oracle_attention_acceptance import oracle, rect, thread_open
+from parity_driver import Unavailable, require
+from session_ref_acceptance import drop_sidebar_row
 
 HOME = "fixture-shared-home"
 PROJECT = "Gimme"
@@ -26,20 +29,11 @@ VENUE = "Book the offsite venue"
 NEWSLETTER = "Draft the March newsletter"
 STEP = "web search · community highlights"
 NEXT_STEP = "edit file · newsletter/march.md"
-NOTE = "oracle-note/p_gimme/needs_you"
 HANDOFF = "Keep the release to Friday. Anything that slips moves to the next one."
-
-
-def oracle(frame):
-    return frame["state"]["oracle"]
 
 
 def board(frame):
     return frame["state"]["board"]
-
-
-def rect(frame, name):
-    return apply_rect(frame["anchors"][name])
 
 
 def need(frame, title):
@@ -74,12 +68,6 @@ def overview_shown(frame):
     return (state["view"] and state["loaded"] and state["paneProgress"] == 1 and state["thread"] is None
             and state["threadProgress"] == 0 and "oracle-pane" in frame["anchors"]
             and "oracle-stage" in frame["anchors"] and "oracle-thread" not in frame["anchors"])
-
-
-def thread_open(frame, session):
-    state = oracle(frame)
-    return ((state["thread"] or {}).get("session") == session and state["threadProgress"] == 1
-            and "oracle-thread" in frame["anchors"] and frame["state"]["session"] == session)
 
 
 def back_on_oracle(frame):
@@ -131,16 +119,12 @@ def open_oracle(window, out):
     shot(window, out, "oracle-default")
 
 
-def check_note(window, out):
-    from shared_home_acceptance import reveal_in_transcript
-    reveal_in_transcript(window, NOTE)
+def check_quiet_notes(window, out):
+    """A task that started and a project's question are in the overview, not in the conversation."""
     frame = window.read()
-    for name in ("oracle-note-kind/p_gimme/needs_you", "oracle-note-line/p_gimme/needs_you",
-                 "oracle-note-open/p_gimme/needs_you"):
-        require(name in frame["anchors"], f"{name} did not paint on the project note")
-    note, stage = rect(frame, NOTE), rect(frame, "oracle-stage")
-    require(note[2] <= stage[2] + 1, "the project note spills out of the conversation")
-    shot(window, out, "oracle-project-note")
+    cards = [name for name in frame["anchors"] if name.startswith(("oracle-card", "task-notice"))]
+    require(not cards, f"a thread card painted in Oracle's chat: {cards}")
+    shot(window, out, "oracle-quiet-notes")
 
 
 def check_refresh(window, log):
@@ -170,7 +154,7 @@ def check_threads(window, out):
     # Oracle's own thread at work opens the same way; Escape goes back.
     window.click(f"oracle-working:{NEWSLETTER}")
     frame = window.wait(lambda f: thread_open(f, "oracle-newsletter"), "a working thread did not open in the pane")
-    require(oracle(frame)["thread"]["context"] == "Oracle", "Oracle's own thread is not marked as Oracle's")
+    require(oracle(frame)["thread"]["context"] == "Hermes", "Oracle's own thread does not carry the main agent's configured name")
     window.ids.key("Escape")
     window.wait(back_on_oracle, "Escape did not return to the overview")
 
@@ -186,28 +170,34 @@ def check_pane(window, out):
     frame = window.wait(lambda f: oracle(f)["paneOpen"] and oracle(f)["paneProgress"] == 1
                         and "oracle-pane" in f["anchors"] and "oracle-pane-dot" not in f["anchors"],
                         "the overview did not come back")
-    # The divider resizes the split; a double-click puts it back.
-    width = oracle(frame)["paneWidth"]
-    left, top, right, bottom = rect(frame, "oracle-divider")
-    x, y = round((left + right) / 2), round((top + bottom) / 2)
-    ids = window.ids
-    ids.move_in_client(window.window, x, y)
-    ids.button(True)
-    try:
-        for step in range(1, 9):
-            ids.move_in_client(window.window, x - 6 * step, y)
-            time.sleep(0.02)
-    finally:
-        ids.button(False)
-    frame = window.wait(lambda f: oracle(f)["permille"] is not None and oracle(f)["paneWidth"] >= width + 30,
-                        "dragging the divider did not widen the pane")
-    left, top, right, bottom = rect(frame, "oracle-divider")
-    ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    for _ in range(2):
-        ids.button(True)
-        ids.button(False)
-    window.wait(lambda f: oracle(f)["permille"] is None and abs(oracle(f)["paneWidth"] - width) <= 1,
-                "double-clicking the divider did not reset the split")
+    # The divider resizes the split both ways, keeps both minimums; a double-click resets it.
+    from project_manager_acceptance import check_divider
+    check_divider(window, "oracle-divider", "oracle-stage", "oracle-pane", oracle,
+                  log=out / "oracle-divider.json")
+
+
+def check_sidebar_sash(window):
+    """With Oracle the only chat open there are no tiles to arrange: the sidebar's sash still
+    resizes it both ways, and Ctrl+Alt+Arrow has nowhere to go."""
+    from project_manager_acceptance import drag_divider
+    chats = [tile["sid"] for tile in window.read()["state"]["pantheon"]["tiles"] if tile["sid"] not in (None, HOME)]
+    require(not chats, f"chats are open beside Oracle, so this proves nothing: {chats}")
+
+    def shown(frame):
+        left, _, right, _ = rect(frame, "sidebar")
+        return right - left
+
+    # The width stops at 280 and 380, so each way is measured from where it began.
+    start = shown(window.read())
+    drag_divider(window, "sidebar-sash", 60)
+    wide = shown(window.wait(lambda f: shown(f) >= start + 30 and not f["state"].get("motion", {}).get("panes"),
+                             "the sash did not widen the sidebar"))
+    drag_divider(window, "sidebar-sash", -60)
+    window.wait(lambda f: shown(f) <= wide - 50 and back_on_oracle(f), "the sash did not narrow the sidebar")
+    for arrow in ("Right", "Down"):
+        window.ids.key(arrow, "Control_L", "Alt_L")
+    time.sleep(0.2)
+    window.wait(back_on_oracle, "Ctrl+Alt+Arrow left Oracle")
 
 
 def check_projects(window, out):
@@ -225,14 +215,6 @@ def check_projects(window, out):
     window.ids.key("Escape")
     window.wait(lambda f: not board(f)["open"] and board(f)["progress"] == 0 and back_on_oracle(f),
                 "closing the project view did not return to Oracle")
-
-    from shared_home_acceptance import reveal_in_transcript
-    reveal_in_transcript(window, NOTE)
-    window.click(NOTE, from_edge=(30, 14))
-    window.wait(lambda f: board(f)["open"] and board(f)["project"] == "p_gimme" and "pm-stage" in f["anchors"],
-                "the project note did not open its project")
-    window.ids.key("Escape")
-    window.wait(lambda f: not board(f)["open"] and back_on_oracle(f), "Escape did not return to Oracle")
 
 
 def check_states(window, out, log):
@@ -322,10 +304,12 @@ class Diagnosed:
 def journey(window, out, log):
     window.wait = Diagnosed(window, out)
     open_oracle(window, out)
-    check_note(window, out)
+    check_quiet_notes(window, out)
+    drop_sidebar_row(window, out, "oracle")
     check_refresh(window, log)
     check_threads(window, out)
     check_pane(window, out)
+    check_sidebar_sash(window)
     check_projects(window, out)
     check_states(window, out, log)
     check_narrow(window, out)

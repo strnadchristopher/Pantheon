@@ -1,7 +1,7 @@
 """POSIX pre-swap gateway pause: what survives a killed updater, and what a paused update asks.
 
 Real processes and a real record; the live stop/restart of real gateways is proven by
-``tests/e2e/core/upgrade/git/test_hostile_pause.py`` (a real ``hermes update`` in a sandbox).
+``tests/e2e/core/upgrade/git/test_hostile_pause.py`` (a real ``pantheon update`` in a sandbox).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ _UNIT = {"kind": "systemd", "scope": "user", "unit": "hermes-gateway-p2probe.ser
 @pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass
 def test_a_killed_updaters_supervised_units_are_adopted_by_the_next_update(tmp_path):
-    """The updater stopped a systemd unit and was SIGKILLed: the next ``hermes update`` must own
+    """The updater stopped a systemd unit and was SIGKILLed: the next ``pantheon update`` must own
     restarting that unit (the record's only debt), never drop it."""
     owner = _child(f"""
         import time
@@ -92,7 +92,7 @@ _KILLED_AFTER_RECORDING = """
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.live_system_guard_bypass  # the child imports the pause module; nothing runs `hermes update`
+@pytest.mark.live_system_guard_bypass  # the child imports the pause module; nothing runs `pantheon update`
 @pytest.mark.parametrize("asked", [False, True], ids=["never-asked", "asked"])
 @pytest.mark.parametrize("kind", ["bare", "systemd"])
 def test_a_killed_updates_record_owes_only_what_it_stopped(tmp_path, kind, asked):
@@ -191,7 +191,7 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     assert touched == [], f"a busy gateway was stopped or a second copy started: {touched}"
     out = capsys.readouterr().out
     assert out.count("still running live work (chat turn agent:main:telegram:dm:1") == 2, out
-    assert "`hermes update --force` stops it now" in out
+    assert "`pantheon update --force` stops it now" in out
 
 
 @pytest.mark.platforms("posix")

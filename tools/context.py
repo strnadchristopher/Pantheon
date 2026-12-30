@@ -27,8 +27,8 @@ A local install (no scope, or a local one) is untouched: neither set is consulte
 function here answers "allowed", with one exception. The features that start a command the profile's
 own files name (:data:`RUNS_PROFILE_COMMANDS`) are also off while a plugin runs this process's
 profile elsewhere (``hermes_cli.profiles_run_elsewhere``): that backend writes those files and starts
-the commands itself, so no host process does, whichever command asks (``hermes hooks test``,
-``hermes mcp test``, a process that was already running when the profile was marked).
+the commands itself, so no host process does, whichever command asks (``pantheon hooks test``,
+``pantheon mcp test``, a process that was already running when the profile was marked).
 
 **Worker threads.** A bare ``threading.Thread`` / ``ThreadPoolExecutor`` worker starts with an empty
 ``contextvars.Context`` and no thread-local approval/sudo callbacks, so tool dispatch inside it
@@ -546,3 +546,13 @@ class CallIds:
             "api_request_id": self.api_request_id or "",
             "conversation_id": self.conversation_id or "",
         }
+
+
+before_tool_handler: contextvars.ContextVar[Callable[[CallIds], None] | None] = contextvars.ContextVar(
+    "before_tool_handler", default=None,
+)
+
+
+class ToolNotStarted(RuntimeError):
+    """Raised by ``before_tool_handler`` to keep a handler from starting: an expected refusal the model
+    reads as the call's result, not a dispatch crash."""

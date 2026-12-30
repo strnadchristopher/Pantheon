@@ -1,6 +1,8 @@
 use crate::{
     probe,
+    scrollbar::{Scrollbar, Scrolls},
     theme::{self, Palette},
+    ui::column,
     workspace::Workspace,
 };
 use gpui::{prelude::*, *};
@@ -21,10 +23,6 @@ impl Step {
             Self::Style => "style",
         }
     }
-}
-
-fn column() -> Div {
-    div().flex().flex_col()
 }
 
 pub fn eyebrow(text: &'static str, palette: Palette) -> Div {
@@ -88,7 +86,7 @@ fn mono_description(text: &'static str, palette: Palette) -> Div {
 }
 
 impl Workspace {
-    pub fn welcome_surface(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn welcome_surface(&self, palette: Palette, cx: &mut Context<Self>) -> Scrollbar {
         let style = self.discovery_step == Step::Style;
         column().id("discovery-splash").relative().flex_1().min_h_0().w_full().overflow_y_scroll()
             .items_center().pr(px(landing::PORTAL_SCROLLBAR))
@@ -119,7 +117,9 @@ impl Workspace {
                     .child(mono_description(if style { "Click anywhere in the nav to close. Find this again in notifications." }
                         else { "Theme and choose your Hermes artwork." }, palette)))
                 .child(div().flex().gap(px(12.)).px(px(landing::LEADING_INSET))
-                    .child(control("welcome-action", if style { "Let’s get to work" } else { "Make it yours" }, palette, true)
+                    .when(!style, |actions| actions.child(control("welcome-start", "Start chatting", palette, true)
+                        .on_click(cx.listener(|app, _, _, cx| app.close_welcome(cx)))))
+                    .child(control("welcome-action", if style { "Let’s get to work" } else { "Make it yours" }, palette, style)
                         .relative().children(probe::region(&self.probe, "welcome-action", None))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if style { app.close_welcome(cx); }
@@ -130,6 +130,7 @@ impl Workspace {
                                 cx.notify();
                             }
                         })))))
+.scrollbar(palette)
     }
 
     fn welcome_places(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -186,10 +187,8 @@ impl Workspace {
                             }))
                             .child(div().mt(px(2.5)).flex_none().child(theme::icon(
                                 copy.icon,
-                                copy.fallback,
                                 palette.ink.opacity(if chosen { 0.70 } else { 0.70 * 0.65 }),
                                 16.,
-                                self.portal_icons,
                             )))
                             .child(
                                 column()

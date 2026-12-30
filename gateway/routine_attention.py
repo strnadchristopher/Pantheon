@@ -7,8 +7,9 @@ row's ``needs_you`` completed from live state: a run waiting on an approval (``a
 answers the new snapshot.
 
 A watcher on the serving gateway looks every :data:`EVERY` seconds. A routine that newly needs the person is
-pushed to every socket of the profile as ``routines.needs_you``; when no client says it is in the foreground
-(``client.presence``), the existing phone notifier (``scripts/notify/hermes_notify.py --channels iphone`` in the
+pushed to every socket of the profile as ``routines.needs_you`` (a refresh, not a notification) and handed to
+the notification gate (``gateway/notifications.py``), which tells clients and iPhones. When no iPhone took it and
+no client says it is in the foreground (``client.presence``), the existing phone notifier (``scripts/notify/hermes_notify.py --channels iphone`` in the
 Hermes home: the Lookout app over APNs, else Home Assistant) is run once for it, unless config.yaml sets
 ``cron.routine_phone_notify: false``. What was notified is kept in
 ``state_meta`` (``routine_attention.v1``), so a restart does not notify again; the first look after this
@@ -29,6 +30,7 @@ from persistence.core.errors import AuthorityRefusal
 from utils.env import is_truthy_value
 
 from gateway.session_persistence import authority_persistence
+from tui_gateway.transport import send_to_all
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +156,6 @@ async def presence_rpc(connection, ref, params):
     transport = connection.transport
     try:
         transport.pantheon_foreground = params['foreground']
-        transport.pantheon_foreground_at = time.time()
     except AttributeError:
         raise AuthorityRefusal('invalid_params') from None
     ensure_watcher(connection.authority)
@@ -169,7 +170,23 @@ def anyone_looking(authority):
 # -- watcher -----------------------------------------------------------------------------------------
 
 def _key(routine, need):
-    return f"{routine['id']}|{need['kind']}|{need.get('at') if need['kind'] in ('failed', 'review') else ''}"
+    """What was already told. A failure is told once per failing streak (its run time is not part of
+    the key, or every failed run would notify again); an ask once per key and reminder period."""
+    kind = need['kind']
+    if kind == 'ask':
+        return f"{routine['id']}|ask|{need.get('key')}|{need.get('reminder') or 0}"
+    return f"{routine['id']}|{kind}|{need.get('at') if kind == 'review' else ''}"
+
+
+def notice(row):
+    """``(subject, body)`` the person reads for a routine that needs them: plain words, never a slug,
+    an exit code or raw output (``cron/plain_notice.py``)."""
+    from cron import plain_notice
+    need = row['needs_you']
+    subject = need.get('subject') or row['name']
+    body = need.get('body') or need['reason']
+    subject, body, _plain = plain_notice.ensure(subject, body, title=row['name'])
+    return subject, body
 
 
 def _notifier(authority):
@@ -188,10 +205,22 @@ def _phone_enabled():
     return not isinstance(cron, dict) or is_truthy_value(cron.get('routine_phone_notify'), default=True)
 
 
+async def tell(authority, told, row, subject, body, looking):
+    """Through the notification gate, else (no iPhone took it, nobody looking) the profile's notifier script."""
+    from gateway import notifications
+    phones = await asyncio.to_thread(_phone_enabled)
+    accepted = await notifications.open_routine(authority, told, row, subject, body, phones=phones)
+    if not phones:
+        return 'off'
+    if accepted:
+        return f'pushed to {accepted}'
+    if looking:
+        return 'someone is looking'
+    return await asyncio.to_thread(notify_phone, authority, subject, body, row['id'])
+
+
 def notify_phone(authority, title, why, group):
     """Run the profile's phone notifier once. Returns its verdict text, or None without a notifier."""
-    if not _phone_enabled():
-        return None
     script = _notifier(authority)
     if script is None:
         return None
@@ -203,15 +232,7 @@ def notify_phone(authority, title, why, group):
 def _push(authority, payload):
     frame = {"jsonrpc": "2.0", "method": "event", "params": {
         "type": "routines.needs_you", "session_id": "", "payload": payload}}
-    seen = set()
-    for transport in list(getattr(authority, 'events', {}).values()):
-        if transport is None or id(transport) in seen:
-            continue
-        seen.add(id(transport))
-        try:
-            transport.write(frame)
-        except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
-            logger.debug('routines.needs_you push failed', exc_info=True)
+    send_to_all(list(getattr(authority, 'events', {}).values()), frame, logger)
 
 
 def _remembered(store):
@@ -235,22 +256,27 @@ async def look(authority):
     store = authority_persistence(authority)
     needing = {_key(row, row['needs_you']): row for row in data['routines'] if row.get('needs_you')}
     known = await asyncio.to_thread(_remembered, store)
-    fresh = [] if known is None else [row for key, row in needing.items() if key not in known]
+    fresh = [] if known is None else [(key, row) for key, row in needing.items() if key not in known]
     if known is None or set(needing) != known:
         await tracked_write(authority, partial(store.state_meta.set, KEY, json.dumps(sorted(needing))))
+    from gateway.notifications import settle_routines
+    await settle_routines(authority, needing)
     looking = anyone_looking(authority)
-    for row in fresh:
+    for key, row in fresh:
         need = row['needs_you']
-        payload = {'routine_id': row['id'], 'name': row['name'], 'kind': need['kind'], 'reason': need['reason'],
-                   'at': need.get('at'), 'session_id': need.get('session_id'), 'needs_you_count': data['needs_you_count']}
+        subject, body = notice(row)
+        # ``name``/``reason`` are what older clients show as the notification's title and text.
+        payload = {'routine_id': row['id'], 'name': subject, 'reason': body, 'title': row['name'],
+                   'subject': subject, 'body': body, 'kind': need['kind'], 'key': need.get('key'),
+                   'actions': need.get('actions') or [], 'at': need.get('at'),
+                   'session_id': need.get('session_id'), 'needs_you_count': data['needs_you_count']}
         _push(authority, payload)
-        if not looking:
-            try:
-                verdict = await asyncio.to_thread(notify_phone, authority, row['name'], need['reason'], row['id'])
-                logger.info('routine %s needs you (%s): phone %s', row['id'], need['kind'], verdict or 'no notifier')
-            except Exception:  # health: allow BLE001 -- the push already reached open clients
-                logger.warning('routine %s: phone notification failed', row['id'], exc_info=True)
-    return fresh
+        try:
+            verdict = await tell(authority, key, row, subject, body, looking)
+            logger.info('routine %s needs you (%s): phone %s', row['id'], need['kind'], verdict or 'no notifier')
+        except Exception:  # health: allow BLE001 -- the push already reached open clients
+            logger.warning('routine %s: phone notification failed', row['id'], exc_info=True)
+    return [row for _, row in fresh]
 
 
 async def _watch(authority):
@@ -273,8 +299,21 @@ def ensure_watcher(authority):
         return
 
 
+def start_watchers(runner):
+    """At gateway start, for every served profile: with no client connected nothing else would look."""
+    from gateway import notifications
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_authorities import serving_authorities
+    for authority in serving_authorities(runner):
+        with _profile_runtime_scope(_home(authority), hydrate_secrets=False):  # the task keeps this scope
+            ensure_watcher(authority)
+            notifications.ensure_watcher(authority)
+
+
 def handlers(connection):
+    from gateway.session_job_chat import resolve_rpc
     ensure_watcher(connection.authority)
-    return {'routines.snapshot': partial(snapshot_rpc, connection),
+    return {'routines.chat.resolve': partial(resolve_rpc, connection),
+            'routines.snapshot': partial(snapshot_rpc, connection),
             'routines.action': partial(action_rpc, connection),
             'client.presence': partial(presence_rpc, connection)}

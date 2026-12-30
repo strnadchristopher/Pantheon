@@ -16,10 +16,14 @@ import re
 from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
+from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
+_EFFECT_UNKNOWN = "effect unknown; check before repeating"
+_UNTRUSTED_BLOCK_RE = re.compile(
+    r'<untrusted_tool_result source="[^"\n]*">\n[^\n]*\n\n(.*)\n</untrusted_tool_result>', re.DOTALL)
 
 
 def _cc():
@@ -27,6 +31,146 @@ def _cc():
     ``agent.context_compressor.X`` effective (attributes are read at call time)."""
     from agent import context_compressor
     return context_compressor
+
+
+def _result_dict(content: str) -> dict:
+    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+    body, marker, note = content.partition("\n\n[Tool loop ")
+    if marker and re.fullmatch(
+        r"(?:warning: (?:repeated_exact_failure_warning|same_tool_failure_warning)|hard stop: same_tool_failure_halt)"
+        r"; count=[0-9]+; .+\]", note.partition("\n\n")[0],
+    ):
+        return _cc()._json_dict(body)
+    return _cc()._json_dict(content)
+
+
+def _unwrapped(content: str) -> str:
+    """The tool's own text inside the untrusted-data block ``make_tool_result_message`` puts around web, browser
+    and MCP results; other content unchanged."""
+    match = _UNTRUSTED_BLOCK_RE.match(content)
+    return match.group(1) if match else content
+
+
+def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
+    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
+    preview = " ".join(str(reason).split())[:80] if reason else ""
+    return f" {label}: {preview}" if preview else f" {label}"
+
+
+def _payload_failure_suffix(payload: dict) -> str:
+    """``_result_failure_suffix`` for an already-parsed payload."""
+    error = payload.get("error")
+    if not error and payload.get("success") is not False:
+        return ""
+    return _failure_suffix(error)
+
+
+def is_outcome_stub(content: str) -> bool:
+    """Recognize our short verdicts even when the backend omitted an archive pointer."""
+    content = content.partition(ARCHIVE_POINTER_SEP)[0]
+    return content.startswith("[") and "] " in content and len(content) < 400 and (
+        content.endswith((" FAILED", ", not run", " INTERRUPTED, did not complete", _EFFECT_UNKNOWN))
+        or " BLOCKED, not run; the user did NOT consent" in content)
+
+
+def unfinished_outcome(tool_name: str, content: str, disposition: str | None = None) -> str | None:
+    """Fixed wording for a call that did not finish, else None. The row's own ``effect_disposition`` decides whether
+    it may have acted: a worker that returned nothing leaves the same text whether or not it had started."""
+    outcome = _outcome_from_text(tool_name, content)
+    label = outcome.partition(",")[0] + ", " if outcome else ""
+    if disposition == "unknown":
+        return label + _EFFECT_UNKNOWN
+    if disposition == "none" and outcome and (outcome == "FAILED" or outcome.endswith(_EFFECT_UNKNOWN)):
+        return label + "not run"
+    return outcome
+
+
+def _outcome_from_text(tool_name: str, content: str) -> str | None:
+    """The outcome the result text itself states. The per-tool summaries describe the call as done
+    ("wrote to ..."), so a skipped, interrupted or timed-out call would read as a success. Only the runtime's own
+    messages count, at the start of the result: a marker quoted in ordinary output is data."""
+    body = _unwrapped(content)
+    if body.startswith("[Tool execution skipped — "):
+        return "CANCELLED, not run"
+    if body.startswith("Error executing tool: "):
+        return f"FAILED, {_EFFECT_UNKNOWN}"
+    if body.startswith("[Tool execution cancelled") and " was abandoned: " not in body.partition("]")[0]:
+        return "CANCELLED, not run"
+    if body.startswith("[Orphan recovery: ") and "read-only tool" in body.partition("]")[0]:
+        return "INTERRUPTED, did not complete"
+    if body.startswith(("[Tool execution interrupted", "[Tool execution cancelled", "[Orphan recovery: ")):
+        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if body.startswith("Error executing tool '"):
+        return f"TIMED OUT, {_EFFECT_UNKNOWN}" if "': timed out after " in body[:200] else "FAILED"
+    return _unfinished_payload(tool_name, _result_dict(body))
+
+
+def _unfinished_payload(tool_name: str, payload: dict) -> str | None:
+    if tool_name == "execute_code":
+        if payload.get("status") == "timeout":
+            return f"TIMED OUT, {_EFFECT_UNKNOWN}"
+        if payload.get("status") == "interrupted":
+            return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    error = payload.get("error")
+    if not isinstance(error, str):
+        return None
+    if error == "tool_dispatch_interrupted":
+        return "CANCELLED, not run"
+    uncertain_write = (error.startswith("MCP call failed: RuntimeError: MCP tools/call ")
+                       and " teardown; " in error and "verify its effect before re-invoking" in error)
+    if (uncertain_write or payload.get("outcome_uncertain") is True
+            or error.startswith(("MCP call interrupted: ", "Tool execution cancelled. "))):
+        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if tool_name.startswith("browser_") and payload.get("code") == "human_has_control" and error.startswith("A human took over"):
+        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if error.startswith(("MCP call failed: TimeoutError:", "MCP call failed: MCPError: Request 'tools/call' timed out",
+                         "browser-use exec timed out after ", "CDP call timed out after ",
+                         "CDP call via supervisor failed: TimeoutError:")):
+        return f"TIMED OUT, {_EFFECT_UNKNOWN}"
+    return None
+
+
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
+    for i in tools:
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body, original.get("effect_disposition"))
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
 
 
 def terminal_stub(args: dict, content: str, line_count: int) -> str:
@@ -98,6 +242,8 @@ _JSON_ENVELOPE_TOOLS = frozenset({"terminal", "execute_code"})
 # Head and tail kept from an unread tool result that the pressure pass must still demote. Large enough to
 # carry the shape of the output (headers, the first rows, the final error), small enough to fit the tail share.
 _UNREAD_STUB_EXCERPT_CHARS = 600
+# Opens the note an excerpt stub appends after its one-line summary; the generated summary ends here.
+_UNREAD_NOTE_SEP = " — the full output was demoted unread"
 
 
 def tool_output_text(tool_name: str, content: str) -> str:
@@ -111,7 +257,7 @@ def tool_output_text(tool_name: str, content: str) -> str:
         return content
     try:
         parsed = json.loads(content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return content
     if not isinstance(parsed, dict):
         return content
@@ -119,24 +265,44 @@ def tool_output_text(tool_name: str, content: str) -> str:
     return "\n".join(parts) if parts else content
 
 
-def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
+def unread_excerpt_stub(tool_name: str, tool_args: str, content: str, disposition: str | None = None) -> str:
     """Stub for an unread tool result that must still give way (it alone exceeds the tail's hard share).
 
     A one-line summary leaves the model unable to tell what it lost, so it re-runs the call — side effects
     included — or answers blind. Keep the beginning and the end of the output and say how to page the rest,
     the same way the compaction stub points at session history (#137105)."""
-    summary = _cc()._summarize_tool_result(tool_name, tool_args, content)
+    summary = _cc()._summarize_tool_result(tool_name, tool_args, content, disposition)
     output_text = tool_output_text(tool_name, content)
     if len(output_text) <= _UNREAD_STUB_EXCERPT_CHARS * 2:
         return summary
     head = output_text[:_UNREAD_STUB_EXCERPT_CHARS]
     tail = output_text[-_UNREAD_STUB_EXCERPT_CHARS:]
     return (
-        f"{summary} — the full output was demoted unread; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
+        f"{summary}{_UNREAD_NOTE_SEP}; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
         f"{_UNREAD_STUB_EXCERPT_CHARS:,} chars follow. Re-read the rest from the source (or page it with a "
         f"narrower command) rather than re-running this call."
         f"\n--- begin excerpt ---\n{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
     )
+
+
+def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], text: str) -> str:
+    """Static-fallback Completed-Actions line for one dropped tool row, summarized from the whole
+    (redacted) result: eliding a JSON envelope first broke it, so a long refusal or failure lost its
+    marker and read as a call that ran. A row the prune already shortened (marked
+    unread excerpt, or a ``[``-led stub naming its archived original; a JSON envelope merely quoting a
+    pointer is still parsed) keeps its own generated summary: re-summarizing it turned a recorded outcome
+    into "ran ... -> exit ?". Only that summary line is kept, never the excerpt of output after it."""
+    cc = _cc()
+    content = msg.get("content")
+    if isinstance(content, str) and (
+        is_unread_excerpt(msg) or is_outcome_stub(content) or (content.startswith("[") and has_archive_pointer(content))
+    ):
+        # A blocked multiline command can put its verdict after a newline.
+        summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
+        return cc._compact_fallback_turn(summary)
+    raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
+    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or "", msg.get("effect_disposition")))
+
 
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""
@@ -385,7 +551,7 @@ class ProactivePruneMixin:
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
             and not cc._is_protected_skill_row(tool_name, tool_args, protected_skills)
-            and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content)) < len(content)
+            and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content, msg.get("effect_disposition"))) < len(content)
         ):
             result[idx] = {**msg, "content": excerpt}
             mark_unread_excerpt(result[idx])

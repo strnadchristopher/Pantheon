@@ -44,8 +44,8 @@ it.each([
 })
 
 it.each([
-  ['/backup export', 'backup', 'Run `hermes profile export [name] -o <file>` in a terminal.'],
-  ['/worktree new', 'worktree', 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).'],
+  ['/backup export', 'backup', 'Run `pantheon profile export [name] -o <file>` in a terminal.'],
+  ['/worktree new', 'worktree', 'Start in a fresh worktree with `pantheon -w`, or use the classic CLI (`pantheon --cli`).'],
   ['/palette', 'palette', 'Type / to search commands (the composer completes and filters them).']
 ])('%s names the refusal and what to use instead (T10)', async (cmd, name, hint) => {
   const request = vi.fn(async (method: string) => {

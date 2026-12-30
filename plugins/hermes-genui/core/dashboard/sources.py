@@ -36,6 +36,7 @@ memory = _load("hermes_genui_assistant_memory_dash", "assistant", "memory.py")
 demo = _load("hermes_genui_assistant_demo_dash", "assistant", "demo.py")
 track = _load("hermes_genui_assistant_track_dash", "assistant", "track.py")
 live = _load("hermes_genui_live_cache", "live", "cache.py")
+common = _load("hermes_genui_blocks_common_dash", "..", "blocks", "common.py")
 pages_store = _load("hermes_genui_pages_store_dash", "pages", "store.py")
 pages_layout = _load("hermes_genui_pages_layout_dash", "pages", "layout.py")
 pages_refresh = _load("hermes_genui_pages_refresh_dash", "pages", "refresh.py")
@@ -89,16 +90,12 @@ def _amount(text: object) -> float:
         return 0.0
 
 
-AT_REFERENCE = re.compile(r"@\w[\w-]*:|@(?:diff|staged)\b")  # the same rule as blocks/common.py
-
-
 def _safe(text: object) -> str | None:
     """Text a tap may put in the message box, or None when Hermes would act on it itself (a /command, !shell or an
     @-reference), as the blocks' own check refuses: "Pay Xfinity" → kept; "/reset" → None."""
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str) or not text.strip() or common.acts_before_the_model(text):
         return None
-    value = text.strip()
-    return None if value[:1] in ("/", "@", "!") or AT_REFERENCE.search(value) else value
+    return text.strip()
 
 
 def _real_day(text: object) -> str | None:
@@ -409,7 +406,7 @@ def _get(key: str, interval: float, fetch, deadline: float = 3.0) -> dict:
 
 def system(section: dict, ctx: Context) -> list[dict]:
     parts = section.get("show") or ["cpu", "ram", "disk", "gpu"]
-    v = _get("system", live.feeds.INTERVALS["system"], lambda: live.feeds.system({"feed": "system"}))
+    v = _get("system", live.feeds.INTERVALS["system"], live.feeds.system)
     gb = 2 ** 30
     items = []
     if "cpu" in parts:
@@ -453,7 +450,7 @@ def stock(section: dict, ctx: Context) -> list[dict]:
 
 
 def tasks(section: dict, ctx: Context) -> list[dict]:
-    jobs = live.feeds.tasks({"feed": "tasks"}, ctx.home)["jobs"]
+    jobs = live.feeds.tasks(ctx.home)["jobs"]
     if not jobs:
         return []
     def when(iso):

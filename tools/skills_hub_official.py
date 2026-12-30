@@ -157,7 +157,7 @@ class OptionalSkillSource(SkillSource):
 
     def _fetch_from_live_repo(self, rel: str) -> Optional[SkillBundle]:
         """Fetch an optional skill straight from the live default branch. Local installs lag
-        ``main``; rather than demanding ``hermes update`` first, resolve against the live repo.
+        ``main``; rather than demanding ``pantheon update`` first, resolve against the live repo.
         ``rel`` is ``category/skill`` (used verbatim) or a bare skill name (located via the repo tree)."""
         parts = _clean_rel_parts(rel.strip("/"))
         if parts is None:
@@ -403,9 +403,13 @@ class HermesIndexSource(SkillSource):
 
     @staticmethod
     def _to_meta(entry: dict) -> SkillMeta:
+        source, identifier = entry.get("source", "hermes-index"), entry.get("identifier", "")
+        if source == "clawhub" and identifier and "/" not in identifier:
+            # Only the full identifier installs from ClawHub; the row's bare slug is a short name.
+            identifier = f"clawhub/{identifier}"
         return SkillMeta(
             name=entry.get("name", ""), description=entry.get("description", ""),
-            source=entry.get("source", "hermes-index"), identifier=entry.get("identifier", ""),
+            source=source, identifier=identifier,
             trust_level=entry.get("trust_level", "community"), repo=entry.get("repo"), path=entry.get("path"),
             tags=entry.get("tags", []), extra=entry.get("extra", {}),
         )

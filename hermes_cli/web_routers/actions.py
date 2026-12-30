@@ -144,7 +144,7 @@ def _durable_completed_update_action_id(lines: list[str]) -> Optional[str]:
     last_start = last_completed = -1
     completed_action_id: Optional[str] = None
     for index, line in enumerate(lines):
-        if line.startswith("=== hermes update started "):
+        if line.startswith("=== hermes update started "):  # cli-name: allow -- update.log marker
             last_start = index
         match = _UPDATE_ACTION_COMPLETED_RE.fullmatch(line.strip())
         if match:
@@ -174,7 +174,7 @@ def _persisted_action_id(log_dir: Path, name: str) -> Optional[str]:
 
 @router.post("/api/gateway/restart")
 async def restart_gateway(profile: Optional[str] = None):
-    """Kick off a ``hermes gateway restart --interrupt`` in the background: the user-commanded force
+    """Kick off a ``pantheon gateway restart --interrupt`` in the background: the user-commanded force
     path that supersedes a drain (D6, 19b26244046), so live sessions do not refuse it."""
     with http_failure("Failed to spawn gateway restart", 500, "Failed to restart gateway"):
         proc, _reused = _spawn_gateway_restart(profile, interrupt=True)
@@ -191,7 +191,7 @@ async def gateway_migrate_plan():
 
 @router.post("/api/gateway/migrate")
 async def gateway_migrate():
-    """Run ``hermes gateway migrate --multiplex --yes`` detached; the CLI re-runs the preflight and
+    """Run ``pantheon gateway migrate --multiplex --yes`` detached; the CLI re-runs the preflight and
     refuses (exit 1 into the action log) when blocked, so the UI should gate on the plan first."""
     from hermes_cli.web_server_gateway import _spawn_hermes_action
     with http_failure("Failed to spawn gateway migrate", 500, "Failed to start gateway migration"):
@@ -199,7 +199,7 @@ async def gateway_migrate():
     return {"ok": True, "pid": proc.pid, "name": "gateway-migrate"}
 
 
-# ``hermes gateway migrate --backends`` (old dashboard/serve -> the gateway's Webapp): same gate as above.
+# ``pantheon gateway migrate --backends`` (old dashboard/serve -> the gateway's Webapp): same gate as above.
 from hermes_cli.web_routers import backend_migration as _backend_migration
 
 router.include_router(_backend_migration.router)
@@ -261,7 +261,7 @@ def _update_refused(error: str, message: str, update_command: str) -> dict[str, 
 
 @status_router.get("/api/hermes/update/active-work")
 async def get_update_active_work():
-    """Active work units that would hold an in-place ``hermes update`` pause."""
+    """Active work units that would hold an in-place ``pantheon update`` pause."""
     from hermes_cli.web_routers.update_wait import collect_update_active_work
 
     active_work = await asyncio.to_thread(collect_update_active_work)
@@ -311,7 +311,7 @@ def _finalize_observed_update_exit(action_id: str, log_path: Path, tail_lines: O
 
 @router.post("/api/hermes/update")
 async def update_hermes(request: Request):
-    """Kick off ``hermes update`` or escalate an already-waiting update when ``escalate: true``."""
+    """Kick off ``pantheon update`` or escalate an already-waiting update when ``escalate: true``."""
     body = await _read_json_dict(request)
     force = body.get("force") is True
     escalate = body.get("escalate") is True
@@ -379,7 +379,7 @@ async def update_hermes(request: Request):
                     )
             action_id = secrets.token_hex(16)
             subcommand = ["update", "--force"] if force else ["update"]
-            with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
+            with http_failure("Failed to spawn pantheon update", 500, "Failed to start update"):
                 proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
             payload: dict[str, Any] = {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}
             if force:
@@ -403,7 +403,7 @@ async def update_hermes(request: Request):
 
 @router.post("/api/hermes/update/cancel")
 async def cancel_hermes_update(request: Request):
-    """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
+    """Cancel an in-flight ``pantheon update`` through the atomic pre-commit cancel gate."""
     from hermes_cli.update_cancel_gate import CancelGateError, clear_gate, record_cancelled_action
     from hermes_cli.web_routers.update_wait import append_cancel_log, claim_action_cancel
 
@@ -479,6 +479,7 @@ async def check_fork_runtime_update(channel: Literal["stable", "beta"], stage: b
 class ForkRuntimeUpdateRequest(BaseModel):
     channel: Literal["stable", "beta"]
     build: str
+    force: bool = False
 
 
 @router.post("/api/hermes/fork-runtime/stage")
@@ -493,12 +494,36 @@ async def stage_fork_runtime(request: ForkRuntimeUpdateRequest):
 async def update_fork_runtime(request: ForkRuntimeUpdateRequest):
     """Cut the backend's user services over to the staged Pantheon release (Update backend).
 
-    Refuses while turns are active (``waiting``). The detached job stops and restarts this
+    Refuses while turns are active (``waiting``), unless ``force``: a person confirmed that running
+    threads may be stopped, and the update continues them afterwards. The detached job stops and restarts this
     backend; the desktop reconnects and reads its result from the check's ``job``.
     """
     from hermes_cli.fork_runtime_update import start_update
 
-    return await asyncio.to_thread(start_update, request.channel, request.build)
+    return await asyncio.to_thread(start_update, request.channel, request.build, request.force)
+
+
+class BackendRestartRequest(BaseModel):
+    latest: bool = False
+
+
+@router.post("/api/hermes/fork-runtime/restart")
+async def restart_fork_runtime(request: BackendRestartRequest):
+    """Restart the backend now, or with ``latest`` switch it to the newest staged release.
+
+    One action for both. ``action`` says which happened, ``before`` is the running commit and ``build`` what it
+    comes back on. Running threads are cut and continued either way. Nothing newer staged: a plain restart.
+    """
+    from hermes_cli.fork_runtime_update import running_commit, start_switch
+
+    if request.latest:
+        switch = await asyncio.to_thread(start_switch)
+        if not switch.pop("current", False):
+            return {"action": "switch", **switch}
+    before = await asyncio.to_thread(running_commit)
+    with http_failure("Failed to spawn gateway restart", 500, "Failed to restart gateway"):
+        _spawn_gateway_restart(None, interrupt=True)
+    return {"ok": True, "action": "restart", "before": before, "build": before}
 
 
 @router.get("/api/hermes/update/check")
@@ -653,7 +678,7 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     action_log_tail: list[str] = tail
     update_receipt_summary = action_receipt_summary = None
     if name == "hermes-update":
-        # ``hermes update`` mirrors to the ROOT home's update.log (main_dashboard), never this
+        # ``pantheon update`` mirrors to the ROOT home's update.log (main_dashboard), never this
         # dashboard's profile home: read it where it is written.
         from hermes_cli.logs import log_file_path
 
@@ -784,11 +809,11 @@ def _read_latest_receipt() -> Optional[dict[str, Any]]:
 
 def _latest_update_receipt_summary(action_id: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Compact summary of dashboard action ``action_id``'s receipt when one exists, else of the
-    latest receipt (written by EVERY ``hermes update`` run, incl. refused/failed), or None; never
+    latest receipt (written by EVERY ``pantheon update`` run, incl. refused/failed), or None; never
     raises. Steps/skips stay in the full endpoint. ``action_id`` names the writer so a client
     never credits another action's run.
 
-    Phase-1 bullet 3 (#91277): the receipt (written by EVERY ``hermes update`` run since #91283, including
+    Phase-1 bullet 3 (#91277): the receipt (written by EVERY ``pantheon update`` run since #91283, including
     refused and failed ones, with a ``latest.json`` pointer) is the durable success signal the Desktop and
     dashboard should read instead of inferring outcomes from liveness probes across the update's stop/start
     gap (#81193, #87359).
@@ -828,5 +853,5 @@ async def get_update_receipt():
     """
     receipt = _read_latest_receipt()
     if not receipt:
-        raise HTTPException(status_code=404, detail="No update receipt found (no `hermes update` run recorded).")
+        raise HTTPException(status_code=404, detail="No update receipt found (no `pantheon update` run recorded).")
     return {"receipt": receipt, "summary": _latest_update_receipt_summary()}

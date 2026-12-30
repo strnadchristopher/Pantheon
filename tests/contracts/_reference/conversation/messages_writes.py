@@ -214,6 +214,33 @@ class MessageWritesMixin(MessageBase):
             self._write_guards(scope, session_id, reject_live=("turn",))
             return MessageId(insert_rows(self._ns(scope), self._created(scope, session_id), [message], keep_reasoning=True)[0].id)
 
+    def _attempt_request(self, session_id: SessionId, message_uid: str) -> Optional[_StoredRow]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        if transcript is None:
+            return None
+        return next((r for r in reversed(transcript.active())
+                     if r.message.role == "assistant" and r.message.message_uid == message_uid), None)
+
+    def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
+                            attempt_uid: str, turn_lease_holder: str) -> bool:
+        if not all((message_uid, call_id, call_uid, attempt_uid, turn_lease_holder)):
+            return False
+        scope = self._backend.scope
+        with self._write_transaction(scope):
+            self._write_guards(scope, session_id, turn_lease_holder=turn_lease_holder, insert=False)
+            row = self._attempt_request(session_id, message_uid)
+            if row is None or (row.message.tool_call_uids or {}).get(call_id) != call_uid:
+                return False
+            attempts = row.tool_attempts.setdefault(call_uid, set())
+            if attempt_uid in attempts:
+                return False
+            attempts.add(attempt_uid)
+            return True
+
+    def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
+        row = self._attempt_request(session_id, message_uid)
+        return {} if row is None else {uid: len(attempts) for uid, attempts in row.tool_attempts.items()}
+
     def append_delegation_delivery(self, session_id: SessionId, delivery: DelegationDelivery) -> MessageId:
         scope = self._backend.scope
         delegation_id, notice = delivery.identity
@@ -328,6 +355,20 @@ class MessageWritesMixin(MessageBase):
                 self._bump_transcript_revision(scope, session_id)
                 return True
         return False
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *,
+                                       display_kind: Optional[str],
+                                       display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        scope = self._backend.scope
+        row = self._active_row(scope, session_id, message_id)
+        if row is None or not (display_kind or display_metadata):
+            return False
+        merged = _merge_patch(row.message.display_metadata or {}, display_metadata or {})
+        stored = _payload(replace(row.message, display_metadata=merged or None))
+        row.message = replace(row.message, display_kind=display_kind or row.message.display_kind,
+                              display_metadata=stored.display_metadata)
+        self._bump_transcript_revision(scope, session_id)
+        return True
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:
         scope = self._backend.scope

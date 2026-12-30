@@ -15,6 +15,11 @@ LONG = "Use when cutting, publishing, or abandoning a hermes-agent release and i
 
 
 @pytest.fixture(autouse=True)
+def _no_plugin_skills(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.PluginManager.list_plugin_skill_metadata", lambda self, *a, **k: [])
+
+
+@pytest.fixture(autouse=True)
 def _fresh_cache():
     clear_skills_system_prompt_cache(clear_snapshot=True)
     yield

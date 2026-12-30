@@ -375,25 +375,6 @@ impl Element for EditorElement {
                     ghost.takeable
                 });
             }
-            if layout.height > bounds.size.height {
-                let thumb_height = (bounds.size.height
-                    * (f32::from(bounds.size.height) / f32::from(layout.height)))
-                .max(px(18.));
-                let max_scroll = layout.height - bounds.size.height;
-                let fraction = f32::from(layout.scroll) / f32::from(max_scroll);
-                let thumb_top = bounds.top() + (bounds.size.height - thumb_height) * fraction;
-                window.paint_quad(quad(
-                    Bounds::new(
-                        point(bounds.right() - px(3.), thumb_top),
-                        size(px(2.), thumb_height),
-                    ),
-                    px(1.),
-                    muted.opacity(0.35),
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::Solid,
-                ));
-            }
         });
         if shows_caret {
             window.paint_quad(fill(painted_caret, accent));

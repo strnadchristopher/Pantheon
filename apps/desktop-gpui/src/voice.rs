@@ -22,18 +22,15 @@ pub enum EngineChoice {
     #[default]
     Gpt,
     ChatGpt,
-    /// GPT-Live billed to the gateway profile's Nous credits through the Nous tool gateway.
-    Nous,
     ElevenLabs,
     Grok,
     Gemini,
 }
 
 impl EngineChoice {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Gpt,
         Self::ChatGpt,
-        Self::Nous,
         Self::ElevenLabs,
         Self::Grok,
         Self::Gemini,
@@ -47,7 +44,6 @@ impl EngineChoice {
         match self {
             Self::Gpt => "gpt-live",
             Self::ChatGpt => "chatgpt-live",
-            Self::Nous => "nous-live",
             Self::ElevenLabs => "elevenlabs-live",
             Self::Grok => "grok-live",
             Self::Gemini => "gemini-live",
@@ -58,7 +54,6 @@ impl EngineChoice {
         match self {
             Self::Gpt => "GPT-Live API",
             Self::ChatGpt => "ChatGPT plan",
-            Self::Nous => "Nous credits",
             Self::ElevenLabs => "ElevenLabs",
             Self::Grok => "Grok",
             Self::Gemini => "Gemini",
@@ -73,9 +68,6 @@ impl EngineChoice {
             Self::ChatGpt => {
                 "OpenAI receives the audio and text. This uses the gateway profile’s ChatGPT subscription allowance only."
             }
-            Self::Nous => {
-                "OpenAI receives the audio and text through the Nous tool gateway. Usage is billed per second to the gateway profile’s Nous credits."
-            }
             Self::ElevenLabs => {
                 "ElevenLabs receives the audio and text. This uses the gateway profile’s ElevenLabs account and its plan or usage billing."
             }
@@ -89,7 +81,7 @@ impl EngineChoice {
     }
 
     pub fn uses_gpt_live(self) -> bool {
-        matches!(self, Self::Gpt | Self::ChatGpt | Self::Nous)
+        matches!(self, Self::Gpt | Self::ChatGpt)
     }
 
     /// What the consent panel says this call bills. Grok can run on the SuperGrok plan when
@@ -109,8 +101,6 @@ impl EngineChoice {
 pub enum Billing {
     Subscription,
     ApiKey,
-    /// GPT-Live only: the Nous credits through the Nous tool gateway.
-    Nous,
 }
 
 impl Billing {
@@ -118,7 +108,6 @@ impl Billing {
         match self {
             Self::Subscription => "subscription",
             Self::ApiKey => "api_key",
-            Self::Nous => "nous",
         }
     }
 
@@ -126,7 +115,6 @@ impl Billing {
         match value? {
             "subscription" => Some(Self::Subscription),
             "api_key" => Some(Self::ApiKey),
-            "nous" => Some(Self::Nous),
             _ => None,
         }
     }
@@ -459,7 +447,7 @@ impl Conversation {
         if !matches!(intent, Intent::Replay | Intent::Status) {
             return None;
         }
-        let (start, end) = speech.finalized()?;
+        let (start, end) = speech.range()?;
         let last = self
             .fragments
             .iter()
@@ -473,14 +461,23 @@ impl Conversation {
     }
 
     /// What the voice said since `start` on the input timeline (its reply to words said then),
-    /// and whether it has been quiet long enough for that reply to be over.
+    /// and whether it has been quiet long enough for that reply to be over. The rest of a
+    /// sentence it was already saying when they were said is not a reply to them.
     pub fn voice_reply(&self, start: u64, now: Instant) -> (String, bool) {
-        let mut parts: Vec<_> = self
-            .fragments
-            .iter()
-            .filter(|item| !item.user && item.start >= start)
-            .collect();
+        let mut parts: Vec<_> = self.fragments.iter().filter(|item| !item.user).collect();
         parts.sort_by_key(|item| (item.start, item.end));
+        let mut replying = parts.partition_point(|item| item.start < start);
+        while replying > 0
+            && replying < parts.len()
+            && !ends_sentence(&parts[replying - 1].text)
+            && parts[replying]
+                .start
+                .saturating_sub(parts[replying - 1].end)
+                <= END_MS.into()
+        {
+            replying += 1;
+        }
+        parts.drain(..replying);
         let reply: String = parts
             .into_iter()
             .flat_map(|item| item.text.chars())
@@ -491,13 +488,23 @@ impl Conversation {
         (reply.trim().to_owned(), quiet)
     }
 
+    /// The user talked over the voice: it was speaking when words began at `start`.
+    pub fn talked_over(&self, start: u64) -> bool {
+        self.fragments.iter().any(|item| {
+            !item.user
+                && item.start < start
+                && item.end.saturating_add(END_MS.into()) > start
+                && !ends_sentence(&item.text)
+        })
+    }
+
     pub fn consume(&mut self, speech: &Speech) {
-        self.consumed = speech.finalized().map(|(_, end)| end);
+        self.consumed = speech.range().map(|(_, end)| end);
     }
 
     pub fn settling(&self, now: Instant) -> bool {
         self.last_input
-            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(1500))
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(SETTLE_MS))
     }
 
     pub fn superseded(&self, offset: u64, speech: &Speech) -> bool {
@@ -509,7 +516,21 @@ impl Conversation {
     }
 
     pub fn utterance(&self, offset: Option<u64>, speech: &Speech, now: Instant) -> Option<String> {
-        let (start, end) = speech.finalized()?;
+        if self.last_input.is_none() || self.settling(now) {
+            return None;
+        }
+        self.said(offset, speech)
+    }
+
+    /// A finished utterance that only says to stop. It acts without waiting for the deltas to
+    /// settle: they already cover everything that was said.
+    pub fn stop_said(&self, speech: &Speech) -> Option<String> {
+        self.said(None, speech)
+            .filter(|text| intent(text) == Intent::Cancel)
+    }
+
+    fn said(&self, offset: Option<u64>, speech: &Speech) -> Option<String> {
+        let (start, end) = speech.range()?;
         if offset.is_some_and(|offset| {
             offset < start
                 || offset > speech.uploaded + u64::from(FRAME_MS)
@@ -518,8 +539,6 @@ impl Conversation {
             .consumed
             .max(self.discarded_through)
             .is_some_and(|floor| floor > start)
-            || self.last_input.is_none()
-            || self.settling(now)
         {
             return None;
         }
@@ -570,6 +589,10 @@ impl Conversation {
         }
         lines.join("\n")
     }
+}
+
+pub(super) fn ends_sentence(text: &str) -> bool {
+    text.trim_end().ends_with(['.', '?', '!', '…'])
 }
 
 fn bounded_name(name: &str) -> String {
@@ -658,6 +681,9 @@ const BARGE_MS: u32 = 200;
 pub const BARGE_PREROLL_FRAMES: usize = (BARGE_MS as usize / FRAME_MS as usize) + 2;
 /// This much quiet ends it.
 const END_MS: u32 = 700;
+/// Transcript deltas have stopped arriving after this. `Speech::covered_by` is what proves the
+/// words are complete; this only lets the punctuation and a late hand-off catch up.
+const SETTLE_MS: u64 = 600;
 
 /// Track voiced ranges on the same 24 kHz PCM timeline sent to this socket.
 #[derive(Default)]
@@ -724,10 +750,6 @@ impl Speech {
 
     /// The finished utterance's span on the upload timeline, when there is one.
     pub fn range(&self) -> Option<(u64, u64)> {
-        self.finalized()
-    }
-
-    fn finalized(&self) -> Option<(u64, u64)> {
         (self.ended && !self.incomplete).then_some(())?;
         Some((self.voiced.first()?.0, self.voiced.last()?.1))
     }
@@ -883,7 +905,6 @@ impl Downsampler {
     }
 }
 
-/// The playback queue: samples at the device rate, flushable at once.
 const ECHO_RATE: u32 = 8_000;
 const ECHO_HISTORY: usize = (ECHO_RATE / 4) as usize;
 const ECHO_DECIMATION: usize = (UPLOAD_RATE / ECHO_RATE) as usize;
@@ -963,6 +984,7 @@ impl EchoReference {
     }
 }
 
+/// The playback queue: samples at the device rate, flushable at once.
 #[derive(Debug, Default)]
 pub struct Playback {
     queue: VecDeque<f32>,
@@ -1071,7 +1093,7 @@ pub fn failure_notice(reason: &str, key: Option<&str>, engine: EngineChoice) -> 
         return failure_label(reason).to_owned();
     }
     let vendor = match engine {
-        EngineChoice::Gpt | EngineChoice::ChatGpt | EngineChoice::Nous => "OpenAI",
+        EngineChoice::Gpt | EngineChoice::ChatGpt => "OpenAI",
         EngineChoice::ElevenLabs => "ElevenLabs",
         EngineChoice::Grok => "xAI",
         EngineChoice::Gemini => "Gemini",
@@ -1098,18 +1120,6 @@ pub fn failure_label(reason: &str) -> &'static str {
             "Settings → Voice sets this provider to the other account. Change it there or pick the other provider."
         }
         "unsupported_engine" => "This gateway does not support the selected voice provider.",
-        // GPT-Live on Nous credits: why the Nous tool gateway refused, and the way out. Out of
-        // credits arrives as "allowance".
-        "nous_refused_403" => {
-            "Live voice on Nous credits needs a paid Nous subscription or purchased credits. Upgrade your Nous plan or pick another provider."
-        }
-        "nous_refused_429" => {
-            "Your Nous account has too many live calls open. Hang up another live call and try again."
-        }
-        "nous_refused_401" => {
-            "Nous refused the sign-in. Sign in to Nous again (hermes auth add nous)."
-        }
-        "nous_refused" => "The Nous tool gateway refused the live call. Try again in a moment.",
         "custom_origin" => "Native GPT-Live requires the OpenAI endpoint in the gateway profile.",
         "unauthorized" => "The gateway refused voice for this chat.",
         "disconnected" | "gateway_closed" => {
@@ -1118,7 +1128,8 @@ pub fn failure_label(reason: &str) -> &'static str {
         "provider_error" => {
             "The selected voice provider could not continue. Check the gateway profile and try again."
         }
-        _ => "Voice ended. Start again to reconnect.",
+        "backlog" => "The gateway got too busy and the call dropped. Want to reconnect?",
+        _ => "The voice call dropped. Want to reconnect?",
     }
 }
 
@@ -1246,7 +1257,7 @@ mod tests {
             correction,
         );
         assert_eq!(
-            conversation.take_utterance(160, &speech, correction + Duration::from_secs(1)),
+            conversation.take_utterance(160, &speech, correction + Duration::from_millis(500)),
             None
         );
         let settled = correction + Duration::from_secs(2);
@@ -1274,6 +1285,32 @@ mod tests {
             conversation.take_utterance(1320, &speech, later).as_deref(),
             Some("Later")
         );
+    }
+
+    #[test]
+    fn stop_acts_before_the_transcript_settles_and_only_when_it_is_all_that_was_said() {
+        let now = Instant::now();
+        for (text, end, stops) in [
+            ("Stop.", 200, true),
+            ("Stop the music.", 200, false),
+            // The rest of the sentence is spoken but not transcribed yet.
+            ("Stop", 100, false),
+        ] {
+            let mut conversation = Conversation::default();
+            let mut speech = Speech::default();
+            for _ in 0..10 {
+                speech.upload(&[10000; FRAME_SAMPLES], false);
+            }
+            conversation.transcript(&json!({"start_ms":0,"end_ms":end,"delta":text}), true, now);
+            assert_eq!(conversation.stop_said(&speech), None, "still speaking");
+            for _ in 0..35 {
+                speech.upload(&[0; FRAME_SAMPLES], false);
+            }
+            assert_eq!(conversation.utterance(None, &speech, now), None);
+            assert_eq!(conversation.stop_said(&speech).is_some(), stops, "{text}");
+            conversation.consume(&speech);
+            assert_eq!(conversation.stop_said(&speech), None, "acts once");
+        }
     }
 
     #[test]
@@ -1463,6 +1500,19 @@ mod tests {
             judge_undelegated("", true, UNDELEGATED_WAIT),
             Undelegated::Voice
         );
+        // Talked over: the end of the sentence the voice was already saying answers nothing.
+        let mut conversation = Conversation::default();
+        for (start, end, text, user) in [
+            (0, 900, "The decisions that", false),
+            (700, 1000, "Open", true),
+            (900, 1200, " need you.", false),
+            (1000, 1500, " YouTube", true),
+        ] {
+            let message = json!({"start_ms":start,"end_ms":end,"delta":text});
+            conversation.transcript(&message, user, now);
+        }
+        assert!(conversation.talked_over(700));
+        assert_eq!(conversation.voice_reply(700, later).0, "");
         // The recorded GTA take: "Mm." after half a request is listening, not an answer.
         assert_eq!(
             judge_undelegated("Mm.", true, Duration::from_secs(1)),

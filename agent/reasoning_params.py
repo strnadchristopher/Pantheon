@@ -217,7 +217,7 @@ class ReasoningParamsMixin:
             logging.getLogger("run_agent").warning(
                 "Agent configuration for model.reasoning_echo could not be loaded (%s); "
                 "using the default reasoning echo setting. Check the active Hermes Python "
-                "environment and dependencies; run 'hermes config check' after "
+                "environment and dependencies; run 'pantheon config check' after "
                 "configuration imports work again.",
                 type(exc).__name__,
             )
@@ -245,23 +245,6 @@ class ReasoningParamsMixin:
     _copy_reasoning_content_for_api = _forward("agent.agent_runtime_helpers", "copy_reasoning_content_for_api")
 
     _reapply_reasoning_echo_for_provider = _forward("agent.agent_runtime_helpers", "reapply_reasoning_echo_for_provider")
-
-    @staticmethod
-    def _sanitize_tool_calls_for_strict_api(api_msg: dict, model: str | None = None, *, base_url: str | None = None,
-                                            provider: str | None = None) -> dict:
-        """Strip Codex Responses fields from tool_calls for strict Chat Completions APIs (Mistral, Fireworks
-        400/422 on unknown fields). ``extra_content`` (Gemini thought_signature) is kept only on Gemini routes
-        (model family, Gemini host or provider). Builds new dicts so the internal history keeps the Codex
-        fields for a later fallback."""
-        tool_calls = api_msg.get("tool_calls")
-        if not isinstance(tool_calls, list):
-            return api_msg
-        from agent.transports.chat_completions import _model_consumes_thought_signature, RESPONSES_TOOL_CALL_FIELDS
-        keep_signature = _model_consumes_thought_signature(model, base_url, provider)
-        strip = RESPONSES_TOOL_CALL_FIELDS if keep_signature else RESPONSES_TOOL_CALL_FIELDS | {"extra_content"}
-        api_msg["tool_calls"] = [{k: v for k, v in tc.items() if k not in strip} if isinstance(tc, dict) else tc
-                                 for tc in tool_calls]
-        return api_msg
 
     _sanitize_tool_call_arguments = _forward_static("agent.agent_runtime_helpers", "sanitize_tool_call_arguments")
 

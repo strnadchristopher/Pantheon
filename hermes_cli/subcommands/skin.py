@@ -1,4 +1,4 @@
-"""``hermes skin`` subcommand parser."""
+"""``pantheon skin`` subcommand parser."""
 
 from __future__ import annotations
 

@@ -94,6 +94,36 @@ def test_append_completion_note_is_once_per_admission_over_the_lineage(backend, 
     assert repo.read_transcript(CHILD) == ()
 
 
+def test_tool_attempts_belong_to_one_active_request_and_require_its_turn_lease(backend, scope_a):
+    require_capability(backend, "transactional_claims")
+    store = backend.open(scope_a)
+    repo = store.messages
+    request = msg("", 1, "assistant", tool_calls=(CALL,), message_uid="req", tool_call_uids={"call-1": "uid"})
+    for sid in (S, OTHER):
+        store.sessions.create(NewSession(session_id=sid, source="cli"))
+        repo.append_batch(sid, [request])
+    assert store.coordination.try_acquire_turn_lease(session_id=S, holder="turn", ttl_seconds=300.0)
+
+    def start(attempt="first", uid="uid", holder="turn"):
+        return repo.record_tool_attempt(S, message_uid="req", call_id="call-1", call_uid=uid,
+                                        attempt_uid=attempt, turn_lease_holder=holder)
+
+    with pytest.raises(TurnLeaseLost):
+        start(holder="stale")
+    assert not start(uid="other")
+    assert not start(holder="")
+    assert repo.tool_attempt_counts(S, "req") == {}
+    assert start() and not start()
+    assert start("second")
+    assert repo.tool_attempt_counts(S, "req") == {"uid": 2}
+    assert repo.tool_attempt_counts(OTHER, "req") == {}
+    assert repo.tool_attempt_counts(S, "different") == {}
+    assert len(repo.read_transcript(S)) == 1
+    repo.clear_transcript(S)
+    assert not start("third")
+    assert repo.tool_attempt_counts(S, "req") == {}
+
+
 def test_append_completion_note_refuses_a_new_note_under_a_live_turn(backend, scope_a):
     store_a = backend.open(scope_a)
     require_capability(backend, "transactional_claims")
@@ -344,6 +374,30 @@ def test_terminal_tool_call_payloads_streams_terminal_calls_since_a_time(backend
     # CONTRACT: each payload comes with its row's session, so a caller can pair a call with its own session's result.
     assert [(sid, [call["id"] for call in json.loads(p)]) for sid, p in payloads] == [(S, ["call-1"]), (OTHER, ["other"])]
     assert list(store_b.messages.terminal_tool_call_payloads(since_ts=0.0)) == []
+
+
+def test_artifact_rows_streams_deliveries_after_a_row_in_order(backend, scope_a, scope_b):
+    store_a = backend.open(scope_a)
+    store_b = backend.open(scope_b)
+    store_a.sessions.create(NewSession(session_id=S, source="cli"))
+    store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
+    repo = store_a.messages
+    preview = {**CALL, "function": {"name": "desktop_preview", "arguments": "{}"}}
+    repo.append(S, msg("MEDIA:/old.png", 0, "assistant"))
+    first = next(iter(repo.artifact_rows(after=0))).id
+    repo.append(OTHER, msg("Here:\nMEDIA:/a.png", 5, "assistant"))
+    repo.append(S, msg("MEDIA:/typed-by-the-user.png", 6, "user"))
+    repo.append(S, msg("", 7, "assistant", tool_calls=(preview,)))
+    repo.append(S, msg("", 8, "assistant", tool_calls=(CALL,)))
+    repo.append(S, msg('{"image": "/g.png"}', 9, "tool", tool_call_id="g", tool_name="image_generate"))
+    repo.append(S, msg("MEDIA:/printed.png", 10, "tool", tool_call_id="t", tool_name="terminal"))
+    repo.append(S, msg('::preview{file="/w.html"}', 11, "assistant"))
+    # CONTRACT: rows come in id order across sessions, so the last id read is where the next read starts.
+    rows = list(repo.artifact_rows(after=first))
+    assert [(row.session_id, row.role, row.tool_name, row.at) for row in rows] == [
+        (OTHER, "assistant", None, ts(5)), (S, "assistant", None, ts(7)), (S, "tool", "image_generate", ts(9)), (S, "assistant", None, ts(11))]
+    assert json.loads(rows[1].tool_calls)[0]["function"]["name"] == "desktop_preview"
+    assert list(repo.artifact_rows(after=rows[-1].id)) == [] and list(store_b.messages.artifact_rows(after=0)) == []
 
 
 def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backend, scope_a, scope_b):

@@ -44,7 +44,7 @@ DELEGATION_DEFAULTS = {
     "child_timeout_seconds": 0,
     # Subagent effort: "ultra" | "max" | "xhigh" | "high" | "medium" | "low" | "minimal" | "none" (empty = inherit)
     "reasoning_effort": "",
-    # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
+    # Max children running at once; more queue, up to 5x this (running + queued), then are refused. Floor 1.
     "max_concurrent_children": 10,
     "prefix_stagger_seconds": 0,  # max s siblings wait for the 1st child's 1st chunk (not a stagger); 0 = off
     # Background fan-outs return as ONE message when the whole call finishes. true = each task
@@ -54,7 +54,7 @@ DELEGATION_DEFAULTS = {
     # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
     "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
     "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says
-    # Total subagents a finite one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited.
+    # Total subagents a finite one-shot run (pantheon chat -q / --oneshot) may spawn; 0 = unlimited.
     # Each child re-pays a cold system prompt and re-explores the repo, and one-shot spawns are mostly
     # "review my own work" rather than parallel work (agent/oneshot_footprint.py).
     "oneshot_max_children": 2,

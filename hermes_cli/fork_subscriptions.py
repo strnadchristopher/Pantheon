@@ -21,7 +21,10 @@ from agent.account_usage import _codex_snapshot_identity, _fetch_codex_account_u
 from agent.credential_pool_plugin import external_process_discovery_login
 from agent.credential_sources import adopt_external_logins_enabled
 from agent.memory_provider import spawn_context_thread
-from agent.reasoning_effort import catalog_reasoning_efforts, explicit_route_efforts, codex_supported_efforts
+from agent.reasoning_effort import (
+    DEEPSEEK_V4_EFFORTS, catalog_reasoning_efforts, codex_supported_efforts, explicit_route_efforts,
+)
+from hermes_cli.auth import resolve_api_key_provider_credentials
 from hermes_cli.auth_codex import (
     _codex_access_token_is_expiring,
     _import_codex_cli_tokens,
@@ -46,10 +49,14 @@ ANTIGRAVITY = "antigravity-cli"
 SWITCHBOARD = "fork-switchboard"
 AUTO = "fork-auto"
 OPENAI_ROUTE = "fork-openai"
+# Pay-per-token API key (DEEPSEEK_API_KEY), not a subscription: a manual pick only. It has no quota
+# row, so Auto and the usage-limit switch never spend it.
+DEEPSEEK = "deepseek"
+DEEPSEEK_ROUTE = "fork-deepseek"
 DIRECTSDK = "claude-subscription-directsdk-experimental"
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 SOL = "gpt-6.2-sol"
-ROUTES = (*CLAUDE_SEATS, OPENAI_ROUTE, SWITCHBOARD)
+ROUTES = (*CLAUDE_SEATS, OPENAI_ROUTE, DEEPSEEK_ROUTE, SWITCHBOARD)
 # Quota rows are listed in this order (Claude Max first).
 LABELS = {PRIMARY_SEAT: "Claude Max", CODEX: "OpenAI", "claude-1": "Claude 1", "claude-2": "Claude 2",
           ANTIGRAVITY: "Antigravity CLI"}
@@ -294,6 +301,12 @@ def pinned_runtime(provider: str, config: dict, model: str) -> dict | None:
         creds = _codex(bound, read_only=False)
         load_account_metadata(creds["api_key"], creds["base_url"])
         return {"provider": "openai-codex", "requested_provider": provider, "api_mode": "codex_responses",
+                "api_key": creds["api_key"], "base_url": creds["base_url"]}
+    if provider == DEEPSEEK_ROUTE:
+        creds = resolve_api_key_provider_credentials(DEEPSEEK)
+        if not creds["api_key"]:
+            raise ValueError("Add DEEPSEEK_API_KEY to use DeepSeek")
+        return {"provider": DEEPSEEK, "requested_provider": provider, "api_mode": "chat_completions",
                 "api_key": creds["api_key"], "base_url": creds["base_url"]}
     controls = (_local_models(bound) or {}).get(model)
     if controls is None:
@@ -590,6 +603,18 @@ def _codex_catalog(bound: Bindings) -> tuple[list[str] | None, dict]:
     return models, efforts
 
 
+def _deepseek_models() -> list[str] | None:
+    """The key's live models; [] without a key, so the picker shows DeepSeek only when it can run."""
+    creds = resolve_api_key_provider_credentials(DEEPSEEK)
+    if not creds["api_key"]:
+        return []
+    profile = get_provider_profile(DEEPSEEK)
+    if profile is None:
+        return None
+    live = profile.fetch_models(api_key=creds["api_key"], base_url=creds["base_url"])
+    return CuratedFallbackModels(profile.fallback_models) if live is None else list(live)
+
+
 def _claude_capability(config: dict, route: str, model: str) -> dict:
     from agent.models_dev import exact_model_entry
     from agent.anthropic_adapter import _thinking_kwargs
@@ -623,12 +648,14 @@ def _capability(levels) -> dict:
 
 
 def _discover_catalog(bound: Bindings) -> tuple[dict[str, list[str] | None], dict, dict | None]:
-    with ThreadPoolExecutor(max_workers=len(CLAUDE_SEATS) + 2) as pool:
+    with ThreadPoolExecutor(max_workers=len(CLAUDE_SEATS) + 3) as pool:
         claude = [pool.submit(copy_context().run, _claude_models, seat) for seat in bound.claude]
         codex = pool.submit(copy_context().run, _codex_catalog, bound)
+        deepseek = pool.submit(copy_context().run, _deepseek_models)
         local = pool.submit(copy_context().run, _local_models, bound)
         models = {slug: future.result() for slug, future in zip(CLAUDE_SEATS, claude)}
         models[OPENAI_ROUTE], efforts = codex.result()
+        models[DEEPSEEK_ROUTE] = deepseek.result()
         return models, efforts, local.result()
 
 
@@ -686,12 +713,13 @@ def _cached_catalog(bound: Bindings, *, refresh: bool, non_blocking: bool) -> Ca
             _spawn_swr_refresh(cache_key, discover)
 
     rows = {key: entry for key, entry in _mapping(snapshot.get("rows")).items()
-            if key in (*CLAUDE_SEATS, OPENAI_ROUTE) and _cache_entry_valid(entry, fingerprint)}
+            if key in (*CLAUDE_SEATS, OPENAI_ROUTE, DEEPSEEK_ROUTE) and _cache_entry_valid(entry, fingerprint)}
     models = {key: entry["models"] for key, entry in rows.items()}
     verified = snapshot.get("verified")
     bound_routes = {key for key, seat in zip(CLAUDE_SEATS, bound.claude) if seat is not None}
     if bound.openai_sha256:
         bound_routes.add(OPENAI_ROUTE)
+    bound_routes.add(DEEPSEEK_ROUTE)  # bound by its key: without one it lists no models
     verified_models = {key: ids for key, ids in models.items()
                        if key in bound_routes and isinstance(verified, list) and key in verified
                        and not rows[key].get("fallback")}
@@ -724,8 +752,15 @@ def catalog(config, provider="", model="", *, refresh=False, non_blocking=False)
                 caps[model_id] = _capability(codex_supported_efforts(base) if levels is None else levels)
         else:
             caps = {model_id: _claude_capability(config, slug, model_id) for model_id in ids}
-        rows.append({"slug": slug, "name": LABELS[CODEX if slug == OPENAI_ROUTE else slug],
-                     "models": ids, "capabilities": caps})
+        row = {"slug": slug, "name": LABELS[CODEX if slug == OPENAI_ROUTE else slug], "models": ids, "capabilities": caps}
+        if slug in CLAUDE_SEATS:
+            from hermes_cli.seat_capability import unavailable_models
+            row["unavailable_models"] = unavailable_models(slug, ids)  # learned refusals: the picker skips them
+        rows.append(row)
+    if ids := models.get(DEEPSEEK_ROUTE):
+        rows.append({"slug": DEEPSEEK_ROUTE, "name": "DeepSeek", "models": ids, "capabilities": {
+            model_id: _capability(explicit_route_efforts(DEEPSEEK_ROUTE, model_id, config=config)
+                                  or ("none", *DEEPSEEK_V4_EFFORTS)) for model_id in ids}})
     if local:
         rows.append({"slug": SWITCHBOARD, "name": "Local Inference (Archie)", "models": list(local),
                      "capabilities": {model_id: {

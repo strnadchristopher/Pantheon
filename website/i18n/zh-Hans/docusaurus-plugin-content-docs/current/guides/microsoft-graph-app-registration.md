@@ -140,8 +140,8 @@ chmod 600 ~/.hermes/.env
 Graph 身份验证冒烟测试随官方目录插件 [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) 提供。安装该插件后，强制获取一次令牌：
 
 ```bash
-hermes plugins install teams-pipeline --enable
-hermes teams-pipeline token-health --force-refresh
+pantheon plugins install teams-pipeline --enable
+pantheon teams-pipeline token-health --force-refresh
 ```
 
 成功执行后将打印一个 JSON 健康状态，其中 `last_refresh_succeeded: true`，并包含 `access_token_length`，`expires_in_seconds` 值接近 3600。失败时 `last_refresh_succeeded` 为 `false`，`refresh_error` 中附带 Azure 错误码——最常见的错误如下：
@@ -159,7 +159,7 @@ Azure 客户端密钥有固定的过期时间。在密钥过期前：
 
 1. 在步骤 2 中创建第二个客户端密钥，不要删除第一个。
 2. 用新值更新 `~/.hermes/.env` 中的 `MSGRAPH_CLIENT_SECRET`。
-3. 重启 gateway 以使新密钥生效：`hermes gateway restart`。
+3. 重启 gateway 以使新密钥生效：`pantheon gateway restart`。
 4. 使用上述冒烟测试进行验证。
 5. 在 Azure 门户中删除旧密钥。
 

@@ -178,11 +178,11 @@ def test_running_discovery_and_wire_budget_survive_invalid_and_offline_feeds(
         reset_hermes_home_override(token)
 
 
-def test_nous_public_api_requires_explicit_selection_and_never_redeems_legacy_client(
+def test_nous_public_api_requires_explicit_selection(
     monkeypatch,
 ):
-    from hermes_cli import auth_nous, runtime_provider
-    from hermes_cli.auth_constants import AuthError, DEFAULT_NOUS_CLIENT_ID
+    from hermes_cli import runtime_provider
+    from hermes_cli.auth_constants import AuthError
 
     monkeypatch.setattr(
         "agent.secret_scope.get_secret",
@@ -201,5 +201,3 @@ def test_nous_public_api_requires_explicit_selection_and_never_redeems_legacy_cl
     assert (route["api_mode"], route["api_key"]) == ("chat_completions", "fixture-key")
     with pytest.raises(AuthError, match="Select Nous explicitly"):
         list(runtime_provider._ladder_rungs("auto", None, None, MODEL))
-    with pytest.raises(AuthError, match="independent Nous OAuth"):
-        auth_nous.refresh_nous_oauth_from_state({"client_id": DEFAULT_NOUS_CLIENT_ID})

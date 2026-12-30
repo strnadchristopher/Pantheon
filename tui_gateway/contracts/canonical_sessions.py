@@ -13,6 +13,7 @@ from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
                         SessionInventoryFields)
 from .registry import canonical_method, event
+from .usage_hold import UsageHold
 
 
 class CanonicalSessionParams(ProfileParams):
@@ -118,8 +119,11 @@ class CanonicalPendingAdmission(AdmissionStatus):
     client: CanonicalClientLabel | None = None
     automation: bool | None = None
     #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
+    #: ``agent_message``: another project agent wrote it (server-side only).
     #: ``oracle_handoff``: Oracle sent it to a Project Manager on the user's behalf (server-side only).
-    display_kind: Literal['hidden', 'oracle_handoff'] | None = None
+    display_kind: Literal['hidden', 'oracle_handoff', 'agent_message'] | None = None
+    # Which of the main agent's two views the input belongs to. Absent from an owner that predates it.
+    audience: Literal['main', 'conclave'] | None = None
 
 
 class CanonicalPendingPrompt(Result):
@@ -133,6 +137,22 @@ class CanonicalPendingPrompt(Result):
     question: str | None = None
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
+    timeout_s: int | None = None
+    # In a snapshot: the seconds of ``timeout_s`` still left when it was read.
+    remaining_s: int | None = None
+    # An approval's gate may say what it touches (full paths) and, in a few words, why it asks.
+    targets: list[str] | None = None
+    why: str | None = None
+
+
+class CanonicalMissedApproval(Result):
+    """An approval that ran out with nobody answering; settle it with ``approval.missed``."""
+    prompt_id: str
+    at: float
+    command: str | None = None
+    description: str | None = None
+    targets: list[str] | None = None
+    why: str | None = None
     timeout_s: int | None = None
 
 
@@ -183,6 +203,9 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     # The session's own project (``session.set_project`` / detection). ``project`` above is the folder
     # project its cwd falls in, a different thing.
     session_project: SessionProjectBadge | None = None
+    # The agent who owns this project thread, or this Project Manager's own name.
+    agent_name: str | None = None
+    manager_name: str | None = None
 
 
 class CanonicalSnapshot(Result):
@@ -209,8 +232,11 @@ class CanonicalSnapshot(Result):
     # A person's Stop holds the queued rows (``session.interrupt hold_queue``). Absent from an owner
     # that predates the hold, whose clients must not send ``hold_queue``.
     queue_held: bool | None = None
+    # The open usage hold, or null; absent from an owner without the ``usage_hold`` feature.
+    usage_hold: UsageHold | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
+    missed_approval: CanonicalMissedApproval | None = None
     # The open ``manage_connections`` card, so a resume restores it while the tool waits.
     pending_connection: ConnectionRequestPayload | None = None
     # The session's todo snapshot (its transcript's newest todo result); null when it has none.
@@ -232,7 +258,7 @@ class CanonicalListParams(ProfileParams):
     title: str | None = None
     include_hidden: bool = False
     # Only conversations of this folder, judged on each conversation's first row by the classic CLI's
-    # ``hermes -c`` rule (``persistence.conversation.sessions.workspace_key``): its git repo root equals this, or
+    # ``pantheon -c`` rule (``persistence.conversation.sessions.workspace_key``): its git repo root equals this, or
     # (no root recorded) its cwd is this folder or under it. Pass the caller's repo root (else its cwd).
     workspace: str | None = None
     # Each row also carries the picker fields below (off by default: a live-list poll does not pay for them).
@@ -279,6 +305,8 @@ class CanonicalSessionListRow(Result):
     # shared ``last_read_at`` watermark). Absent from an owner that predates them.
     project: SessionProjectBadge | None = None
     project_manager: str | None = None
+    # The agent who owns this project thread; never part of ``title``.
+    agent_name: str | None = None
     unread: bool | None = None
     # The one line a row shows under its title (G3, ``gateway/session_latest.py``): while a turn runs,
     # its newest action ("Editing workspace.rs"); otherwise the newest user or assistant message. Plain
@@ -339,6 +367,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # titler input only, never model input.
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # ``conclave``: written in Home's Conclave view (``conclave-v1``); the turn and its reply stay there.
+    audience: Literal['main', 'conclave'] | None = None
     # Classic CLI per-turn inputs, committed per admission (``cli_turn_v1``): who wrote the turn
     # (memory attribution only), the model-facing text when it differs from the persisted ``text``
     # (voice prefix, model-switch / skills-reload notes) and a one-turn ``/model --once`` override.
@@ -412,7 +442,10 @@ class CanonicalSteerParams(CanonicalCorrectionParams):
     reaches the running agent as text only, so when the turn takes the text the owner also admits that
     text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated
     when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer
-    the turn does not take queues nothing: the client keeps its attachments."""
+    the turn does not take queues nothing: the client keeps its attachments.
+
+    ``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries
+    ``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md)."""
 
     attachments: list[CanonicalAttachment] | None = None
     submission_id: str | None = None
@@ -430,6 +463,9 @@ class CanonicalCorrectionAck(Result):
     # as the queued admission ``admission_id``; they reach the model when this turn finishes.
     attachments_queued: bool | None = None
     admission_id: str | None = None
+    # durable-steer-v1: the saved steer joined the running turn, or is queued and runs next (it may
+    # still join this turn if its agent was being built).
+    disposition: Literal['steered', 'next_turn'] | None = None
 
 
 class CanonicalCorrectionResult(RootModel):
@@ -616,6 +652,9 @@ class ActiveChatsResult(Result):
     revision: int
     # Newest first; picker rows, each with ``active_since``.
     sessions: list[CanonicalSessionListRow]
+    # Chats a person closed on any client and nobody opened since: a client showing one closes it.
+    # Chats that left the list by being archived or deleted are not named. Absent on older gateways.
+    closed: list[str] = []
 
 
 class ActiveChatAddResult(ActiveChatsResult):
@@ -643,6 +682,8 @@ class ActiveChatsChangedPayload(Payload):
 
     revision: int
     sessions: list[CanonicalSessionListRow]
+    # As in ``ActiveChatsResult``.
+    closed: list[str] = []
     # The profile the list belongs to: a host-scoped socket also hears its sibling profiles.
     profile_id: str
     profile: str | None = None
@@ -671,6 +712,9 @@ class RetryWithParams(ProfileParams):
     model: str | None = None
     # Idempotency key: a repeat answers the admission already made (``replayed: true``).
     request_id: str
+    # A held cold send (error_surface.kind compaction_held): ``send`` sends it uncompacted, ``compact``
+    # tries compacting again. The chat keeps its route; ``route`` names it.
+    cold_compaction: Literal["send", "compact"] | None = None
 
 
 class RetryWithResult(Result):
@@ -693,9 +737,11 @@ class RoutinesSnapshotParams(ProfileParams):
 
 class RoutinesSnapshotResult(Result):
     """``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and
-    ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and
+    ``needs_you: {kind: failed|review|approval|question|ask, reason, at, session_id?} | null``), ``items`` and
     ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,
-    ``last_result``, ``why``, ``history``, …)."""
+    ``last_result``, ``why``, ``history``, …). With ``routine_repair``: ``name`` is the plain title,
+    ``slug`` the internal name, ``about`` one line, ``repair`` the self-repair card, and an ``ask`` need
+    carries ``subject``, ``body``, ``key``, ``actions`` and ``note``."""
 
     model_config = Result.model_config | {"extra": "allow"}
     routines: list[dict[str, JsonValue]]
@@ -704,10 +750,21 @@ class RoutinesSnapshotResult(Result):
 
 
 class RoutinesActionParams(ProfileParams):
-    # pause, resume, run, edit (value: the new schedule), keep, notify, lifetime, dismiss, care, budget, undo.
+    # pause, resume, run, edit (value: the new schedule), keep, notify, lifetime, dismiss, care, budget, undo;
+    # with routine_repair: repair (on | off | now) and ask (value: the ask's key, marks it done).
     action: str
     id: str
     value: str | None = None
+
+
+class RoutineChatParams(ProfileParams):
+    # A routine row's id.
+    id: str
+
+
+class RoutineChatResult(Result):
+    session_id: str
+    created: bool
 
 
 class ClientPresenceParams(ProfileParams):
@@ -719,26 +776,54 @@ class ClientPresenceResult(Result):
     foreground: bool
 
 
+class PushRegisterParams(ProfileParams):
+    # The APNs device token in lowercase hex, and which Apple service issued it (a development build: sandbox).
+    token: str
+    environment: Literal['sandbox', 'production']
+
+
+class PushUnregisterParams(ProfileParams):
+    token: str
+
+
+class PushRegisterResult(Result):
+    # False when this gateway has no APNs key: the app keeps to its own local notifications.
+    registered: bool
+
+
 class RoutineNeedsYouPayload(Payload):
     """A routine newly needs the person (pushed once per need to every socket of the profile)."""
 
     routine_id: str
+    # The notification's title and text: plain words (``cron/plain_notice.py``).
     name: str
-    kind: Literal['failed', 'review', 'approval', 'question']
+    kind: Literal['failed', 'review', 'approval', 'question', 'ask']
     reason: str
     at: str | float | None = None
     session_id: str | None = None
     needs_you_count: int
+    # routine_repair: the routine's plain title, the notice as subject + body, and an ask's key and buttons.
+    title: str | None = None
+    subject: str | None = None
+    body: str | None = None
+    key: str | None = None
+    actions: list[dict[str, JsonValue]] = []
 
 
 canonical_method('routines.snapshot', params=RoutinesSnapshotParams, result=RoutinesSnapshotResult,
                  doc="Everything a Routines list and detail need in one read, with live needs-you state.")
 canonical_method('routines.action', params=RoutinesActionParams, result=RoutinesSnapshotResult,
                  doc="Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot.")
+canonical_method('routines.chat.resolve', params=RoutineChatParams, result=RoutineChatResult,
+                 doc="The routine's own ongoing chat, created on first use. Never listed as a chat; open it from the routine.")
 canonical_method('client.presence', params=ClientPresenceParams, result=ClientPresenceResult,
                  doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
+canonical_method('push.register', params=PushRegisterParams, result=PushRegisterResult,
+                 doc="Send this iPhone routine alerts through Apple push, also while the app is closed.")
+canonical_method('push.unregister', params=PushUnregisterParams, result=PushRegisterResult,
+                 doc="Stop sending this iPhone routine alerts (sign-out).")
 event("routines.needs_you", RoutineNeedsYouPayload,
-      doc="A routine newly needs the person (failed, a review, an approval or a question); refetch routines.")
+      doc="A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines.")
 
 
 class VoiceLiveDefaultParams(ProfileParams):
@@ -746,7 +831,7 @@ class VoiceLiveDefaultParams(ProfileParams):
 
 
 class VoiceLiveDefaultResult(Result):
-    # The engine one click tries first (chatgpt-live, gpt-live, grok-live, gemini-live, elevenlabs-live, nous-live).
+    # The engine one click tries first (chatgpt-live, gpt-live, grok-live, gemini-live, elevenlabs-live).
     engine: str
     label: str
     # settings (voice.chat_mode pins it), last_used (the last call that started), or default.

@@ -89,7 +89,7 @@ def _committed_checkout(tmp_path, monkeypatch):
 def test_completed_tree_discharges_only_a_marker_older_than_its_stamp(
         tmp_path, monkeypatch, completion_tail, marker_age, owed):
     """Fresh install under a preserved home (#123314): a marker armed before the stamp
-    owes no rebuild of the same SHA. One armed after it (a same-commit `hermes update`
+    owes no rebuild of the same SHA. One armed after it (a same-commit `pantheon update`
     that failed or was killed) is newer debt and the launch still finishes it."""
     import pm
 
@@ -146,7 +146,7 @@ def test_adoption_stamp_never_discharges_an_owed_tail(tmp_path, monkeypatch, com
 
 @pytest.mark.parametrize("argv", [["--version"], ["-V"], ["--help"], ["-p", "work", "-h"]])
 def test_metadata_query_never_waits_on_source_completion(tmp_path, monkeypatch, argv):
-    """`hermes --version` offline must answer from the tree, not run a network-bound sync."""
+    """`pantheon --version` offline must answer from the tree, not run a network-bound sync."""
     import pm
 
     root = _self_checkout(tmp_path, monkeypatch)
@@ -172,12 +172,12 @@ def test_failed_completion_tail_is_retried_without_rebuilding_dependencies(tmp_p
 
     monkeypatch.setattr(pm, "sync_venv", sync)
     completion_tail.exit_code = 1
-    with pytest.raises(RuntimeError, match="run `hermes update`"):
+    with pytest.raises(RuntimeError, match="run `pantheon update`"):
         venv_sync.prepare_launch(root, [])
     assert len(syncs) == 1 and len(completion_tail) == 1
     assert pm.venv_is_current()
 
-    with pytest.raises(RuntimeError, match="run `hermes update`"):
+    with pytest.raises(RuntimeError, match="run `pantheon update`"):
         venv_sync.prepare_launch(root, [])
     assert len(syncs) == 1, "current dependencies were rebuilt for a tail retry"
     assert len(completion_tail) == 2
@@ -511,7 +511,7 @@ def test_gateway_status_skips_pending_source_update_completion(tmp_path, monkeyp
 
     assert venv_sync.prepare_launch(root, ["gateway", "status"]) is None
     assert completion_tail == []
-    assert pending.is_file(), "a status query must leave the update tail for `hermes gateway restart`"
+    assert pending.is_file(), "a status query must leave the update tail for `pantheon gateway restart`"
 
 
 @pytest.mark.parametrize("marker,value,owed_by_cli", [
@@ -527,7 +527,7 @@ def test_supervised_launch_leaves_a_pending_tail_to_the_cli(
 
     systemd/launchd/s6 restart the gateway under a policy; with a marker that never
     clears, each boot would rebuild the completion environment until the disk fills.
-    The obligation stays with `hermes update`. An off value (`0`/`false`) is not a
+    The obligation stays with `pantheon update`. An off value (`0`/`false`) is not a
     supervised launch and still repays the tail.
     """
     import pm
@@ -548,7 +548,7 @@ def test_supervised_launch_leaves_a_pending_tail_to_the_cli(
         assert completion_tail == []
         assert pending.is_file(), "a supervised child discharged an obligation the CLI still owes"
         out, err = capsys.readouterr()
-        assert out == "" and err.count("run `hermes update`") == 1
+        assert out == "" and err.count("run `pantheon update`") == 1
     else:
         assert len(completion_tail) == 1
         assert not pending.is_file()
@@ -634,7 +634,7 @@ def test_a_tail_killed_with_its_launch_still_spends_the_retry_budget(tmp_path, m
 
     assert started[0] == "1", "the tail ran before its attempt was on record"
     assert len(started) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, "killed tails re-entered past the cap"
-    assert pending.is_file(), "the owed tail is left for `hermes update`, never dropped"
+    assert pending.is_file(), "the owed tail is left for `pantheon update`, never dropped"
     assert "could not be finished automatically" in capsys.readouterr().err
 
 
@@ -674,7 +674,7 @@ def test_failed_tail_is_charged_once_and_backs_off_from_its_failure(tmp_path, mo
     os.utime(record, (1.0, 1.0))
     completion_tail.exit_code = 1
 
-    with pytest.raises(RuntimeError, match="run `hermes update`"):
+    with pytest.raises(RuntimeError, match="run `pantheon update`"):
         venv_sync.prepare_launch(root, [])
     assert record.read_text(encoding="utf-8-sig").strip() == "2"
     assert time.time() - record.stat().st_mtime < 60

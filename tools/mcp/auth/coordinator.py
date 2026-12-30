@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 
 import anyio
 
+from agent.redaction.cut import hidden_head
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
@@ -67,7 +68,7 @@ def request_authorization() -> Generator[None, None, None]:
 
 @contextmanager
 def interactive_login() -> Generator[None, None, None]:
-    """The login mode of every interactive MCP sign-in: ``hermes mcp login``, the dashboard's
+    """The login mode of every interactive MCP sign-in: ``pantheon mcp login``, the dashboard's
     ``/api/mcp/{name}/oauth/start`` worker and the Desktop/TUI gateway's ``mcp.oauth.*`` sessions.
     The user is present (no TTY needed) and the sign-in starts even on a server that never
     challenges; one seam, so no surface can drift back to waiting for a 401 (#89412)."""
@@ -456,7 +457,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         if (getattr(self, "_hermes_oauth_flow", "browser") == "device"
                 or ("urn:ietf:params:oauth:grant-type:device_code" in grants and "authorization_code" not in grants)):
             raise OAuthNonInteractiveError(
-                "MCP device authorization requires `hermes mcp login <server> --flow device`; "
+                "MCP device authorization requires `pantheon mcp login <server> --flow device`; "
                 "background reconnects cannot start a device login")
         self._hermes_pin_configured_scope()
         self._tolerate_missing_iss_for_known_server()
@@ -796,8 +797,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         if not (200 <= response.status_code < 300):
-            excerpt = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())[:200]
-            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {_sanitize_error(excerpt)}".rstrip(": "))
+            excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
+            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         from mcp.client.auth.utils import handle_token_response_scopes  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         try:
@@ -854,7 +855,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
         Returns True only when disk holds a pair that is BOTH different from
         the one we just failed with AND still live. That is the signature of
-        a writer outside the fence (an interactive ``hermes mcp login`` or a
+        a writer outside the fence (an interactive ``pantheon mcp login`` or a
         pre-fence Hermes) having rotated the grant between our read and our
         POST -- a recoverable race, not a dead credential.
 
@@ -1022,7 +1023,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             f"server advertises no registration_endpoint), so the SDK's fallback would POST {expected} and fail "
             "(Google's hosted Gmail/Drive MCP servers and similar providers return 404 for it). Create an OAuth "
             "client for this provider and add it under config.yaml mcp_servers.<name>.oauth (client_id, "
-            f"client_secret), then run `hermes mcp login {name}`."
+            f"client_secret), then run `pantheon mcp login {name}`."
         )
 
     async def _drive_sdk_auth_flow(self, request):
@@ -1163,7 +1164,7 @@ class MCPOAuthManager:
         if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
             raise OAuthNonInteractiveError(
                 f"MCP OAuth for '{server_name}': non-interactive environment and no cached tokens found. "
-                f"Run `hermes mcp login {server_name}` interactively first to complete initial authorization."
+                f"Run `pantheon mcp login {server_name}` interactively first to complete initial authorization."
             )
         return _HERMES_PROVIDER_CLS(
             server_name=server_name,

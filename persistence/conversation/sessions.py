@@ -35,6 +35,7 @@ __all__ = [
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
+    "PROVIDER_OUTAGE_PREFIX",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -141,6 +142,10 @@ LOCAL_CHAT_PREFIX = "local-"
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
+
+#: State-meta key prefix of a chat's provider-outage records (``agent/provider_outage_budget.py``): prefix, session id,
+#: ``:``, then a colon-free route digest. A session delete drops the chat's records.
+PROVIDER_OUTAGE_PREFIX = "provider_outage:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
 
@@ -523,7 +528,7 @@ class SessionQuery:
     include_hidden: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
-    #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
+    #: Only rows in this workspace (``pantheon -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
     require_user_message: bool = False
     #: In LAST_ACTIVE order, also match an indexed phrase in visible user/assistant content on the compression chain.
@@ -1129,6 +1134,10 @@ class SessionRepository(Protocol):
 
     def get(self, session_id: SessionId) -> Optional[SessionRecord]:
         """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals."""
+        ...
+
+    def runtime_counters(self, session_id: SessionId) -> Optional[tuple[int, int]]:
+        """``(runtime_revision, runtime_generation)`` of the row, ``None`` without one. Reads no other column and waits for no usage writer: what a caller on the event loop uses instead of :meth:`get`."""
         ...
 
     def owns_session(self, session_id: SessionId) -> bool:

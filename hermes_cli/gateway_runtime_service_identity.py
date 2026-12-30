@@ -107,7 +107,7 @@ def _launch_module(argv: list[str], *, legacy: bool = True) -> tuple[str, list[s
 
 def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -> None:
     """``wrapped``: a launcher wrapper (the osascript Local Network wrapper) was already stripped, so
-    only this root's installer forms count: no legacy ``python -m``, and a ``hermes`` launcher must be
+    only this root's installer forms count: no legacy ``python -m``, and a ``pantheon`` launcher must be
     one this root's installer writes (``_own_store_launcher``). The stderr-timestamp wrapper holds its inner
     ``hermes`` to the same rule. A bare unwrapped ``hermes`` keeps verifying by name, as older
     systemd/schtasks/launchd definitions persisted it (binding those is a separate change)."""
@@ -130,7 +130,7 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
         if entry is None or entry[0] != "hermes_cli.main":
             _unverified("the Python command is not this install's -m hermes_cli.main")
         args = entry[1]
-    elif (executable in {"hermes", "hermes.exe"} and (not own_launcher_only or _own_store_launcher(argv[0]))
+    elif (executable in {"pantheon", "pantheon.exe", "hermes", "hermes.exe"} and (not own_launcher_only or _own_store_launcher(argv[0]))
           or not own_launcher_only and is_own_alias(argv[0])):  # a Store install's sign-in launcher (#154335)
         args = argv[1:]
     else:

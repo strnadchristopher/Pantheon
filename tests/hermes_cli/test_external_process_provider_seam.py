@@ -76,7 +76,7 @@ def test_an_out_of_tree_external_process_provider_resolves_end_to_end(fake_cli, 
 
 
 def test_a_pooled_login_reaches_every_client_of_an_external_process_provider(fake_cli):
-    """`hermes auth add <provider>` rows for an agent CLI: the main runtime keeps its launch command and carries the
+    """`pantheon auth add <provider>` rows for an agent CLI: the main runtime keeps its launch command and carries the
     pool (so a usage limit rotates), and the auxiliary client (titles, compression) gets the same row, not the
     placeholder that makes the CLI fall back to its default login (another account, or none)."""
     from agent.auxiliary_client import resolve_provider_client
@@ -126,13 +126,13 @@ def test_a_pool_whose_every_login_is_out_never_falls_back_to_the_cli_default_log
     assert {e.last_status for e in load_pool("acme-acp").entries()} == {STATUS_DEAD}
     with pytest.raises(AuthError) as signed_out:
         resolve_external_process_provider_credentials("acme-acp")
-    assert signed_out.value.relogin_required and "hermes auth list acme-acp" in str(signed_out.value)
+    assert signed_out.value.relogin_required and "pantheon auth list acme-acp" in str(signed_out.value)
 
 
 def test_a_named_profile_never_borrows_the_root_profiles_agent_cli_logins(fake_cli, tmp_path, monkeypatch):
     """A named profile reads the root's pool for a provider it has no rows for. For an agent CLI that would put the
     root's login ahead of the profile's own (its CLAUDE_CODE_OAUTH_TOKEN or config dir), past the plugin's
-    isolate_profile_logins refusal, and `hermes auth add` in the profile would copy the root's logins into it. Agent-CLI
+    isolate_profile_logins refusal, and `pantheon auth add` in the profile would copy the root's logins into it. Agent-CLI
     pools stay per profile; an API-key provider keeps borrowing."""
     import json
 
@@ -287,7 +287,7 @@ def _two_logins(strategy=None, names=("work", "home")):
 
 
 def test_a_running_session_never_restores_or_picks_a_login_another_process_changed(fake_cli):
-    """A chat holds its pool for hours. A login removed meanwhile (`hermes auth remove`) must not be written back to
+    """A chat holds its pool for hours. A login removed meanwhile (`pantheon auth remove`) must not be written back to
     auth.json by that chat's next rotation, nor served; a login another session benched must not be the retry."""
     import time
 
@@ -298,7 +298,7 @@ def test_a_running_session_never_restores_or_picks_a_login_another_process_chang
     _two_logins()
     chat = resolve_runtime_provider(requested="acme", target_model="acme")
     assert chat["api_key"] == "acme-login:/logins/work"
-    load_pool("acme-acp").remove_index(2)  # `hermes auth remove acme-acp 2` from another terminal
+    load_pool("acme-acp").remove_index(2)  # `pantheon auth remove acme-acp 2` from another terminal
     retry = chat["credential_pool"].mark_exhausted_and_rotate(
         status_code=429, api_key_hint=chat["api_key"], error_context={"reset_at": time.time() + 3000})
     assert retry is None

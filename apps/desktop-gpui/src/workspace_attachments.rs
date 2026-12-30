@@ -140,20 +140,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        tile.next_image += 1;
-        tile.images.push(PastedImage {
-            id: tile.next_image,
-            name,
-            ext: "",
-            bytes: Vec::new(),
-            staged: None,
-            reference: Some(reference),
-            error: None,
-            uploading: false,
-            source: None,
-            preview: None,
-            duration_s: None,
-        });
+        tile.push_reference(name, reference);
         cx.notify();
     }
 
@@ -328,7 +315,9 @@ impl Workspace {
                         }
                     }
                 }
-                let media_without_session = tile.session.is_none()
+                // A send already on its way creates the chat itself.
+                let media_without_session = !tile.is_preparing_send()
+                    && tile.session.is_none()
                     && tile.stored.is_none()
                     && tile
                         .images
@@ -338,13 +327,38 @@ impl Workspace {
                     app.create_tile(key, None, cx);
                 } else {
                     app.read_media_modes(key, cx);
-                    app.stage_attachment(key, None, cx);
+                    app.files_moved(key, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Hold a normal send while a file is still being read or uploaded for the composer.
+    pub(super) fn wait_for_files(&mut self, key: u64, text: &str, typed: bool) -> bool {
+        let Some(tile) = self.tile_mut(key) else {
+            return false;
+        };
+        let waits = tile.is_preparing_send()
+            && (tile.staging || tile.images.iter().any(|image| image.uploading));
+        if waits {
+            tile.send_waits = Some((text.to_owned(), typed));
+        }
+        waits
+    }
+
+    /// A file was read: continue the send that waits for it, or upload it ahead of one.
+    fn files_moved(&mut self, key: u64, cx: &mut Context<Self>) {
+        let waiting = self
+            .tile_mut(key)
+            .and_then(|tile| tile.send_waits.take().filter(|_| tile.is_preparing_send()));
+        if let Some((text, typed)) = waiting {
+            self.submit_text(key, text, typed, cx);
+        } else if !self.stage_attachment(key, None, cx) {
+            self.drain_outbox(key, false, cx);
+        }
     }
 
     pub(super) fn stage_attachment(
@@ -431,6 +445,8 @@ impl Workspace {
             return;
         };
         tile.staging = false;
+        let waiting = tile.send_waits.take().filter(|_| tile.is_preparing_send());
+        let continuation = continuation.or(waiting);
         let Some(image) = tile.images.iter_mut().find(|image| image.id == id) else {
             let sid = tile
                 .session
@@ -449,7 +465,9 @@ impl Workspace {
             if continuation.is_some() {
                 self.fail_optimistic_send(key, false, cx);
             }
-            self.stage_attachment(key, None, cx);
+            if !self.stage_attachment(key, None, cx) {
+                self.drain_outbox(key, false, cx);
+            }
             cx.notify();
             return;
         };
@@ -480,9 +498,14 @@ impl Workspace {
                     }
                 }
             }
+            Err(reason)
+                if hermes_desktop_gpui::delivery::retryable(&reason) && continuation.is_some() =>
+            {
+                self.hold_optimistic_send(key, cx);
+            }
             Err(reason) => {
                 image.error = Some(reason);
-                tile.notice = Some("Attachment upload failed · retry or remove the file".into());
+                tile.notice = Some(hermes_desktop_gpui::busy_attachments::FAILED.into());
                 if let Some(send) = &mut tile.optimistic {
                     send.fail(false);
                 }
@@ -501,7 +524,7 @@ impl Workspace {
         row()
             .flex_wrap()
             .gap(px(6.))
-            .children(tile.images.iter().map(|image| {
+            .children(tile.shown_images().map(|image| {
                 let media = is_media_extension(image.ext);
                 if !media && let Some(preview) = &image.preview {
                     return self.attachment_thumbnail(key, image, preview.clone(), palette, cx);
@@ -624,6 +647,15 @@ impl Workspace {
                 tile.images.retain(|image| image.id != id);
             }
             self.attach_paths(key, vec![path], cx);
+            // Read again under a new id: a message waiting for this file waits for that one.
+            if let Some(tile) = self.tile_mut(key) {
+                let again = tile.next_image;
+                for file in tile.outbox.iter_mut().flat_map(|entry| &mut entry.files) {
+                    if *file == id {
+                        *file = again;
+                    }
+                }
+            }
             return;
         }
         self.stage_attachment(key, None, cx);
@@ -648,6 +680,8 @@ impl Workspace {
         if let Some(detach) = detach {
             self.call(Operation::Detach, detach, cx);
         }
+        // A message that waited for this file goes without it.
+        self.drain_outbox(key, false, cx);
         cx.notify();
     }
 

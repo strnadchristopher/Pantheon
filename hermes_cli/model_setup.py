@@ -1,4 +1,4 @@
-"""Public helpers for a provider plugin's own ``hermes model`` step (``ProviderProfile.model_setup_flow``).
+"""Public helpers for a provider plugin's own ``pantheon model`` step (``ProviderProfile.model_setup_flow``).
 
 Documented in website/docs/developer-guide/model-provider-plugin.md: these are the contract a plugin
 flow calls instead of re-implementing core's config rules.
@@ -19,7 +19,7 @@ def persist_model_selection(model: str, provider: str, *, base_url: str | None =
 
 def note_setup_failure(failure_class: str) -> None:
     """Record why the flow ends without a pick (``"auth"``, ``"no_models"``, ...) for the opt-in
-    provider-setup metric; a no-op outside a tracked ``hermes model`` / setup flow."""
+    provider-setup metric; a no-op outside a tracked ``pantheon model`` / setup flow."""
     from hermes_cli.model_setup_flows_common import _note_setup_failure
 
     _note_setup_failure(failure_class)

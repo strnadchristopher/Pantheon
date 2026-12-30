@@ -240,7 +240,10 @@ def test_unreadable_schema_without_cli_names_the_sqlite3_requirement(
 
     from persistence.sqlite.admin import _lost_and_found as laf
 
-    monkeypatch.setattr(laf, "find_sqlite3_cli", lambda: None)
+    # A real PATH with no sqlite3 on it: a stubbed finder would leave whatever refusal an
+    # earlier lookup recorded (the runner's own old sqlite3, say) to be reported.
+    monkeypatch.setenv("PATH", str(tmp_path / "no-tools"))
+    assert laf.find_sqlite3_cli() is None
     with pytest.raises(SessionRecoverySourceError) as excinfo:
         recover_session_database(
             source,

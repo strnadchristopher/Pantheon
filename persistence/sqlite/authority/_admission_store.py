@@ -16,11 +16,15 @@ from typing import Any, Literal
 
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
-from persistence.authority.admissions import AdmissionStatus, raise_gate, transition_admission
+from persistence.authority.admissions import (
+    AdmissionStatus, merged_wait, raise_gate, transition_admission, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
+from session_rules.turns import STEER_ADMISSIONS_METADATA_KEY
 
+from .._schema import _delete_meta, _meta_row
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._runtime import (
+    WAIT_PREFIX,
     _cancel_queued,
     _admission,
     _epoch,
@@ -47,10 +51,13 @@ __all__ = [
     "admit_session_input",
     "cancel_session_input",
     "claim_session_input",
+    "clear_session_wait",
     "find_session_admission",
     "get_session_admission",
     "latest_session_admission",
     "list_session_admissions",
+    "read_session_wait",
+    "record_session_wait",
     "recover_session_inputs",
     "rehome_queued_inputs",
     "resolve_unknown_session_input",
@@ -156,20 +163,32 @@ def list_session_admissions(holder, *, session_id: str, pending_only: bool = Tru
 _ADMISSION_STATUSES = ('queued', 'started', 'unknown', 'terminal')  # the table's status CHECK
 
 
-def latest_session_admission(holder, *, session_id: str, payload_marker: str) -> dict | None:
-    """The newest admission whose decoded payload holds the top-level key ``payload_marker``, stopping at the first
-    match: a restored lane needs only its latest envelope, not the session's whole history. One newest-first stream
-    per status, merged by ``seq``, so each walks the (target, status, seq) index with no sort."""
-    sql = "SELECT * FROM session_admissions WHERE target_session_id=? AND status=? ORDER BY seq DESC"
+def latest_session_admission(holder, *, session_id: str, payload_marker: str, accept=None) -> dict | None:
+    """The newest admission whose decoded payload holds the top-level key ``payload_marker`` (and passes ``accept``),
+    stopping at the first match: a restored lane needs only its latest envelope, not the session's whole history. One
+    newest-first stream per status, merged by ``seq``, so each walks the (target, status, seq) index with no sort."""
     with holder._read_ctx() as conn:
-        cursors = [conn.execute(sql, (session_id, status)) for status in _ADMISSION_STATUSES]
-        try:
-            rows = heapq.merge(*cursors, key=lambda row: row['seq'], reverse=True)
-            return next((row for row in map(_row, rows)
-                         if isinstance(row['payload'], dict) and payload_marker in row['payload']), None)
-        finally:
-            for cursor in cursors:  # before the connection goes back to the pool
-                cursor.close()
+        return _latest(conn, session_id, payload_marker, accept)
+
+
+def latest_session_admissions(holder, *, session_ids, payload_marker: str) -> dict[str, dict]:
+    """``latest_session_admission`` for many sessions on one read connection; a session without a match is absent."""
+    with holder._read_ctx() as conn:
+        found = {sid: _latest(conn, sid, payload_marker, None) for sid in dict.fromkeys(session_ids)}
+    return {sid: row for sid, row in found.items() if row is not None}
+
+
+def _latest(conn, session_id, payload_marker, accept):
+    sql = "SELECT * FROM session_admissions WHERE target_session_id=? AND status=? ORDER BY seq DESC"
+    cursors = [conn.execute(sql, (session_id, status)) for status in _ADMISSION_STATUSES]
+    try:
+        rows = heapq.merge(*cursors, key=lambda row: row['seq'], reverse=True)
+        return next((row for row in map(_row, rows)
+                     if isinstance(row['payload'], dict) and payload_marker in row['payload']
+                     and (accept is None or accept(row['payload']))), None)
+    finally:
+        for cursor in cursors:  # before the connection goes back to the pool
+            cursor.close()
 
 
 _ANY_HEAD = object()
@@ -213,6 +232,8 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21).
         claimed['transcript_mark'] = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         claimed['queued_owner_epoch'] = row['owner_epoch']
+        # A fresh claim starts with no wait: a returned claim's generation is reused, so its record must not read on.
+        _drop_wait(conn, row['admission_id'])
         return claimed
     return holder._execute_write(write)
 
@@ -244,6 +265,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         conn.execute("UPDATE session_admissions SET status=?,owner_epoch=?,generation=NULL "
                      "WHERE admission_id=? AND status=?", (status, queued_owner_epoch, admission_id, AdmissionStatus.STARTED))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
+        _drop_wait(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
 
@@ -256,12 +278,7 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
         raise AuthorityRefusal('invalid_params')
     def write(conn):
         _epoch(conn, epoch)
-        row = _admission(conn, admission_id)
-        session = _session(conn, row['target_session_id'])
-        if (row['status'] != AdmissionStatus.STARTED or row['owner_epoch'] != epoch
-                or type(generation) is not int or row['generation'] != generation
-                or session['runtime_generation'] != generation):
-            raise AuthorityRefusal('stale_generation')
+        row = _current_claim(conn, epoch, admission_id, generation)
         _retire_admission_workers(conn, row, epoch)
         if boundary is not None:
             close_discarded_turn(holder, conn, row, boundary.notice, replace_after=boundary.replace_after,
@@ -274,10 +291,71 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                          (RESULT_PREFIX + admission_id, _sqlite_text(encoded)))
         status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
         conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?", (status, outcome, admission_id))
+        _drop_wait(conn, admission_id)
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
+
+
+def _current_claim(conn, epoch: int, admission_id: str, generation: int):
+    """The admission row while ``(epoch, generation)`` is its live claim (``settle``'s fence), else ``stale_generation``."""
+    row = _admission(conn, admission_id)
+    session = _session(conn, row['target_session_id'])
+    if (row['status'] != AdmissionStatus.STARTED or row['owner_epoch'] != epoch
+            or type(generation) is not int or row['generation'] != generation
+            or session['runtime_generation'] != generation):
+        raise AuthorityRefusal('stale_generation')
+    return row
+
+
+def _held_wait(conn, admission_id):
+    row = _meta_row(conn, WAIT_PREFIX + admission_id)
+    return None if row is None else json.loads(row[0])
+
+
+def _drop_wait(conn, *admission_ids: str) -> None:
+    _delete_meta(conn, *(WAIT_PREFIX + admission_id for admission_id in admission_ids))
+
+
+def record_session_wait(holder, *, epoch: int, admission_id: str, generation: int,
+                        first_observed_at: float, deadline_at: float):
+    """``AdmissionRepository.record_wait``: evidence beside the claim, under ``settle``'s fence."""
+    first, deadline = wait_values(first_observed_at, deadline_at)
+    def write(conn):
+        _epoch(conn, epoch)
+        row = _current_claim(conn, epoch, admission_id, generation)
+        record = merged_wait(_held_wait(conn, admission_id), epoch=epoch, generation=generation,
+                             first=first, deadline=deadline)
+        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                     (WAIT_PREFIX + admission_id, _json(record)))
+        return wait_view(admission_id, record, row['status'], row['owner_epoch'], row['generation'])
+    # Evidence written from inside the live wait: a busy writer must not hold the turn for the full write budget.
+    return holder._execute_write(write, patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
+
+
+def clear_session_wait(holder, *, epoch: int, admission_id: str, generation: int) -> bool:
+    """``AdmissionRepository.clear_wait``: only the caller's own fence's record goes."""
+    def write(conn):
+        _epoch(conn, epoch)
+        held = _held_wait(conn, admission_id)
+        if held is None or held.get('epoch') != epoch or held.get('generation') != generation:
+            return False
+        _drop_wait(conn, admission_id)
+        return True
+    # Run on every wait exit, Stop included; a record it leaves behind is dropped by settlement.
+    return holder._execute_write(write, patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
+
+
+def read_session_wait(holder, *, admission_id: str):
+    """``AdmissionRepository.wait``: the record read against the row's current claim; writes nothing."""
+    with holder._read_ctx() as conn:
+        held = _held_wait(conn, admission_id)
+        if held is None:
+            return None
+        row = conn.execute('SELECT status, owner_epoch, generation FROM session_admissions WHERE admission_id=?',
+                           (admission_id,)).fetchone()
+        return None if row is None else wait_view(admission_id, held, row[0], row[1], row[2])
 
 
 def cancel_session_input(holder, *, epoch: int, admission_id: str) -> dict:
@@ -367,7 +445,7 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
 def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_id: str,
                                old_targets, new_target: str) -> list[str]:
     """Point a LOCAL owner's still-queued ``principal_id`` automation rows (a Bot Chat's queued
-    ``hermes peer dm`` turns, plugin and completion notices) that name a pre-reset transcript in
+    ``pantheon peer dm`` turns, plugin and completion notices) that name a pre-reset transcript in
     ``old_targets`` at ``new_target``, in one transaction (the compression-exhaustion auto-reset).
     A LOCAL FIFO's owner is its receipt id and survives the reset; only the descriptor's ``target``
     goes stale, and the drain refuses a stale one (``admission_conflict``), pausing the FIFO for
@@ -403,6 +481,23 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
     return holder._execute_write(write)
 
 
+def _recover_steer(conn, admission_id: str, session_id: str) -> None:
+    """A steer handed to a claim that died with its owner: ``steered`` when a saved steer row names it
+    (the turn read it), else queued again in its FIFO place, so a hard kill never loses one."""
+    from ._local import local_physical_target
+    chain = _canonical_chain(conn, local_physical_target(conn, session_id))
+    read = conn.execute(
+        f"""SELECT 1 FROM messages WHERE session_id IN ({','.join('?' * len(chain))}) AND role='user'
+            AND instr(display_metadata, ?) AND instr(display_metadata, ?)""",
+        (*chain, f'"{STEER_ADMISSIONS_METADATA_KEY}"', f'"{admission_id}"')).fetchone()
+    if read is not None:
+        conn.execute("UPDATE session_admissions SET outcome='steered' WHERE admission_id=?", (admission_id,))
+        return
+    status = transition_admission(AdmissionStatus.TERMINAL, AdmissionStatus.QUEUED, outcome=STEERING)
+    conn.execute('UPDATE session_admissions SET status=?,outcome=NULL,owner_epoch=NULL,generation=NULL '
+                 'WHERE admission_id=?', (status, admission_id))
+
+
 def recover_session_inputs(holder, *, epoch: int) -> int:
     """Fence lost work. Coordinator notes can replay: their transcript insert is keyed by admission."""
     def write(conn):
@@ -410,9 +505,9 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children
         retire_stale_children(conn, epoch)
         conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
-        # A steer handed to a lost claim may or may not have reached its agent: never replayed.
-        conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
-                     "AND owner_epoch!=?", (STEERING, epoch))
+        for row in conn.execute("SELECT admission_id,target_session_id FROM session_admissions WHERE status='terminal' "
+                                "AND outcome=? AND owner_epoch!=?", (STEERING, epoch)).fetchall():
+            _recover_steer(conn, row['admission_id'], row['target_session_id'])
         conn.execute(
             """UPDATE session_admissions SET status='queued', owner_epoch=NULL, generation=NULL
                WHERE status='started' AND owner_epoch!=? AND principal_id LIKE 'automation:%'
@@ -428,10 +523,10 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
 
 def _canonical_chain(conn, session_id):
     # Same selector as the store's get_compression_chain, on OUR transaction connection.
-    from ..conversation._store.compression import _CHAIN_STEP_SQL
+    from ..conversation._store.compression import _CHAIN_CAP, _CHAIN_STEP_SQL
     _session(conn, session_id)
     chain = [session_id]
-    for _ in range(100):
+    for _ in range(_CHAIN_CAP):
         child = conn.execute(_CHAIN_STEP_SQL, (chain[-1],)).fetchone()
         if child is None:
             return chain
@@ -451,7 +546,7 @@ def _finish_unknown(holder, conn, row, outcome, notice):
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
-                                  notice=None, _captured=None) -> dict:
+                                  notice=None, _captured=None, owner_settle=False) -> dict:
     """Explicit operator acknowledgement; resolves uncertainty, never requeues it.
 
     The discarded turn's transcript boundary commits in this same write, so the FIFO can never advance past an
@@ -463,7 +558,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
-        if (type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
+        if (not owner_settle and type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
                 and (row['outcome'] == 'interrupted' or conn.execute(
                     'SELECT 1 FROM state_meta WHERE key=?', (RESULT_PREFIX + admission_id,)).fetchone())):
             return _row(row)
@@ -481,5 +576,6 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
         _finish_unknown(holder, conn, row, outcome, None if (
             _captured is not None and row['owner_epoch'] == epoch) else notice)
+        _drop_wait(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

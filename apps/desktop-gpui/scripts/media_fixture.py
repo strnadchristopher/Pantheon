@@ -6,6 +6,25 @@ attachments are written to ``sent-media.json`` beside the quota log for the jour
 """
 import json
 import os
+import struct
+import zlib
+
+# Four flat quadrants (top-left, top-right, bottom-left, bottom-right), so painted
+# pixels can be read back.
+QUADRANTS = ((220, 40, 40), (40, 180, 60), (40, 70, 220), (235, 200, 30))
+
+
+def quadrant_png(width, height):
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows.extend(QUADRANTS[(y >= height // 2) * 2 + (x >= width // 2)])
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
 
 
 def media_enabled():

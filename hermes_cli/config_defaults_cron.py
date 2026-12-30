@@ -81,8 +81,8 @@ CRON_DEFAULTS = {
     # fails closed with the enable-linger remedy. Kanban always requires a scope.
     "require_restart_safe_scope": False,
     # A job failing with the SAME error alerts once, then stays silent for this many hours
-    # before one reminder ping (the run is still recorded; `hermes cron incidents` shows it).
-    # A green run or a different error alerts again immediately; `hermes cron incidents ack`
+    # before one reminder ping (the run is still recorded; `pantheon cron incidents` shows it).
+    # A green run or a different error alerts again immediately; `pantheon cron incidents ack`
     # silences a signature for good. 0 = re-alert on every failing run. Keep in sync with
     # cron.scheduler.DEFAULT_FAILURE_REPEAT_ALERT_HOURS.
     "failure_repeat_alert_hours": 6,
@@ -90,4 +90,16 @@ CRON_DEFAULTS = {
     # profile's phone notifier (scripts/notify/hermes_notify.py --channels iphone) once while no
     # Pantheon client is in the foreground (gateway/routine_attention.py). False = the desktop push only.
     "routine_phone_notify": True,
+    # Apple push to the Pantheon iPhone app, open or closed (gateway/phone_push.py): the path of an APNs auth
+    # key (.p8), its key ID and the team ID. Empty = off. With it, the notifier above is only the fallback.
+    "routine_push_apns": {"key_path": "", "key_id": "", "team_id": "", "topic": "com.mapleavenuelabs.pantheon"},
+    # A routine's still-open ask (cron/routine_asks.md) reminds at most once per this many hours; 0 = never.
+    "routine_ask_remind_hours": 24,
+    # Self-repair (cron/routine_repair.md): a failed routine run starts one agent repair run on the
+    # routine's own model route. enabled=false turns it off everywhere (one routine: Routines view, or
+    # `routine_repair: false` on the job). The same failure is not investigated again for
+    # retry_after_hours. Caps: max_turns per repair, per_day across routines, per_routine_per_day.
+    # notify_fixed=true also lists quiet fixes among the routine's updates.
+    "routine_repair": {"enabled": True, "max_turns": 40, "per_day": 8, "per_routine_per_day": 2,
+                       "retry_after_hours": 24, "notify_fixed": False},
 }
