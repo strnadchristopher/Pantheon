@@ -19,6 +19,8 @@ def peer(monkeypatch, call):
 
 
 def test_recovered_receipt_finishes_foreign_execution_and_is_idempotent(tmp_path, monkeypatch):
+    from cron import delivery_queue
+    monkeypatch.setattr(delivery_queue, 'DELIVERY_DB', tmp_path / 'deliveries.db')
     with jobs.use_cron_store(tmp_path / 'cron'):
         job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
         execution = executions.create_execution(job['id'], source='test')
@@ -39,7 +41,10 @@ def test_recovered_receipt_finishes_foreign_execution_and_is_idempotent(tmp_path
         journal.write_text(saved)
         scheduler_authority.reconcile_pending()
         assert jobs.get_job(job['id'])['repeat']['completed'] == completed
-        assert executions.get_execution(execution['id'])['delivery_outcome'] == 'suppressed'
+        # A local result worth attention is owed to Home: queued once, never again by the replay.
+        assert executions.get_execution(execution['id'])['delivery_outcome'] == 'queued'
+        assert delivery_queue.claim_next()['content'] == 'answer'
+        assert delivery_queue.claim_next() is None
 
 
 def test_definite_refusal_is_booked_and_journal_retired(tmp_path, monkeypatch):

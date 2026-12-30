@@ -28,7 +28,7 @@ class ModelPeer(BaseHTTPRequestHandler):
                      if m.get("role") == "user"), "")
         marker = "WS_SHARED" if "WS_SHARED" in json.dumps(last) else "MESSAGING_WARM"
         reply = f"LOCAL_ACK_{marker}"
-        if 'BLOCK_FIFO' in json.dumps(last):
+        if 'BLOCK_FIFO' in json.dumps(last) and '[System note:' not in json.dumps(last):  # not its continuation
             self.server.blocked.set()
             assert self.server.release.wait(15), 'fixture model gate timed out'
         self.server.requests.append(request) if 'messages' in request else self.server.metadata_requests.append(request)
