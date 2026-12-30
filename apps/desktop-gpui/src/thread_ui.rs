@@ -195,13 +195,18 @@ impl Workspace {
                     cx,
                 )))
             });
-        if ix == 0 || author.is_some() {
-            // The first item keeps clear of the stage's top edge (and its
-            // scroll fade), so the transcript's top reads in full.
+        // The first item keeps clear of the stage's top edge (and its scroll fade), so the
+        // transcript's top reads in full. A row that older ones will join above gets no such
+        // room: losing it when they land would move the page under the reader.
+        let first = ix == 0
+            && self
+                .tile_ref(key)
+                .is_some_and(|tile| tile.older.cursor.is_none());
+        if first || author.is_some() {
             let inner = self.render_thread_entry(key, entry, window, cx);
             return column()
                 .w_full()
-                .when(ix == 0, |item| item.pt(px(14.)))
+                .when(first, |item| item.pt(px(14.)))
                 .children(author)
                 .child(inner)
                 .into_any_element();
