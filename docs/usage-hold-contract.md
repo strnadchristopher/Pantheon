@@ -104,7 +104,7 @@ offered ──wait──▶ waiting ──switch──▶ switching ──▶ re
 | `offered` | The card with its options, beside the text box. The text box keeps its draft and accepts messages. |
 | `waiting` | The card reduced to "Waiting for Claude Max to reset" and the time, beside the text box. The `switch` options are still listed, so the person can change their mind. |
 | `switching` | The card as a progress line: `Switching to Claude 1`. No buttons. The text box still accepts messages. |
-| `resolved` | No card. The waiting messages are sent, in the order they were typed. For `continued_in_new_chat`, a link to `continued_session_id`. |
+| `resolved` | No card. The waiting messages are sent, in the order they were typed. For `continued_in_new_chat`, a link to `continued_session_id`. For `dismissed`, they are not sent: they stay in the chat, each with Send and Edit. |
 
 - `offered` continues by itself at the reset, exactly like `waiting`. Choosing Wait records the choice and quiets the card.
 - With no known reset time, the gateway watches the subscription's usage reading and continues when it shows usage again.
@@ -120,9 +120,12 @@ contract never sends one while the hold is open:
 - The message is accepted at once, shown in the chat marked as waiting, and kept on the device. It survives
   a closed app. The person can still edit or remove it.
 - It is not a choice. It does not end the hold, and the hold must never resolve as `superseded` because of it.
-- When the hold becomes `resolved`, whatever the outcome, the client sends the waiting messages in the order
-  they were typed, each with its own `request_id`, reused on retry. They run after the continuation and after
-  anything the gateway had already queued behind the stopped turn.
+- When the hold becomes `resolved` with any outcome except `dismissed`, the client sends the waiting messages
+  in the order they were typed, each with its own `request_id`, reused on retry. They run after the
+  continuation and after anything the gateway had already queued behind the stopped turn.
+- After `dismissed` the client sends nothing by itself. The subscription is still spent, so a sent message
+  would stop on the limit and open a new hold. The waiting messages stay in the chat, and the person can
+  send or edit each one.
 - For `continued_in_new_chat` they go to `continued_session_id`, where the work continued.
 - An outbox replay follows the same rule: read `usage_hold` from `session.resume` first, and keep the outbox
   waiting while a hold is open.
@@ -168,7 +171,7 @@ Neither depends on having seen the event.
 | `expected_state` | `offered` \| `waiting` | The state on screen when the person tapped. |
 | `request_id` | string | One UUID per tap. Reuse it for every retry of that tap. |
 
-`dismiss` ends the hold without continuing and removes the card. Waiting messages are then sent like any others. It is accepted in `offered` and `waiting`.
+`dismiss` ends the hold without continuing and removes the card. Waiting messages are not sent automatically: they stay in the chat, and the person can send or edit each one. It is accepted in `offered` and `waiting`.
 
 The result is `{outcome, hold}`, and `hold` is always the hold as it is now. Draw it, whatever the outcome.
 
