@@ -527,6 +527,8 @@ class AuthorityConnection:
         handlers.update(board_handlers(self))
         from gateway.project_decisions_rpc import handlers as decision_handlers
         handlers.update(decision_handlers(self))
+        from gateway.compute_rpc import handlers as compute_handlers
+        handlers.update(compute_handlers(self))
         from gateway.daily_results import handlers as result_handlers
         handlers.update(result_handlers(self))
         from gateway.artifacts import handlers as artifact_handlers

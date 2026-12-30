@@ -5,7 +5,7 @@
    "undecided": 373
   },
   "rpc": {
-   "authority": 177,
+   "authority": 179,
    "keep-host-wide": 1,
    "undecided": 171
   },
@@ -440,6 +440,8 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "commands.catalog", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "complete.path", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "complete.slash", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "compute.control", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "compute.fleet", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "config.get", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "config.set", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "config.show", "kind": "rpc", "ref": "D3"},

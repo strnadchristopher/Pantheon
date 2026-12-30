@@ -15586,6 +15586,523 @@
         "title": "CompressionSummary",
         "type": "object"
       },
+      "ComputeAgents": {
+        "additionalProperties": false,
+        "properties": {
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "running",
+          "limit"
+        ],
+        "title": "ComputeAgents",
+        "type": "object"
+      },
+      "ComputeControlParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "do": {
+            "enum": [
+              "pause",
+              "resume",
+              "end_override",
+              "release_hold"
+            ],
+            "title": "Do",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "do"
+        ],
+        "title": "ComputeControlParams",
+        "type": "object"
+      },
+      "ComputeFleetParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ComputeFleetParams",
+        "type": "object"
+      },
+      "ComputeFleetResult": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/ComputeHost"
+            },
+            "title": "Hosts",
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/ComputeWaiting"
+            },
+            "title": "Waiting",
+            "type": "array"
+          }
+        },
+        "required": [
+          "at",
+          "hosts",
+          "waiting"
+        ],
+        "title": "ComputeFleetResult",
+        "type": "object"
+      },
+      "ComputeHold": {
+        "additionalProperties": false,
+        "description": "One piece of work has the machine to itself. ``start`` null: it still waits for the rest to finish there.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "ComputeHold",
+        "type": "object"
+      },
+      "ComputeHost": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "full",
+              "held",
+              "in_use",
+              "closed",
+              "paused",
+              "down"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          },
+          "reported_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reported At"
+          },
+          "load": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComputeLoad"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "agents": {
+            "$ref": "#/components/schemas/ComputeAgents"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "string"
+          },
+          "open_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Until"
+          },
+          "opens_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens At"
+          },
+          "override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComputeOverride"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComputePause"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComputeHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "work": {
+            "items": {
+              "$ref": "#/components/schemas/ComputeWork"
+            },
+            "title": "Work",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "state",
+          "why",
+          "agents",
+          "hours",
+          "work"
+        ],
+        "title": "ComputeHost",
+        "type": "object"
+      },
+      "ComputeLoad": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "title": "Cpu",
+            "type": "number"
+          },
+          "ram": {
+            "title": "Ram",
+            "type": "number"
+          },
+          "disk_free_gb": {
+            "title": "Disk Free Gb",
+            "type": "number"
+          },
+          "gpu_busy": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Gpu Busy"
+          }
+        },
+        "required": [
+          "cpu",
+          "ram",
+          "disk_free_gb"
+        ],
+        "title": "ComputeLoad",
+        "type": "object"
+      },
+      "ComputeOverride": {
+        "additionalProperties": false,
+        "description": "What the person said about this machine. It outranks the weekly hours; ``until`` null: until further notice.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Until"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          },
+          "words": {
+            "title": "Words",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "available",
+          "who",
+          "words",
+          "at"
+        ],
+        "title": "ComputeOverride",
+        "type": "object"
+      },
+      "ComputePause": {
+        "additionalProperties": false,
+        "properties": {
+          "who": {
+            "title": "Who",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "who",
+          "at"
+        ],
+        "title": "ComputePause",
+        "type": "object"
+      },
+      "ComputeWaiting": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "job",
+              "agent",
+              "tools",
+              "lane"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          },
+          "hosts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Hosts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "why",
+          "since",
+          "hosts"
+        ],
+        "title": "ComputeWaiting",
+        "type": "object"
+      },
+      "ComputeWork": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "job",
+              "agent",
+              "tools",
+              "lane"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
+          },
+          "state": {
+            "enum": [
+              "reserved",
+              "running",
+              "paused"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Started"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "state"
+        ],
+        "title": "ComputeWork",
+        "type": "object"
+      },
       "ConfigGetParams": {
         "additionalProperties": false,
         "description": "``key`` selects one getter from ``_CONFIG_GETTERS``; ``cwd`` feeds the ``project`` getter,\n``session_id`` lets ``reasoning`` / ``fast`` answer with the session's live pin.",
@@ -58627,6 +59144,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CommandObserveResult"
+        }
+      }
+    },
+    {
+      "name": "compute.control",
+      "summary": "Pause or resume new work on a machine, end what was said about it, or end an exclusive hold.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ComputeControlParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ComputeFleetResult"
+        }
+      }
+    },
+    {
+      "name": "compute.fleet",
+      "summary": "Every machine agents can work on: its state and why, its load, and what runs or waits.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ComputeFleetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ComputeFleetResult"
         }
       }
     },

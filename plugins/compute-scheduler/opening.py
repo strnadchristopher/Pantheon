@@ -14,6 +14,11 @@ def is_open(db, host, now):
     return bool(free) and free[0].start <= now
 
 
+def always(spans, now):
+    """Open for as far ahead as anyone looks."""
+    return bool(spans) and spans[0].end - now >= (windows.HORIZON_DAYS - 1) * 86400
+
+
 def availability(db, host, now):
     """One sentence on whether agents may use this computer now, and until when."""
     said, spans = store.override(db, host['name'], now), store.free(db, host, now)
@@ -23,6 +28,6 @@ def availability(db, host, now):
         return 'No free hours set'
     if spans[0].start > now:
         return f'Closed to agents until {clock(spans[0].start, host["tz"])}'
-    if spans[0].end - now >= (windows.HORIZON_DAYS - 1) * 86400:
+    if always(spans, now):
         return 'Always open to agents'
     return f'Open to agents until {clock(spans[0].end, host["tz"])}'

@@ -7,6 +7,7 @@ from . import (
     billing_delegation_pets,
     common,
     cleanup,
+    compute,
     config_control,
     connectors,
     connectors_operation,

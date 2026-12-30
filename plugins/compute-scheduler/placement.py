@@ -219,6 +219,15 @@ def resume_host(name):
         db.execute('DELETE FROM pauses WHERE host=?', (store.host(db, name)['name'],))
 
 
+def share(name):
+    """End what has this computer to itself. The work itself goes on, and others may join it."""
+    with store.opened() as db, write_txn(db):
+        held = machines.holder(db, store.host(db, name)['name'])
+        if held:
+            db.execute('UPDATE placements SET exclusive_seconds=NULL, hold_end=NULL WHERE id=?', (held['id'],))
+            db.execute('UPDATE jobs SET exclusive=0, draining=0 WHERE id=?', (held['id'],))
+
+
 def _adopt(db, jobs, now):
     """A helper reports work this file does not know, as after a lost queue file: it counts, so nothing is stacked on it."""
     for job in jobs:
