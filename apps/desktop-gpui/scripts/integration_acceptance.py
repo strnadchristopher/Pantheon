@@ -9,7 +9,7 @@ SAMPLE = '# Review notes\n\nKeep **session ownership** and `raw source`.\n- [ ] 
 
 def journey(window, out, log):
     from shell_acceptance import reset_journey_chat, r3_look, shell_look, r3_layout
-    from transcript_details_acceptance import select
+    from transcript_details_acceptance import open_tool, select
     from editor_acceptance import draft
 
     reset_journey_chat(window)
@@ -17,8 +17,7 @@ def journey(window, out, log):
     window.resize('integration')
     r3_look(window, 'Dark', False)
     select(window, 'transcript-terminal')
-    window.click('transcript-tool/terminal')
-    window.wait(lambda f: 'transcript-tool-body/terminal' in f['anchors'], 'integrated tool did not expand')
+    open_tool(window, 1, 'terminal')
 
     def capture(name):
         window.ids.move(0, 0)
@@ -56,7 +55,7 @@ def journey(window, out, log):
     for count, sid in enumerate(('transcript-terminal', 'transcript-file', 'transcript-generic'), 1):
         if count > 1:
             select(window, sid, single=False)
-            window.click('transcript-tool/' + ('file' if count == 2 else 'generic'))
+            open_tool(window, 1, 'file' if count == 2 else 'generic')
         window.state(tabs=count)
         window.click('layout-columns')
         # Show the optimistic user row with the real editor already accepting the next draft.

@@ -82,10 +82,14 @@ def scroll_to(window, name, over):
 def visible_row(window, predicate, reason):
     """A painted chat row (sid) whose round 5 view matches, wheeling the
     list down when none is on screen (more fixture chats push rows lower)."""
+    from shell_acceptance import sidebar_list_bounds
     for _ in range(8):
         frame = window.read()
+        list_top, list_bottom = sidebar_list_bounds(frame)
         for row in frame["state"]["pantheon"]["rows"]:
-            if in_view(frame, f"stored:{row['id']}") and predicate(row):
+            anchor = frame["anchors"].get(f"stored:{row['id']}")
+            rect = apply_rect(anchor) if anchor else None
+            if rect and list_top <= rect[1] and rect[3] <= list_bottom and predicate(row):
                 return row["id"]
         left, top, right, bottom = apply_rect(frame["anchors"]["sidebar"])
         window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
@@ -99,7 +103,13 @@ def visible_row(window, predicate, reason):
 
 
 def open_menu(window, sid):
-    hover(window, f"stored:{sid}")
+    from shell_acceptance import reveal_row
+    # Pinning or filing the chat just before this can still be moving its row: aim again if it did.
+    for _ in range(4):
+        reveal_row(window, f"stored:{sid}")
+        hover(window, f"stored:{sid}")
+        if f"more:{sid}" in window.read()["anchors"]:
+            break
     window.click(f"more:{sid}")
     window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("sid") == sid, "row menu did not open")
 
@@ -428,6 +438,10 @@ def session_list(window, out):
         raise AssertionError("delete did not start: " + json.dumps({k: frame["state"]["pantheon"][k] for k in
                              ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}") from error
     window.wait(lambda f: f["state"].get("session") != unread, "the deleted chat stayed open")
+    # Known bug in 1.1.0: the Undo row always sits at the top of the list (src/ui.rs:940, undo_row),
+    # so it is off screen when the list is scrolled down. Drop this scroll once that is fixed.
+    from shell_acceptance import scroll_rows
+    scroll_rows(window, (170, 400), 20, button=4)
     shot(window, out, "undo-delete", settle=0.1)
     window.click("undo-delete")
     window.wait(lambda f: f["state"]["pantheon"]["deleting"] is None and unread in
