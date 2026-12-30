@@ -1663,6 +1663,11 @@ The quick brown fox jumps over the lazy dog.
             .expect("active tile")
     }
 
+    /// `active` may only name one of these. `tile_ref` also finds tiles already closing.
+    pub(crate) fn has_tab(&self, key: u64) -> bool {
+        self.tabs.iter().any(|tile| tile.key == key)
+    }
+
     pub(crate) fn tile_mut(&mut self, key: u64) -> Option<&mut Tile> {
         self.tabs
             .iter_mut()
@@ -2071,7 +2076,9 @@ The quick brown fox jumps over the lazy dog.
         } else {
             (&mut self.route_back, &mut self.route_forward)
         };
-        if let Some(key) = from.pop() {
+        let tabs = &self.tabs;
+        let open = |key: &u64| tabs.iter().any(|tile| tile.key == *key);
+        if let Some(key) = std::iter::from_fn(|| from.pop()).find(open) {
             to.push(self.active);
             self.end_voice(None);
             self.active = key;
@@ -3058,7 +3065,8 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn activate_tile(&mut self, key: u64, cx: &mut Context<Self>) {
-        if self.active != key {
+        // A second click can reach a closed tile's pane before the next frame drops it.
+        if self.active != key && self.has_tab(key) {
             self.activity_open = None;
             self.end_voice(None);
             self.route_back.push(self.active);

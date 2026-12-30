@@ -22,6 +22,19 @@ def wheel(window, count, up=True):
         time.sleep(.03)
 
 
+def open_polish(window):
+    """Chats made by earlier journeys can push the row under the status bar."""
+    wheel(window, 85)
+    for _ in range(40):
+        frame = window.read()
+        row = frame['anchors'].get('stored:transcript-polish')
+        if row and apply_rect(row)[3] <= window.runner.contract['viewports']['wide'][1] - 60:
+            break
+        wheel(window, 1, up=False)
+        time.sleep(.1)
+    window.click('stored:transcript-polish')
+
+
 def scroll_under_top(window):
     left, top, right, bottom = apply_rect(window.read()['anchors']['chat'])
     window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
@@ -37,8 +50,7 @@ def scroll_under_top(window):
 
 def code_wrap_journey(window, out):
     window.ids.move_in_client(window.window, 150, 400)
-    wheel(window, 85)
-    window.click('stored:transcript-polish')
+    open_polish(window)
     window.wait(lambda f: 'code' in f['anchors'], 'PowerShell block missing')
     window.runner.contract['viewports']['shell-760'] = [760, 720]
     for view in ('wide', 'shell-760'):
@@ -66,8 +78,7 @@ def code_wrap_journey(window, out):
 
 def transcript_journey(window, out):
     window.ids.move_in_client(window.window, 150, 400)
-    wheel(window, 85)
-    window.click('stored:transcript-polish')
+    open_polish(window)
     window.wait(lambda f: len(f['state']['messages']) == 27, 'transcript fixture did not load')
     time.sleep(.3)
     frame = window.read()
