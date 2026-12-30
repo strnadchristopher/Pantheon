@@ -91,7 +91,11 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             rows = admissions()
             assert {k: (r['target_session_id'], r['status']) for k, r in rows.items() if k.startswith('A_')} == {
                 'A_HEAD': (a, 'started'), **{n: (a, 'queued') for n in A_FOLLOWERS}}, rows
-            b_snapshot = await client.rpc('session.resume', session_id=b)
+            # The settled row can precede the live view dropping it, so wait for the snapshot itself.
+            deadline = asyncio.get_running_loop().time() + 10
+            while (b_snapshot := await client.rpc('session.resume', session_id=b))['pending']:
+                assert asyncio.get_running_loop().time() < deadline, b_snapshot
+                await asyncio.sleep(.03)
             a_snapshot = (await rpc(other, 'session.resume', session_id=a))['result']
             assert b_snapshot['pending'] == [] and b_snapshot['messages'][0]['content'] == 'B_TURN', b_snapshot
             assert [r['input_id'] for r in a_snapshot['pending']] == ['A_HEAD', *A_FOLLOWERS], a_snapshot['pending']
@@ -104,10 +108,16 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             peer.release.set()
             await until(lambda: all(r['status'] == 'terminal' for r in admissions().values()))
             # The viewer that stayed on A saw A's work finish; the /new view was rebound to B only.
-            events = (await rpc(other, 'session.events.since', session_id=a, replay_epoch=a_snapshot['replay_epoch'],
-                                last_sequence=a_snapshot['last_sequence']))['result']['events']
-            assert {e.get('payload', {}).get('text') for e in events if e['type'] == 'message.complete'} >= {
-                'RECOVERY_ACK_' + n for n in A_FOLLOWERS}, events
+            # A row settles before its completion frame is published, so wait on the frames themselves.
+            expected = {'RECOVERY_ACK_' + n for n in A_FOLLOWERS}
+            deadline = asyncio.get_running_loop().time() + 10
+            while True:
+                events = (await rpc(other, 'session.events.since', session_id=a, replay_epoch=a_snapshot['replay_epoch'],
+                                    last_sequence=a_snapshot['last_sequence']))['result']['events']
+                if expected <= {e.get('payload', {}).get('text') for e in events if e['type'] == 'message.complete'}:
+                    break
+                assert asyncio.get_running_loop().time() < deadline, events
+                await asyncio.sleep(.03)
             assert view.session_id == b
 
     async def second(desc):
