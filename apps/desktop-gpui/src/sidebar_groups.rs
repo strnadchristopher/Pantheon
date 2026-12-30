@@ -184,6 +184,18 @@ mod tests {
         assert_eq!(most(&["action", ""]), Some(GoalState::Working));
     }
 
+    /// Work left to read or merge sits in Needs You or Done, so it neither makes a goal heading nor
+    /// changes the one its goal has.
+    #[test]
+    fn finished_or_unmerged_work_never_speaks_for_a_goal() {
+        for status in [GroupKey::NeedsYou, GroupKey::Done] {
+            assert_eq!(
+                goal_section(status, Some("a"), Some("Ship it"), false),
+                None
+            );
+        }
+    }
+
     #[test]
     fn a_section_is_named_by_ids() {
         assert_eq!(section(GroupKey::Done, Some("p"), false), "status:done");
