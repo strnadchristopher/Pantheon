@@ -126,9 +126,12 @@ async def recover_probe(runner, adapter, source, peer):
     assert (lost['status'], lost['outcome']) == ('terminal', 'interrupted'), lost
     assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'terminal'
     assert authority.sessions[safe_sid].source.platform == source.platform
-    assert len(peer.requests) == (0 if already_completed else 1) + follower_pending, peer.requests
-    # The lost turn is never the request's new input: only the safe row and the follower reach the model.
-    assert not any('BLOCK_FIFO_CRASH' in json.dumps(r['messages'][-1]) for r in peer.requests), peer.requests
+    # The lost turn had no tool call pending: the safe row, its one continuation and the follower run.
+    assert len(peer.requests) == (0 if already_completed else 1) + 2 * follower_pending, peer.requests
+    # The lost turn is never replayed as new input; it reaches the model only as a marked continuation.
+    continued = [r['messages'][-1]['content'] for r in peer.requests
+                 if 'BLOCK_FIFO_CRASH' in json.dumps(r['messages'][-1])]
+    assert len(continued) == follower_pending and all('[System note:' in str(c) for c in continued), peer.requests
     # Exact routing: each delivery goes to its own chat, never the other one.
     chats = {'recover-chat': safe_source.chat_id, 'blocked': source.chat_id}
     assert chats['recover-chat'] != chats['blocked']
@@ -141,20 +144,23 @@ async def recover_probe(runner, adapter, source, peer):
         assert any('RECOVER_EXACTLY_ONCE' in json.dumps(r) for r in peer.requests)
         assert any(d['chat_id'] == chats['recover-chat'] and 'LOCAL_ACK' in d['content'] for d in adapter.deliveries)
     if follower_pending:
-        assert [d for d in adapter.deliveries if d['chat_id'] == chats['blocked']
-                and 'restarted before it finished' in d['content']], adapter.deliveries
+        assert [r['outcome'] for r in blocked if r['request_id'].startswith('restart-resume:')] == ['completed'], blocked
+        # The chat gets the continuation's reply and then the follower's.
+        assert len([d for d in adapter.deliveries if d['chat_id'] == chats['blocked']
+                    and 'LOCAL_ACK' in d['content']]) == 2, adapter.deliveries
     if not already_completed:
         # The chat is not paused: a fresh message after the restart runs normally.
         await adapter.handle_message(MessageEvent(text='FRESH_AFTER_RESTART', source=source,
                                                   message_id='fresh-after-restart'))
-        await async_wait_until(lambda: all(r['status'] == 'terminal' for r in rows(authority, blocked_sid)),
-                               timeout=10, what='lost turn and both followers settled')
+        await async_wait_until(lambda: any(r['request_id'] == 'fresh-after-restart' for r in rows(authority, blocked_sid))
+                               and all(r['status'] == 'terminal' for r in rows(authority, blocked_sid)),
+                               timeout=10, what='lost turn, both followers and the fresh message settled')
         assert 'FRESH_AFTER_RESTART' in json.dumps(peer.requests[-1]['messages'][-1])
     blocked = {r['request_id']: r for r in rows(authority, blocked_sid)}
     assert blocked['crash-started']['outcome'] == 'interrupted'
     assert blocked['unknown-follower']['outcome'] == 'completed'
     assert blocked['fresh-after-restart']['outcome'] == 'completed'
-    assert len(peer.requests) == (0 if already_completed else 1 + follower_pending + 1), peer.requests
+    assert len(peer.requests) == (0 if already_completed else 1 + 2 * follower_pending + 1), peer.requests
     evidence = {'safe': safe, 'blocked': blocked, 'model_calls': len(peer.requests),
                 'deliveries': adapter.deliveries, 'recovery': recovered}
     Path(os.environ['HERMES_HOME'], 'recovery-receipt.json').write_text(json.dumps(evidence, indent=2))
