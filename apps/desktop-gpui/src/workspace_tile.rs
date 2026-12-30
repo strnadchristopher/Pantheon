@@ -103,7 +103,7 @@ impl Tile {
 
     /// A message this window still has to get to the gateway without the person's help.
     pub(super) fn has_undelivered(&self) -> bool {
-        !self.outbox.is_empty()
+        self.outbox.iter().any(|entry| !entry.kept)
             || self
                 .optimistic
                 .as_ref()
@@ -114,7 +114,10 @@ impl Tile {
         self.running
             || self.submission.pending().is_some()
             || self.creating.is_some()
-            || !self.outbox.is_empty()
+            || self
+                .outbox
+                .iter()
+                .any(|entry| !entry.kept || !entry.files.is_empty())
     }
 
     pub(crate) fn is_updates(&self) -> bool {
@@ -618,6 +621,7 @@ impl Tile {
                         .is_none_or(|view| entry.audience == view)
                 })
                 .map(|entry| match entry.delivery {
+                    _ if entry.kept => 4,
                     OutboxDelivery::Queued => 0,
                     OutboxDelivery::Sending => 1,
                     OutboxDelivery::Sent => 2,

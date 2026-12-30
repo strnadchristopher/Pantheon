@@ -126,7 +126,7 @@ impl Workspace {
             let kept: Vec<_> = tile.held_files().chain(files.iter().copied()).collect();
             tile.images.retain(|image| kept.contains(&image.id));
             if durable {
-                tile.outbox.push(OutboxPrompt {
+                let entry = OutboxPrompt {
                     id: uuid::Uuid::new_v4().to_string(),
                     text: text.clone(),
                     typed: false,
@@ -140,7 +140,9 @@ impl Workspace {
                     audience,
                     files,
                     held: false,
-                });
+                    kept: false,
+                };
+                hermes_desktop_gpui::drafts::queue_outbox(&mut tile.outbox, entry);
             }
             tile.draft.update(cx, |editor, cx| {
                 editor.last_sent = text.clone();

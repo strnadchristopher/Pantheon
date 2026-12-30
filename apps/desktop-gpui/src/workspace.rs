@@ -2601,8 +2601,10 @@ The quick brown fox jumps over the lazy dog.
                         .is_some_and(|owner| owner.session_create.allows("reasoning")))
                 && !tile.busy_input
                 // A steer still on its way does not stop the next one: they go in order.
-                && (tile.outbox.is_empty()
-                    || tile.running && tile.outbox.iter().all(|entry| entry.busy.is_some()))
+                && tile
+                    .outbox
+                    .iter()
+                    .all(|entry| entry.kept || tile.running && entry.busy.is_some())
                 && tile.submission.pending().is_none()
                 && tile.submission.recovery().is_none()
                 && !tile.optimistic.as_ref().is_some_and(|send| send.visible())

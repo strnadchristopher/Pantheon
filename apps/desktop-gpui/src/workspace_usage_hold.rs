@@ -8,7 +8,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     clock,
-    drafts::OutboxPrompt,
+    drafts::{OutboxPrompt, queue_outbox},
     gateway::Reply,
     usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining},
     wire::{ChooseUsageHold, ReadUsageHold},
@@ -62,7 +62,7 @@ impl Workspace {
             return false;
         };
         let follows = |entry: &OutboxPrompt| entry.held && entry.audience.is_main();
-        if !offered || !tile.outbox.iter().any(follows) {
+        if !offered || !tile.outbox.iter().any(|entry| entry.held) {
             return false;
         }
         if tile.usage_hold.reading {
@@ -74,10 +74,18 @@ impl Workspace {
                 .tile_ref(key)
                 .is_some_and(|tile| tile.usage_hold.reading);
         }
+        if tile.usage_hold.hold().is_some_and(UsageHold::dismissed) {
+            hermes_desktop_gpui::drafts::keep_held(&mut tile.outbox);
+            tile.sync_list_tail();
+            self.persist_workspace(cx);
+            cx.notify();
+            return false;
+        }
         let Some(id) = tile
             .usage_hold
             .hold()
             .and_then(UsageHold::continued_in)
+            .filter(|_| tile.outbox.iter().any(follows))
             .filter(|id| tile.stored.as_deref() != Some(*id))
             .map(str::to_owned)
         else {
@@ -121,7 +129,9 @@ impl Workspace {
                 *file &= !MOVED;
             }
             tile.images.extend(files);
-            tile.outbox.extend(moving);
+            for entry in moving {
+                queue_outbox(&mut tile.outbox, entry);
+            }
             tile.sync_list_tail();
         }
         self.persist_workspace(cx);

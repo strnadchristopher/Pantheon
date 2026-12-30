@@ -640,7 +640,7 @@ impl Workspace {
                     if let Some(entry) = tile
                         .outbox
                         .first_mut()
-                        .filter(|entry| entry.delivery == OutboxDelivery::Queued)
+                        .filter(|entry| !entry.kept && entry.delivery == OutboxDelivery::Queued)
                     {
                         entry.delivery = OutboxDelivery::Failed {
                             retry_on_attach: true,
@@ -713,7 +713,7 @@ impl Workspace {
                 if let Some(send) = &mut tile.optimistic {
                     send.fail(false);
                 }
-                if let Some(entry) = tile.outbox.first_mut() {
+                if let Some(entry) = tile.outbox.first_mut().filter(|entry| !entry.kept) {
                     entry.delivery = OutboxDelivery::Failed {
                         retry_on_attach: false,
                     };

@@ -44,9 +44,10 @@ impl Workspace {
             audience: tile.transcript_view().unwrap_or_default(),
             files: tile.own_images().map(|image| image.id).collect(),
             held: tile.waits_for_usage(),
+            kept: false,
             delivery: OutboxDelivery::Queued,
         };
-        tile.outbox.push(entry);
+        hermes_desktop_gpui::drafts::queue_outbox(&mut tile.outbox, entry);
         tile.draft.update(cx, |editor, cx| {
             editor.last_sent = editor.text.clone();
             editor.set_text(String::new(), cx);
@@ -98,7 +99,9 @@ impl Workspace {
                 // The end of a usage hold drains by itself; it can be hours away.
                 !tile.waits_for_usage()
                     && tile.outbox.first().is_some_and(|entry| {
-                        entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued
+                        entry.busy.is_none()
+                            && !entry.kept
+                            && entry.delivery == OutboxDelivery::Queued
                     })
             })
             .map(|tile| tile.key)
@@ -112,11 +115,9 @@ impl Workspace {
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
-        if tile
-            .outbox
-            .first()
-            .is_some_and(|entry| entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued)
-        {
+        if tile.outbox.first().is_some_and(|entry| {
+            entry.busy.is_none() && !entry.kept && entry.delivery == OutboxDelivery::Queued
+        }) {
             self.watch_outbox(cx);
         }
         let Some(tile) = self.tile_ref(key) else {
@@ -152,7 +153,7 @@ impl Workspace {
             self.retry_optimistic_send(key, cx);
             return;
         }
-        let Some(entry) = tile.outbox.first() else {
+        let Some(entry) = tile.outbox.first().filter(|entry| !entry.kept) else {
             return;
         };
         if !entry.audience.is_main() && tile.transcript_view().is_none() {
@@ -465,6 +466,18 @@ impl Workspace {
                 // Use the owner's snapshot to display the admitted user row, including
                 // when the acknowledgement is a replay of an earlier admission.
                 self.resume(key, cx);
+            }
+        }
+    }
+
+    pub(crate) fn send_kept(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
+        if let Some(tile) = self.tile_mut(key) {
+            let held = tile.waits_for_usage();
+            if hermes_desktop_gpui::drafts::send_kept(&mut tile.outbox, index, held) {
+                tile.sync_list_tail();
+                self.persist_workspace(cx);
+                self.drain_outbox(key, false, cx);
+                cx.notify();
             }
         }
     }

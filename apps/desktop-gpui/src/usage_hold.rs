@@ -98,6 +98,15 @@ impl UsageHold {
             .then_some((id, resolution))
     }
 
+    /// The person ended it with the subscription still spent.
+    pub fn dismissed(&self) -> bool {
+        self.state == "resolved"
+            && self
+                .resolution
+                .as_ref()
+                .is_some_and(|resolution| resolution.outcome == "dismissed")
+    }
+
     /// The new chat the work continued in, when it could not go on here.
     pub fn continued_in(&self) -> Option<&str> {
         let resolution = self.resolution.as_ref()?;

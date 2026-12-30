@@ -835,9 +835,8 @@ impl Workspace {
             return None;
         }
         let status = match entry.delivery {
-            OutboxDelivery::Queued | OutboxDelivery::Failed { .. }
-                if tile.waits_for_usage() =>
-            {
+            _ if entry.kept => "Not sent. This chat ran out of usage.",
+            OutboxDelivery::Queued | OutboxDelivery::Failed { .. } if tile.waits_for_usage() => {
                 "Waiting for usage"
             }
             OutboxDelivery::Queued
@@ -896,13 +895,34 @@ impl Workspace {
                                 )
                             },
                         )
+                        .when(entry.kept, |actions| {
+                            actions.child(
+                                button(("outbox-send", index), "Send", palette)
+                                    .relative()
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("outbox-send/{index}"),
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.send_kept(key, index, cx)
+                                    })),
+                            )
+                        })
                         .when(entry.delivery != OutboxDelivery::Sending, |actions| {
                             actions
-                                .child(button(("outbox-edit", index), "Edit", palette).on_click(
-                                    cx.listener(move |app, _, window, cx| {
-                                        app.edit_outbox(key, index, window, cx)
-                                    }),
-                                ))
+                                .child(
+                                    button(("outbox-edit", index), "Edit", palette)
+                                        .relative()
+                                        .children(probe::region(
+                                            &self.probe,
+                                            format!("outbox-edit/{index}"),
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |app, _, window, cx| {
+                                            app.edit_outbox(key, index, window, cx)
+                                        })),
+                                )
                                 .child(
                                     button(("outbox-cancel", index), "Cancel", palette).on_click(
                                         cx.listener(move |app, _, _, cx| {

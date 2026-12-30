@@ -118,6 +118,46 @@ pub struct OutboxPrompt {
     /// Typed during a usage hold and never tried: it goes where the work continues.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// Its usage hold was dismissed: only the person sends it. These stay behind the rest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+}
+
+/// Add `entry` to what still sends by itself.
+pub fn queue_outbox(outbox: &mut Vec<OutboxPrompt>, entry: OutboxPrompt) {
+    let end = outbox
+        .iter()
+        .position(|entry| entry.kept)
+        .unwrap_or(outbox.len());
+    outbox.insert(end, entry);
+}
+
+/// A dismissed hold sends nothing: the messages that waited for it stay for the person.
+pub fn keep_held(outbox: &mut Vec<OutboxPrompt>) {
+    let (held, mut rest): (Vec<_>, Vec<_>) = std::mem::take(outbox)
+        .into_iter()
+        .partition(|entry| entry.held);
+    rest.extend(held.into_iter().map(|entry| OutboxPrompt {
+        held: false,
+        kept: true,
+        ..entry
+    }));
+    *outbox = rest;
+}
+
+/// The person sends a kept message after all. `held`: the chat is out of usage again.
+pub fn send_kept(outbox: &mut Vec<OutboxPrompt>, index: usize, held: bool) -> bool {
+    if !outbox.get(index).is_some_and(|entry| entry.kept) {
+        return false;
+    }
+    let entry = OutboxPrompt {
+        kept: false,
+        held,
+        delivery: OutboxDelivery::Queued,
+        ..outbox.remove(index)
+    };
+    queue_outbox(outbox, entry);
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,6 +522,7 @@ mod tests {
             audience: Default::default(),
             files,
             held: false,
+            kept: false,
             delivery: OutboxDelivery::Queued,
         };
         let mut draft = TileDraft {
@@ -502,6 +543,52 @@ mod tests {
         assert!(outbox_has_room(0, 65 * 1024));
         assert!(!outbox_has_room(MAX_OUTBOX_TEXT, 1));
         assert!(2 * MAX_OUTBOX_TEXT as u64 <= MAX_FILE / 2);
+    }
+
+    #[test]
+    fn a_dismissed_hold_keeps_its_messages_behind_everything_that_still_sends() {
+        let entry = |id: &str, held: bool| OutboxPrompt {
+            id: id.into(),
+            text: id.into(),
+            typed: true,
+            attachments: Vec::new(),
+            busy: None,
+            audience: Default::default(),
+            files: Vec::new(),
+            held,
+            kept: false,
+            delivery: OutboxDelivery::Queued,
+        };
+        let ids = |outbox: &[OutboxPrompt]| -> Vec<(String, bool)> {
+            outbox
+                .iter()
+                .map(|entry| (entry.id.clone(), entry.kept))
+                .collect()
+        };
+        let mut outbox = vec![entry("one", true), entry("two", true)];
+        keep_held(&mut outbox);
+        // Still kept after the app restarts.
+        let mut outbox: Vec<OutboxPrompt> =
+            serde_json::from_str(&serde_json::to_string(&outbox).unwrap()).unwrap();
+        queue_outbox(&mut outbox, entry("new", false));
+        assert_eq!(
+            ids(&outbox),
+            [
+                ("new".into(), false),
+                ("one".into(), true),
+                ("two".into(), true)
+            ]
+        );
+        assert!(!send_kept(&mut outbox, 0, false));
+        assert!(send_kept(&mut outbox, 2, false));
+        assert_eq!(
+            ids(&outbox),
+            [
+                ("new".into(), false),
+                ("two".into(), false),
+                ("one".into(), true)
+            ]
+        );
     }
 
     #[test]
@@ -526,6 +613,7 @@ mod tests {
             audience: Default::default(),
             files: Vec::new(),
             held: true,
+            kept: false,
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),
