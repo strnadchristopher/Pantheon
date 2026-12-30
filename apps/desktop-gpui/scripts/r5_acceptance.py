@@ -438,7 +438,7 @@ def session_list(window, out):
         raise AssertionError("delete did not start: " + json.dumps({k: frame["state"]["pantheon"][k] for k in
                              ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}") from error
     window.wait(lambda f: f["state"].get("session") != unread, "the deleted chat stayed open")
-    # Known bug in 1.1.0: the Undo row always sits at the top of the list (src/ui.rs, undo_row),
+    # Known bug in 1.1.0: the Undo row always sits at the top of the list (src/ui.rs:940, undo_row),
     # so it is off screen when the list is scrolled down. Drop this scroll once that is fixed.
     from shell_acceptance import scroll_rows
     scroll_rows(window, (170, 400), 20, button=4)
