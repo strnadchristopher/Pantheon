@@ -10,6 +10,8 @@
 #   full   it draws or handles input and no small set of journeys reaches it: the whole journey runs.
 #   logic  it draws nothing and handles no input (no Render/IntoElement, no div()/.child(), no
 #          listeners, no paint, no colours or lengths), so `check` + `test` prove it. Exact path only.
+#          Under scripts/ only two kinds qualify: a fixture's own unit test, and the real-pair script,
+#          which no `lane` step runs (`run-real-pair` does).
 #
 # src/ rows are exact paths, sorted, so a new file is never classified by accident of its name.
 # `lane journeys` prints the table as verify reads it and fails on any unclassified source file.
@@ -49,6 +51,8 @@ src/clock.rs logic
 src/closed_chats.rs logic
 src/composer_effort.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_STUDIO_ONLY=1
 src/composer_ui.rs PARITY_SEND_ONLY=1,PARITY_PRAXIS_VOICE=1
+src/conclave.rs logic
+src/conclave_ui.rs full
 src/context_ui.rs PARITY_FIVE_ONLY=1
 src/context_usage.rs logic
 src/credentials.rs logic
@@ -136,7 +140,7 @@ src/plugin_app.rs PARITY_GENUI_APP_ONLY=1
 src/plugin_chart.rs PARITY_GENUI_APP_ONLY=1,PARITY_PLUGIN_FOCUS=1
 src/plugin_images.rs PARITY_PLUGIN_FOCUS=1
 src/plugin_install.rs full
-src/plugin_render.rs PARITY_PLUGIN_FOCUS=1,PARITY_PANE_PASTE=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
+src/plugin_render.rs full
 src/plugin_ui.rs PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1
 src/plugin_widgets.rs PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
 src/plugin_design.rs PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
@@ -234,6 +238,7 @@ src/workflow_reads.rs logic
 src/workspace.rs full
 src/workspace_attachments.rs PARITY_PANE_PASTE=1,PARITY_SESSION_AGENT_TRACKER_ONLY=1,PARITY_MEDIA_ONLY=1
 src/workspace_busy_input.rs logic
+src/workspace_conclave.rs full
 src/workspace_connection.rs full
 src/workspace_dictation.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_VOICEUX_ONLY=1
 src/workspace_history.rs logic
@@ -249,7 +254,12 @@ src/workspace_user_device.rs PARITY_APPROVALS_ONLY=1
 src/workspace_voice.rs PARITY_PRAXIS_VOICE=1
 src/workspace_voice_settings.rs PARITY_VOICEUX_ONLY=1
 # Journey scripts, fixtures and plugins: the journey that runs them.
-scripts/real_pair_* logic
+scripts/real_pair_acceptance.py logic
+scripts/test_shared_home_fixture.py logic
+scripts/activity_fixture.py PARITY_SESSION_AGENT_TRACKER_ONLY=1
+scripts/click_to_source_acceptance.py PARITY_CLICK_TO_SOURCE=1
+scripts/praxis_voice_acceptance.py PARITY_PRAXIS_VOICE=1
+scripts/transcript_acceptance.py full
 scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 scripts/project_manager* PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 scripts/oracle_overview* PARITY_ORACLE_OVERVIEW_ONLY=1,PARITY_ORACLE_ATTENTION_ONLY=1

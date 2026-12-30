@@ -410,54 +410,56 @@ impl Workspace {
                         .size_full(),
                     )),
             )
+            .child(self.child_session_footer(key, view, enabled, palette, cx))
+    }
+
+    /// The steer box under a subagent's transcript.
+    fn child_session_footer(
+        &self,
+        key: u64,
+        view: &View,
+        enabled: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        column()
+            .flex_none()
+            .gap(px(5.))
+            .p(px(10.))
+            .border_t_1()
+            .border_color(palette.line)
+            .when_some(view.feedback, |footer, feedback| {
+                footer.child(muted(feedback, palette).text_size(px(12.)))
+            })
             .child(
-                column()
-                    .flex_none()
-                    .gap(px(5.))
-                    .p(px(10.))
-                    .border_t_1()
-                    .border_color(palette.line)
-                    .when_some(view.feedback, |footer, feedback| {
-                        footer.child(muted(feedback, palette).text_size(px(12.)))
-                    })
+                row()
+                    .gap(px(6.))
                     .child(
-                        row()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px(px(6.))
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(palette.line)
-                                    .children(probe::region(
-                                        &self.probe,
-                                        "child-session-draft",
-                                        None,
-                                    ))
-                                    .child(view.draft.clone()),
-                            )
-                            .child(
-                                button(("child-steer", key), "Send", palette)
-                                    .relative()
-                                    .flex_none()
-                                    .rounded(px(8.))
-                                    .bg(palette.brand)
-                                    .text_color(palette.on_brand)
-                                    .opacity(if enabled { 1. } else { 0.45 })
-                                    .children(probe::region(
-                                        &self.probe,
-                                        "child-session-send",
-                                        None,
-                                    ))
-                                    .when(enabled, |send| {
-                                        send.on_click(cx.listener(move |app, _, _, cx| {
-                                            app.steer_child_session(key, cx)
-                                        }))
-                                    }),
-                            ),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(palette.line)
+                            .children(probe::region(&self.probe, "child-session-draft", None))
+                            .child(view.draft.clone()),
+                    )
+                    .child(
+                        button(("child-steer", key), "Send", palette)
+                            .relative()
+                            .flex_none()
+                            .rounded(px(8.))
+                            .bg(palette.brand)
+                            .text_color(palette.on_brand)
+                            .opacity(if enabled { 1. } else { 0.45 })
+                            .children(probe::region(&self.probe, "child-session-send", None))
+                            .when(enabled, |send| {
+                                send.on_click(cx.listener(move |app, _, _, cx| {
+                                    app.steer_child_session(key, cx)
+                                }))
+                            }),
                     ),
             )
     }

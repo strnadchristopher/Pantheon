@@ -158,7 +158,8 @@ def test_an_edited_file_is_read_again(repo: Path):
     (repo / "gateway/other.py").write_text("import os\n\n\ndef zeppelin_mooring():\n    return 1\n", encoding="utf-8")
     assert _where(repo, "--in", "gateway", "zeppelin").stdout.startswith("gateway/other.py:4  zeppelin_mooring")
     (repo / "gateway/other.py").unlink()
-    assert _where(repo, "--in", "gateway", "zeppelin").returncode == 1
+    unknown = _where(repo, "--in", "gateway", "zeppelin")
+    assert unknown.returncode == 1 and "where-words" in unknown.stdout
 
 
 @pytest.mark.parametrize("damage", ["", "{", "[]", '{"version": 1}', "\x00\xff"])
