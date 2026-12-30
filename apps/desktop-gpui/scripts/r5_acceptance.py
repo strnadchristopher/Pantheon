@@ -428,6 +428,13 @@ def session_list(window, out):
         raise AssertionError("delete did not start: " + json.dumps({k: frame["state"]["pantheon"][k] for k in
                              ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}") from error
     window.wait(lambda f: f["state"].get("session") != unread, "the deleted chat stayed open")
+    # Undo stays in sight however far down the list is scrolled.
+    from shell_acceptance import scroll_rows, sidebar_list_bounds
+    scroll_rows(window, (170, 400), 20)
+    frame = window.read()
+    rect = apply_rect(frame["anchors"]["undo-delete"]) if "undo-delete" in frame["anchors"] else None
+    require(rect and rect[1] >= apply_rect(frame["anchors"]["new-chat"])[3] and rect[3] <= sidebar_list_bounds(frame)[0],
+            f"Undo is not above the scrolled chat list: {rect}")
     shot(window, out, "undo-delete", settle=0.1)
     window.click("undo-delete")
     window.wait(lambda f: f["state"]["pantheon"]["deleting"] is None and unread in
