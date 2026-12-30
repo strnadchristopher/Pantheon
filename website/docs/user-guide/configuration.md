@@ -3472,6 +3472,7 @@ delegation:
   max_concurrent_children: 10               # Children running at once; up to 5x this may be running or queued (floor 1, no ceiling).
   prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when the first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
   worktree_isolation: false                 # Give each child its own git worktree branched from HEAD (local backend + git repos only; inspired by Muse Code). See Subagent Delegation → Worktree Isolation.
+  remote_tools: false                       # The compute scheduler picks a machine for each child; its commands and file tools run there in its own git worktree. The model loop and logins stay on this host.
   max_spawn_depth: 1                        # Delegation tree depth cap (floor 1, no ceiling). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
   orchestrator_enabled: true                # Global kill switch. When false, every child is a leaf regardless of max_spawn_depth.
   oneshot_max_children: 2                   # Total subagents a one-shot run (pantheon chat -q / --oneshot) may spawn; 0 = unlimited. Interactive and gateway sessions are never capped by this.

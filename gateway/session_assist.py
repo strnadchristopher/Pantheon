@@ -358,8 +358,11 @@ def _fix_title(authority, session_id: str, project: Optional[dict]) -> None:
         return
     fixed = strip_project_prefix(record.title, project['name'])
     if fixed and fixed != record.title:
+        source = store.sessions.get_title_source(session_id)
         with contextlib.suppress(Exception):
             store.sessions.set_title(session_id, fixed)
+            if source is not None:  # still whoever's title it was, not the person's
+                store.sessions.set_title_source(session_id, source)
 
 
 # ── prompt.submit ───────────────────────────────────────────────────────────────────────────

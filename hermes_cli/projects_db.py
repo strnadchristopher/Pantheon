@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS project_cards (
     scan_mark INTEGER,
     attachments TEXT,
     chat_archived INTEGER,
+    goal TEXT,
     PRIMARY KEY(project_id, id)
 );
 
@@ -214,9 +215,11 @@ _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
 # Declared completion ('agent' or 'user', and the admission seq it covers), how far the card's chat
 # was scanned for pull requests it opened (a messages row id), and whether its move to Done archived
 # the chat (gateway/project_board_archive.py). ``request`` is the manager turn that asked for the work
-# (gateway/project_requests.py). Legacy rows keep NULL: none yet.
+# (gateway/project_requests.py), ``goal`` the bigger goal it serves, which lists it
+# with its siblings. Legacy rows keep NULL: none yet.
 _CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"),
-                       ("attachments", "TEXT"), ("chat_archived", "INTEGER"), ("request", "TEXT"))
+                       ("attachments", "TEXT"), ("chat_archived", "INTEGER"), ("request", "TEXT"),
+                       ("goal", "TEXT"))
 _ACTIVE_META_KEY = "active_id"
 # Bumped when the board learns to recognise more ways a chat opens a pull request (``gh -R … pr
 # create``): cards with no link are rescanned once from their first message.

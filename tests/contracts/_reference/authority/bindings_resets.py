@@ -29,12 +29,12 @@ from .bindings_lineage import (
 __all__ = ["LineageWriteVerbs", "hand_off_conversations", "moved_receipts"]
 
 _LANE_IDENTITY = ("session_key", "source", "user_id", "chat_id", "chat_type", "thread_id", "display_name", "origin", "transport_profile")
-_TITLE_RANK = {"derived": 0, "llm": 1, "user": 2}
+_TITLE_RANK = {"derived": 0, "llm": 1, "agent": 2, "user": 3}
 
 
 def _title_rank(source: Any) -> int:
     """Title provenance rank: a pre-provenance (NULL) title ranks as the user's."""
-    return 2 if source is None else _TITLE_RANK.get(str(getattr(source, "value", source)), 0)
+    return 3 if source is None else _TITLE_RANK.get(str(getattr(source, "value", source)), 0)
 
 
 def _require_not_executing(authority: dict[str, Any], session_ids: list[str]) -> None:

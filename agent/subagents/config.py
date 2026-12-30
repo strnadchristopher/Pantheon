@@ -159,6 +159,11 @@ def agent_joins_delegation(agent: Any) -> bool:
         agent._delegation_inline = cached
     return cached
 
+def _get_remote_tools() -> bool:
+    """delegation.remote_tools (bool, default False): the scheduler picks a machine for each child, whose commands
+    and file tools then run there in its own worktree. The child's loop and every login stay on this host."""
+    return bool(_load_config().get("remote_tools", False))
+
 def _get_worktree_isolation() -> bool:
     """delegation.worktree_isolation (bool, default False): each child gets its own
     git worktree off the parent's HEAD so parallel children never contend for one
