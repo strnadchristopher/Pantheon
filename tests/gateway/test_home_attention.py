@@ -164,6 +164,60 @@ async def test_a_long_ask_reaches_the_person_whole_beside_every_other_row(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_first_seen_times_survive_a_restart_and_are_pruned(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        busy, asking, gone = (_chat(env, name) for name in ('busy', 'asking', 'gone'))
+        clock = SimpleNamespace(now=1_800_000_000.0)
+        monkeypatch.setattr(attention, 'time', SimpleNamespace(time=lambda: clock.now))
+
+        def stored():
+            saved = env.store.state_meta.get('home_attention.since.v1')
+            return {sid for sid, _, _ in json.loads(saved or '[]')}
+
+        async def restart():
+            # A stopping gateway joins its tracked writes.
+            if saving := getattr(env.authority.__dict__.get('_attention_since'), 'saving', None):
+                await saving
+            for name in [name for name in env.authority.__dict__ if name.startswith('_attention_since')]:
+                del env.authority.__dict__[name]
+            env.authority.executing.clear()
+
+        def resume():
+            env.authority.executing.update({busy: 1, asking: 1})
+
+        async def since(*sids):
+            result = await rpc(env.viewer, 'home.attention')
+            return [_row(result, sid)[1]['since'] for sid in sids]
+
+        resume()
+        env.authority.executing[gone] = 1
+        _clarify(env, asking, 1, 'q-1', ['Yes', 'No'])
+        first = clock.now
+        assert await since(busy, asking, gone) == [first] * 3
+        await restart()
+        clock.now += 30
+        # The first read after a restart can come before any turn is back.
+        assert _row(await rpc(env.viewer, 'home.attention'), busy) == (None, None)
+        resume()
+        clock.now += 30
+        assert await since(busy, asking) == [first, first]
+        assert stored() == {busy, asking, gone}
+        # A turn that never came back is forgotten, and starts over if it runs again.
+        clock.now += attention.SINCE_GRACE
+        assert await since(busy, asking) == [first, first]
+        await async_wait_until(lambda: stored() == {busy, asking})
+        env.authority.executing[gone] = 2
+        assert await since(busy, gone) == [first, clock.now]
+        # Once seen, a row that ends is pruned at once, as before.
+        del env.authority.executing[busy]
+        await rpc(env.viewer, 'home.attention')
+        env.authority.executing[busy] = 2
+        clock.now += 1
+        assert await since(busy) == [clock.now]
+
+
+@pytest.mark.asyncio
 async def test_the_main_chat_is_a_row_only_while_an_approval_in_it_needs_the_person(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         _owner(monkeypatch, env)
