@@ -747,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn mvp_palette_exposes_only_the_routines_page() {
+    fn mvp_palette_exposes_only_the_routines_and_fleet_pages() {
         let pages: Vec<_> = groups()
             .iter()
             .flat_map(|(_, rows)| rows.iter())
@@ -757,7 +757,10 @@ mod tests {
             })
             .collect();
         if crate::mvp::MVP {
-            assert_eq!(pages, vec![crate::pages::Page::Routines]);
+            assert_eq!(
+                pages,
+                vec![crate::pages::Page::Routines, crate::pages::Page::Fleet]
+            );
         } else {
             assert!(pages.contains(&crate::pages::Page::Routines));
         }
