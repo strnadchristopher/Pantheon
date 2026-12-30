@@ -176,7 +176,17 @@ impl Workspace {
                     .unwrap_or_else(|| "Could not refresh.".into());
                 body.child(page_ui::notice(since, Some(retry(cx)), palette))
             })
-            .child(page_ui::grid(grid, hosts))
+            .child(
+                column()
+                    .gap(px(12.))
+                    .child(page_ui::grid(grid, hosts))
+                    .when(!fleet.hosts.is_empty(), |body| {
+                        body.child(page_ui::small(
+                            "Pausing stops new work only. What is already running continues.",
+                            palette,
+                        ))
+                    }),
+            )
             .child(
                 column()
                     .gap(px(12.))
