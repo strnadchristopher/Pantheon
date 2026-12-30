@@ -60,7 +60,7 @@ pub struct Resolution {
 }
 
 impl UsageHold {
-    /// The card replaces the text box. A state this build does not know leaves the text box.
+    /// Messages wait while this is true. A state this build does not know holds nothing.
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "offered" | "waiting" | "switching")
     }
@@ -92,11 +92,18 @@ impl UsageHold {
     /// The chat the work moved to, until a person writes here again.
     pub fn moved_to(&self, last_typed: Option<f64>) -> Option<(&str, &Resolution)> {
         let resolution = self.resolution.as_ref()?;
-        let id = resolution.continued_session_id.as_deref()?;
-        (self.state == "resolved"
-            && resolution.outcome == "continued_in_new_chat"
-            && last_typed.is_none_or(|at| at <= resolution.resolved_at))
-        .then_some((id, resolution))
+        let id = self.continued_in()?;
+        last_typed
+            .is_none_or(|at| at <= resolution.resolved_at)
+            .then_some((id, resolution))
+    }
+
+    /// The new chat the work continued in, when it could not go on here.
+    pub fn continued_in(&self) -> Option<&str> {
+        let resolution = self.resolution.as_ref()?;
+        (self.state == "resolved" && resolution.outcome == "continued_in_new_chat")
+            .then_some(resolution.continued_session_id.as_deref())
+            .flatten()
     }
 }
 
@@ -126,6 +133,8 @@ pub struct Held {
     pub sending: bool,
     pub error: Option<&'static str>,
     asked: bool,
+    /// The read of how a hold ended is on its way.
+    pub reading: bool,
 }
 
 impl Held {
@@ -185,8 +194,17 @@ impl Held {
         self.hold.is_none() && !std::mem::replace(&mut self.asked, true)
     }
 
+    /// The read got no answer: ask again.
+    pub fn unread(&mut self) {
+        self.reading = false;
+        self.asked = false;
+    }
+
     pub fn disconnected(&mut self) {
         self.sending = false;
+        if self.reading {
+            self.unread();
+        }
     }
 
     /// The press to send: the same one again while its answer is unknown.
@@ -305,6 +323,9 @@ mod tests {
         held.resumed(&Value::Null);
         assert!(held.open().is_none());
         assert!(held.ask());
+        held.reading = true;
+        held.disconnected();
+        assert!(!held.reading && held.ask());
     }
 
     #[test]
@@ -315,5 +336,6 @@ mod tests {
         let moved: UsageHold = serde_json::from_value(value).unwrap();
         assert_eq!(moved.moved_to(Some(90.)).unwrap().0, "new");
         assert!(moved.moved_to(Some(101.)).is_none());
+        assert_eq!(moved.continued_in(), Some("new"));
     }
 }

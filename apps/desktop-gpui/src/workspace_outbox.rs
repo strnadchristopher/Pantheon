@@ -43,6 +43,7 @@ impl Workspace {
             busy: None,
             audience: tile.transcript_view().unwrap_or_default(),
             files: tile.own_images().map(|image| image.id).collect(),
+            held: tile.waits_for_usage(),
             delivery: OutboxDelivery::Queued,
         };
         tile.outbox.push(entry);
@@ -140,9 +141,12 @@ impl Workspace {
             return;
         }
         // A message that arrives ends the gateway's usage hold, and with it the work's own continuation.
-        if tile.waits_for_usage() {
+        if tile.waits_for_usage() || self.follow_usage_hold(key, cx) {
             return;
         }
+        let Some(tile) = self.tile_ref(key) else {
+            return;
+        };
         // The dropped send is older than anything in the outbox, so it goes first.
         if waiting {
             self.retry_optimistic_send(key, cx);
@@ -308,7 +312,8 @@ impl Workspace {
             .filter_map(|image| image.staged.clone())
             .collect::<Vec<_>>();
         let audience = entry.audience;
-        let running = tile.running;
+        // After a usage hold the work may be picking itself up: a held message never interrupts it.
+        let queued = tile.running || entry.held;
         let id = entry.id.clone();
         let typed = entry.typed && self.has_capability(WRITING_STYLE_CAPABILITY);
         let mut text = entry.text.clone();
@@ -344,7 +349,7 @@ impl Workspace {
             text,
             typed_style: (typed && attachments.is_empty()).then_some(true),
             // Behind a running turn it waits its turn there; it never interrupts.
-            queued: running.then_some(true),
+            queued: queued.then_some(true),
             attachments,
             enhance: self.enhance_flag(),
             voice: None,
@@ -365,6 +370,10 @@ impl Workspace {
             && let Some(next) = entry.delivery.transition(OutboxDelivery::Sending)
         {
             entry.delivery = next;
+            // The gateway may have it from here on, so only this chat may retry it.
+            if std::mem::take(&mut entry.held) {
+                self.persist_workspace(cx);
+            }
             cx.notify();
         }
     }

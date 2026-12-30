@@ -121,6 +121,9 @@ def journey(window, out, log):
     window.ready()
     run_out("run out in the light")
     window.png(out / "usage-hold-offered-light.png")
+    send("follow the work")
+    window.ids.type_ascii(DRAFT)
+    window.state(draft=DRAFT)
     window.click(f"{CARD}/switch:fork-openai")
     cleared("the fallback did not give the text box back")
     window.wait(lambda f: "usage-hold-open-chat" in f["anchors"], "the new chat is not linked")
@@ -128,3 +131,9 @@ def journey(window, out, log):
     window.click("usage-hold-open-chat")
     window.wait(lambda f: ["assistant", "Continuing from the earlier chat."]
                 in [list(m) for m in f["state"]["messages"]], "the link did not open the new chat")
+    window.wait(lambda f: ["user", "follow the work"] in [list(m[:2]) for m in f["state"]["messages"]]
+                and not sum(tab["outbox"] for tab in f["state"]["navigationTabs"]),
+                "the held message did not follow the work to its new chat")
+    sent = [json.loads(line) for line in log.with_name("composer-calls.jsonl").read_text().splitlines()]
+    sent = [r for r in sent if r["method"] == "prompt.submit"][-1]
+    require(sent["session_id"] == "usage-hold-moved" and sent["queued"], f"the held message was sent as: {sent}")

@@ -115,6 +115,9 @@ pub struct OutboxPrompt {
     /// Composer files (`PastedImage::id`) this message waits for; it goes once they are uploaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<u64>,
+    /// Typed during a usage hold and never tried: it goes where the work continues.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,6 +481,7 @@ mod tests {
             busy: Some(BusySend::Steer),
             audience: Default::default(),
             files,
+            held: false,
             delivery: OutboxDelivery::Queued,
         };
         let mut draft = TileDraft {
@@ -521,6 +525,7 @@ mod tests {
             busy: None,
             audience: Default::default(),
             files: Vec::new(),
+            held: true,
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),
@@ -532,6 +537,7 @@ mod tests {
         .unwrap();
         let restored: TileDraft = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.outbox[0].id, prompt.id);
+        assert!(restored.outbox[0].held);
         assert_eq!(restored.outbox[0].delivery, OutboxDelivery::Queued);
         assert_eq!(
             prompt.delivery.transition(OutboxDelivery::Sent),

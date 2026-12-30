@@ -8,10 +8,14 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     clock,
+    drafts::OutboxPrompt,
     gateway::Reply,
     usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining},
     wire::{ChooseUsageHold, ReadUsageHold},
 };
+
+/// Marks a file id already renumbered for the chat it moves to.
+const MOVED: u64 = 1 << 63;
 
 impl Tile {
     /// Out of usage: messages wait here until the gateway's hold ends.
@@ -40,12 +44,90 @@ impl Workspace {
             .and_then(|tile| tile.session.as_ref())
             .map(|session| session.session_id.clone())
         {
-            self.call(
+            let sent = self.call(
                 Operation::ReadUsageHold(key, session_id.clone()),
                 ReadUsageHold { session_id },
                 cx,
             );
+            if let Some(tile) = self.tile_mut(key) {
+                tile.usage_hold.reading = sent;
+            }
         }
+    }
+
+    /// Messages typed during a hold go where the work continued. True while that is not known yet.
+    pub(super) fn follow_usage_hold(&mut self, key: u64, cx: &mut Context<Self>) -> bool {
+        let offered = self.gateway_features.contains(FEATURE);
+        let Some(tile) = self.tile_mut(key) else {
+            return false;
+        };
+        let follows = |entry: &OutboxPrompt| entry.held && entry.audience.is_main();
+        if !offered || !tile.outbox.iter().any(follows) {
+            return false;
+        }
+        if tile.usage_hold.reading {
+            return true;
+        }
+        if tile.usage_hold.ask() {
+            self.read_usage_hold(key, cx);
+            return self
+                .tile_ref(key)
+                .is_some_and(|tile| tile.usage_hold.reading);
+        }
+        let Some(id) = tile
+            .usage_hold
+            .hold()
+            .and_then(UsageHold::continued_in)
+            .filter(|id| tile.stored.as_deref() != Some(*id))
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        let (mut moving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut tile.outbox)
+            .into_iter()
+            .partition(follows);
+        tile.outbox = staying;
+        let (mut files, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut tile.images)
+            .into_iter()
+            .partition(|image| moving.iter().any(|entry| entry.files.contains(&image.id)));
+        tile.images = kept;
+        tile.sync_list_tail();
+        let title = self
+            .known_session_title(&id)
+            .unwrap_or(hermes_desktop_gpui::session_ref::PENDING_LABEL)
+            .to_owned();
+        let to = self.stored_tile(id, title, cx);
+        if let Some(tile) = self.tile_mut(to) {
+            for image in &mut files {
+                tile.next_image += 1;
+                let old = std::mem::replace(&mut image.id, tile.next_image);
+                for entry in &mut moving {
+                    for file in &mut entry.files {
+                        // Ids of the two chats can overlap; a moved one is marked by its high bit.
+                        if *file == old {
+                            *file = tile.next_image | MOVED;
+                        }
+                    }
+                }
+                // An upload belongs to the chat it was made in.
+                if !image.bytes.is_empty() {
+                    image.staged = None;
+                    image.reference = None;
+                    image.uploading = false;
+                    image.error = None;
+                }
+            }
+            for file in moving.iter_mut().flat_map(|entry| &mut entry.files) {
+                *file &= !MOVED;
+            }
+            tile.images.extend(files);
+            tile.outbox.extend(moving);
+            tile.sync_list_tail();
+        }
+        self.persist_workspace(cx);
+        self.drain_outbox(to, false, cx);
+        cx.notify();
+        false
     }
 
     pub(super) fn usage_hold_read(
@@ -55,11 +137,15 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let Ok(read) = reply.decode::<ReadUsageHold>() else {
-            return;
-        };
+        let unknown = reply.retryable();
+        let read = reply.decode::<ReadUsageHold>();
         if let Some(tile) = self.held_tile(key, session_id) {
-            tile.usage_hold.apply_value(&read.hold);
+            tile.usage_hold.reading = false;
+            match read {
+                Ok(read) => tile.usage_hold.apply_value(&read.hold),
+                Err(_) if unknown => tile.usage_hold.unread(),
+                Err(_) => {}
+            }
             self.drain_outbox(key, false, cx);
             cx.notify();
         }
