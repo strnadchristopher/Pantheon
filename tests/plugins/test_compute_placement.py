@@ -174,6 +174,32 @@ def test_he_sits_down_work_pauses_and_goes_on_when_he_leaves(hub):
     assert placement.status('mine', hub.now)[1] == 'running' and hub.said[-1] == ('resume', 'job-mine')
 
 
+def test_an_agent_that_can_move_finishes_its_step_before_it_is_paused(hub):
+    run(hub, 'mine', needs={'gpu': True}, repeat_safe=True)  # only Archie has the GPU, so there is nowhere to move
+    hub.metrics['archie']['person']['active'] = True
+    later(hub, 60)
+    leaving = placement.status('mine', hub.now)
+    assert (leaving.state, leaving.leave) == ('running', True) and not hub.said
+    assert placement.move('mine', hub.now, hub).host == 'archie'
+    later(hub, 30)
+    assert placement.status('mine', hub.now).state == 'paused' and hub.said == [('pause', 'job-mine')]
+    hub.metrics['archie']['person']['active'] = False
+    later(hub, 30)
+    assert placement.status('mine', hub.now).state == 'running'
+    hub.metrics['archie']['person']['active'] = True
+    later(hub, 60)
+    assert placement.status('mine', hub.now).state == 'running', 'each time he sits down it gets the full time'
+
+
+def test_a_queue_file_from_the_version_before_keeps_its_work(hub):
+    run(hub, 'mine')
+    with store.opened() as db:
+        db.execute('ALTER TABLE placements DROP COLUMN leaving_since')
+        db.execute('PRAGMA user_version=2')
+    later(hub, 30)
+    assert placement.status('mine', hub.now).state == 'running'
+
+
 def test_work_can_move_when_he_sits_down(hub):
     run(hub, 'mine')
     with store.opened() as db:

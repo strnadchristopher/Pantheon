@@ -22,7 +22,7 @@ HERE = 'noah'  # this machine: no ssh name, and the last choice, because the gat
 # host, agents, agents during an Xcode build, load per core, free RAM (GB), free disk (GB)
 LIMITS = (('archie', 10, 10, 1.5, 4, 20), ('sonnet', 6, 2, 1.5, 2, 20), ('haiku', 3, 3, 1.5, 1.5, 5),
           ('noah', 2, 2, 1.0, 1.5, 10))
-VERSION = 2  # raise it with every change to the schema or the rows above
+VERSION = 3  # raise it with every change to the schema or the rows above
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS hosts (name TEXT PRIMARY KEY, ssh TEXT NOT NULL, tz TEXT NOT NULL, hours TEXT NOT NULL,
   seen TEXT NOT NULL DEFAULT '{}');
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS placements (seq INTEGER PRIMARY KEY, id TEXT NOT NULL
   title TEXT NOT NULL, owner TEXT, needs TEXT NOT NULL, repeat_safe INTEGER NOT NULL, exclusive_seconds INTEGER,
   state TEXT NOT NULL, host TEXT, runs INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0,
   note TEXT NOT NULL DEFAULT '', refusals TEXT NOT NULL DEFAULT '{}', since REAL NOT NULL, placed_at REAL, started REAL,
-  touched REAL NOT NULL, hold_end REAL);
+  touched REAL NOT NULL, hold_end REAL, leaving_since REAL);
 """
 
 
@@ -64,6 +64,7 @@ def _initialize(db):
         for statement in filter(str.strip, _SCHEMA.split(';')):
             db.execute(statement)
         add_column_if_missing(db, 'jobs', 'draining', 'draining INTEGER NOT NULL DEFAULT 0')
+        add_column_if_missing(db, 'placements', 'leaving_since', 'leaving_since REAL')
         db.executemany('INSERT OR IGNORE INTO hosts (name, ssh, tz, hours) VALUES (?,?,?,?)', HOSTS)
         db.execute("UPDATE hosts SET ssh='haiku' WHERE name='haiku' AND ssh='ideapad'")  # version 1's name for it
         db.executemany('INSERT OR IGNORE INTO limits VALUES (?,?,?,?,?,?)', LIMITS)
