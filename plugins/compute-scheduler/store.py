@@ -15,14 +15,14 @@ FALLBACKS = ('wait', 'other_host', 'split', 'tell')
 # The user's computer has free hours. The others have none set, so they are always open to a job sent there.
 HOSTS = (('archie', 'archie', 'America/Chicago', 'Sun-Fri 02:00-16:00'),
          ('sonnet', 'm1', 'America/Chicago', 'always'),
-         ('haiku', 'ideapad', 'America/Chicago', 'always'),
+         ('haiku', 'haiku', 'America/Chicago', 'always'),
          ('noah', '', 'America/Chicago', 'always'))
 HERE = 'noah'  # this machine: no ssh name, and the last choice, because the gateway answers the user from it
 # What each computer takes at once. Starting values, tuned by measurement in the queue file, never here.
 # host, agents, agents during an Xcode build, load per core, free RAM (GB), free disk (GB)
 LIMITS = (('archie', 10, 10, 1.5, 4, 20), ('sonnet', 6, 2, 1.5, 2, 20), ('haiku', 3, 3, 1.5, 1.5, 5),
           ('noah', 2, 2, 1.0, 1.5, 10))
-VERSION = 1  # raise it with every change to the schema or the rows above
+VERSION = 2  # raise it with every change to the schema or the rows above
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS hosts (name TEXT PRIMARY KEY, ssh TEXT NOT NULL, tz TEXT NOT NULL, hours TEXT NOT NULL,
   seen TEXT NOT NULL DEFAULT '{}');
@@ -65,6 +65,7 @@ def _initialize(db):
             db.execute(statement)
         add_column_if_missing(db, 'jobs', 'draining', 'draining INTEGER NOT NULL DEFAULT 0')
         db.executemany('INSERT OR IGNORE INTO hosts (name, ssh, tz, hours) VALUES (?,?,?,?)', HOSTS)
+        db.execute("UPDATE hosts SET ssh='haiku' WHERE name='haiku' AND ssh='ideapad'")  # version 1's name for it
         db.executemany('INSERT OR IGNORE INTO limits VALUES (?,?,?,?,?,?)', LIMITS)
         db.execute(f'PRAGMA user_version={VERSION}')
 
