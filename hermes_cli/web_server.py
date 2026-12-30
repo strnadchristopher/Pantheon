@@ -1153,7 +1153,7 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
     # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
     # (#88617). Both rules live in web_server_keepalive, shared with
     # web_server_lifecycle.build_listener_server.
-    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
+    from hermes_cli.web_server_keepalive import HTTP_KEEP_ALIVE_S, listener_ws_ping, listener_ws_protocol
 
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
@@ -1196,6 +1196,7 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         ws=listener_ws_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
+        timeout_keep_alive=HTTP_KEEP_ALIVE_S,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer
         # behind a tunnel (SSH-isolated backend, public gate) keeps it.
         ws_per_message_deflate=ssh_isolated or not _is_loopback or bool(app.state.auth_required),

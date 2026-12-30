@@ -123,6 +123,18 @@ def test_start_server_disables_ws_ping_on_loopback(monkeypatch):
     assert captured["ws_per_message_deflate"] is False
 
 
+def test_listeners_keep_an_idle_connection_longer_than_the_desktop_does(monkeypatch):
+    """uvicorn's 5 s close met the desktop's 5 s board poll: over a slow link the poll was sent on a
+    connection already being closed and failed. The desktop drops its idle connections at 90 s."""
+    from hermes_cli.web_server_lifecycle import build_listener_server
+
+    config, _server = build_listener_server(lambda *a: None, "127.0.0.1", 0, auth_required=False)
+    assert config.timeout_keep_alive > 90
+    captured = _stub_uvicorn(monkeypatch)
+    web_server.start_server(host="127.0.0.1", port=0, open_browser=False)
+    assert captured["timeout_keep_alive"] > 90
+
+
 def test_start_server_accepts_base64_desktop_attachments_above_preview_limit(monkeypatch):
     """The gateway frame cap must fit the Desktop attachment default after
     base64 expansion and JSON framing; uvicorn's 16 MiB default would reject

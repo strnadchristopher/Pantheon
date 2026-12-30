@@ -53,12 +53,28 @@ impl Workspace {
         let Some(identity) = &self.identity else {
             return;
         };
-        self.native = Native::default();
-        self.native.host.bind(plugins::Scope {
+        let kept = self.native.host.bind(plugins::Scope {
             connection: identity.instance_id.clone(),
             profile: identity.profile_id.clone(),
             epoch: self.connection,
         });
+        let native = std::mem::take(&mut self.native);
+        self.native = if kept {
+            // The same gateway again: open surfaces stay as they are, and each is read anew.
+            Native {
+                saving: BTreeSet::new(),
+                dirty: BTreeSet::new(),
+                polled: BTreeMap::new(),
+                directives: BTreeMap::new(),
+                inventory: InventorySync::default(),
+                ..native
+            }
+        } else {
+            Native {
+                host: native.host,
+                ..Native::default()
+            }
+        };
         self.load_native_storage();
         self.refresh_native_inventory(cx);
         self.poll_native(self.connection, cx);
@@ -109,6 +125,11 @@ impl Workspace {
                         && app.native.selected.as_ref() == Some(&key);
                     if !directive && !status && !selected && app.native.pane.as_ref() != Some(&key)
                     {
+                        continue;
+                    }
+                    if !app.native.polled.contains_key(&key) {
+                        // Kept through a reconnect and not read since.
+                        app.reload_native_key(&key, cx);
                         continue;
                     }
                     let surface = &app.native.host.views[&key];
@@ -607,6 +628,12 @@ impl Workspace {
             .and_then(|value| pending.request.decode(value));
         let refresh = pending.slot == "refresh" && result.is_ok();
         let saved = pending.slot == "save";
+        if result.is_err() {
+            // A read can fail long after it was sent; the wait before the next runs from here.
+            self.native
+                .polled
+                .insert(pending.key.clone(), std::time::Instant::now());
+        }
         let before = self.native.host.views.get(&pending.key).map(|s| {
             (
                 s.view.data["blocks"].clone(),

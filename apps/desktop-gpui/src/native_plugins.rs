@@ -150,10 +150,14 @@ pub struct Surface {
     pub background: BTreeSet<String>,
     pub touched: bool,
     pub effects: Vec<Effect>,
+    /// Failed content reads in a row; each one doubles the wait before the next check.
+    pub failures: u32,
 }
 #[derive(Default)]
 pub struct Host {
     scope: Option<Scope>,
+    /// The gateway and profile everything below was read from.
+    source: Option<(String, String)>,
     python: BTreeMap<String, &'static python::PythonPlugin>,
     enabled: BTreeSet<String>,
     inventory_rows: BTreeSet<String>,
@@ -164,19 +168,35 @@ pub struct Host {
     pub storage: BTreeMap<String, BTreeMap<String, Value>>,
 }
 impl Host {
-    pub fn bind(&mut self, scope: Scope) {
+    /// A reconnect to the same gateway and profile keeps what was loaded, so boards stay on
+    /// screen until their next read lands. Any other scope starts empty.
+    /// Returns whether it kept anything.
+    pub fn bind(&mut self, scope: Scope) -> bool {
         self.disconnect();
+        let source = (scope.connection.clone(), scope.profile.clone());
+        let same = self.source.as_ref() == Some(&source);
+        if !same {
+            *self = Self {
+                next_revision: self.next_revision,
+                source: Some(source),
+                ..Self::default()
+            };
+        }
         self.scope = Some(scope);
+        same
     }
+    /// Without a scope nothing can be requested or committed; loaded surfaces stay readable.
     pub fn disconnect(&mut self) {
         self.scope = None;
         self.inventory_ready = false;
-        self.python.clear();
-        self.enabled.clear();
-        self.inventory_rows.clear();
-        self.backend_keys.clear();
-        self.views.clear();
-        self.storage.clear();
+        for surface in self.views.values_mut() {
+            surface.loading.clear();
+            surface.background.clear();
+            surface.versions.clear();
+            surface.failures = 0;
+            // A save cut off here may never have landed: the gateway's copy is read again.
+            surface.touched = false;
+        }
     }
     pub fn scope(&self) -> Option<&Scope> {
         self.scope.as_ref()
@@ -360,7 +380,8 @@ impl Host {
                 .insert(0, Node::new("delivery", Kind::Muted, message));
         }
         // A background check stays invisible; a first load or an asked-for refresh shows.
-        if s.view.data.is_null() && !s.loading.is_empty()
+        // While a first load's error is up, quiet retries leave it steady.
+        if s.view.data.is_null() && !s.loading.is_empty() && s.error.is_none()
             || s.loading.iter().any(|slot| !s.background.contains(slot))
         {
             node.children.insert(
@@ -402,7 +423,8 @@ impl Host {
         node
     }
     /// Whether a background check of `key` is due: not while it loads, never into an error
-    /// a retry cannot fix, and at most once per `interval` seconds.
+    /// a retry cannot fix, and at most once per `interval` seconds, backing off to a minute
+    /// while reads fail.
     pub fn poll_due(
         &self,
         key: &ViewKey,
@@ -419,9 +441,11 @@ impl Host {
                 || e.starts_with("This plugin is disabled")
                 || e.starts_with("This plugin route is unavailable")
         });
+        let interval = interval.clamp(1, 3600);
+        let wait = (interval << surface.failures.min(6)).min(interval.max(MAX_POLL_BACKOFF));
         !permanent
             && surface.loading.is_empty()
-            && last.is_none_or(|at| now.duration_since(at).as_secs() >= interval.clamp(1, 3600))
+            && last.is_none_or(|at| now.duration_since(at).as_secs() >= wait)
     }
     /// A poll's request: it loads like any other but is never drawn as "Refreshing…", so an
     /// unchanged board stays exactly as it is on screen.
@@ -431,8 +455,12 @@ impl Host {
         slot: &str,
         request: &Request,
     ) -> Option<u64> {
+        let error = self.views.get(key)?.error.clone();
         let revision = self.start(key, slot, request)?;
-        self.views.get_mut(key)?.background.insert(slot.into());
+        let surface = self.views.get_mut(key)?;
+        surface.background.insert(slot.into());
+        // Only an answer takes an error down; clearing it here made it blink with every check.
+        surface.error = error;
         Some(revision)
     }
     pub fn start(&mut self, key: &ViewKey, slot: &str, request: &Request) -> Option<u64> {
@@ -485,12 +513,29 @@ impl Host {
         s.background.remove(slot);
         match result {
             Err(e) => {
+                // A failed Python action owes the user an answer; a failed read does not.
+                let acted = s.view.local.contains_key("python.rollback");
+                if slot == "data" {
+                    s.failures = s.failures.saturating_add(1);
+                }
                 if python.is_some() {
                     if let Some(Value::Object(local)) = s.view.local.remove("python.rollback") {
                         s.view.local = local.into_iter().collect();
                     }
                 }
+                if slot == "saved" {
+                    s.view
+                        .local
+                        .insert("state-unavailable".into(), Value::Bool(true));
+                }
                 let reason = e.replace(' ', "_");
+                if matches!(slot, "data" | "saved")
+                    && !acted
+                    && !s.view.data.is_null()
+                    && !retry_cannot_fix(&reason)
+                {
+                    return;
+                }
                 s.error = Some(match reason.as_str() {
                     "board_unavailable" => "This board is unavailable on the gateway. It may have been removed, or GenUI is not installed there.".into(),
                     "http_413" => "This plugin's request or response is too large. Reduce its content and try again.".into(),
@@ -504,11 +549,6 @@ impl Host {
                     "plugin_load_failed" | "gateway_read_failed" => format!("Could not load {}. Check the gateway connection and retry.", key.surface),
                     _ => e,
                 });
-                if slot == "saved" {
-                    s.view
-                        .local
-                        .insert("state-unavailable".into(), Value::Bool(true));
-                }
             }
             Ok(data) => match slot {
                 "data" => {
@@ -548,6 +588,8 @@ impl Host {
                         s.view.saved.clear();
                     }
                     s.view.data = data;
+                    s.error = None;
+                    s.failures = 0;
                 }
                 "saved" => {
                     s.view.local.remove("state-unavailable");
@@ -599,6 +641,26 @@ impl Host {
             }
         }
     }
+}
+
+/// Longest wait, in seconds, between quiet checks of a surface whose reads keep failing.
+const MAX_POLL_BACKOFF: u64 = 60;
+
+/// The gateway answered, and asking again gets the same answer.
+fn retry_cannot_fix(reason: &str) -> bool {
+    matches!(
+        reason,
+        "board_unavailable"
+            | "plugin_unavailable"
+            | "plugin_route_unavailable"
+            | "plugin_disabled"
+            | "plugin_request_refused"
+            | "http_400"
+            | "http_403"
+            | "http_404"
+            | "http_405"
+            | "http_413"
+    )
 }
 
 /// Directives are found only in prose, never code fences. Unknown/disabled
