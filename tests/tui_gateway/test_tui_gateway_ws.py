@@ -544,7 +544,7 @@ def test_legacy_fallback_keeps_the_ticket_profile_for_sessionless_scoped_handler
     ("session.archive", {"session_id": "owned", "archived": True}),
 ])
 def test_legacy_fallback_never_writes_an_authority_owned_session(monkeypatch, tmp_path, method, params):
-    """A session write the authority answers -32601 for must not reach the legacy writer: it would
+    """A write on an authority-owned session is the authority's: its own verb or -32601, never the legacy writer. It would
     change the authority's state.db behind its receipts and revision fence (and a delete would leave
     the authority holding a live session whose row is gone)."""
     from types import SimpleNamespace
@@ -561,6 +561,8 @@ def test_legacy_fallback_never_writes_an_authority_owned_session(monkeypatch, tm
                                      instance_id="current", persistence=storage_handle(tmp_path), epoch=db.runtime.begin_epoch(instance_id="current"))
         authority.sessions["owned"] = LiveSession(None, "route")
         monkeypatch.setattr(server, "_profile_db", lambda *_a, **_k: contextlib.nullcontext(db))
+        legacy = []
+        monkeypatch.setitem(server._methods, method, lambda rid, params: legacy.append(params))
         sent, inbound = [], [json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})]
 
         class FakeWS:
@@ -582,9 +584,14 @@ def test_legacy_fallback_never_writes_an_authority_owned_session(monkeypatch, tm
 
         asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "owner", "instance_id": "current"}))
         reply = next(frame for frame in sent if frame.get("id") == 1)
-        assert reply["error"]["code"] == -32601, reply
+        assert not legacy, "the legacy writer ran on an authority-owned session"
         row = session_row(db, "owned")
-        assert row is not None and not row.get("archived") and row["runtime_revision"] == revision
+        if method == "session.archive":  # the authority's own verb: its fenced sidebar mutation
+            assert reply["result"]["archived"] is True, reply
+            assert row is not None and row.get("archived") and row["runtime_revision"] == revision + 1
+        else:
+            assert reply["error"]["code"] == -32601, reply
+            assert row is not None and not row.get("archived") and row["runtime_revision"] == revision
         assert "owned" in authority.sessions
 
 

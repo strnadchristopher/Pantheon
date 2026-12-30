@@ -456,6 +456,10 @@ class AdmissionRepository(Protocol):
         """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker`` and, when given, passes ``accept`` (a pure test of that payload); ``None`` when no row does. Reading stops at the answer."""
         ...
 
+    def latest_admissions(self, *, session_ids: Sequence[str], payload_marker: str) -> dict[str, AdmissionRecord]:
+        """``latest_admission`` for many sessions in one read, keyed by session; a session with no such row is absent."""
+        ...
+
     def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
         """The session's first row by ``seq``, of any status, admitted by a producer (principal ``automation:...``) whose automation descriptor admits ``identity`` (``session_rules.automation.admits_identity``): its own, or a member of its completion batch. ``None`` when no row does. A person's inputs are never read."""
         ...

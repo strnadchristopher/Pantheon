@@ -10,7 +10,7 @@ import threading
 import traceback
 
 from shared_authority_peer import ModelPeer
-from tests.waiting import wait_until
+from tests.waiting import async_wait_until, wait_until
 
 
 async def probe(mode, peer):
@@ -149,9 +149,13 @@ async def probe(mode, peer):
             before['unknown_sid'], replace(source, chat_id='unknown-media'), adapter)])
         # A chat message lost mid-turn settles at recovery (never replayed) instead of pausing (#164405).
         assert result[before['unknown_sid']] == 'ready', result
-        task = authority.sessions[sid].task
-        if task:
-            await asyncio.wait_for(task, 35)
+        # The lost turn never saved its input, so restart resume admits that message again
+        # (session_restart_resume): wait for both chats' turns.
+        await async_wait_until(lambda: all(row['status'] == 'terminal' for one in (sid, before['unknown_sid'])
+                                           for row in rows(one)), timeout=35, what='both recovered turns to settle')
+        for one in (sid, before['unknown_sid']):  # a turn delivers its reply after its row settles
+            if task := authority.sessions[one].task:
+                await asyncio.wait_for(task, 35)
         after = rows(sid)
         assert after[0]['status'] == 'terminal' and after[0]['outcome'] == 'completed', after
         assert after[0]['payload'] == before['saved']['payload']
@@ -159,16 +163,20 @@ async def probe(mode, peer):
         assert (lost['status'], lost['outcome']) == ('terminal', 'interrupted'), lost
         assert Path(restore_native(after[0]['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
         if initial[0]['status'] != 'terminal':
-            assert len(peer.requests) == 1, peer.requests
-            wire = json.dumps(peer.requests[0]['messages'])
-            # False explicitly means a cached-file reference, not implicit text inlining.
-            assert str(retained) in wire, wire
-            for text in ('MEDIA_RECOVERY_INPUT', 'ORIGINAL_CHANNEL_CONTEXT',
-                         'ORIGINAL_CHANNEL_PROMPT', 'ORIGINAL_QUOTE'):
-                assert text in wire, (text, wire)
-            assert 'MUTATED_' not in wire
-            delivery = next(d for d in adapter.deliveries if 'LOCAL_ACK' in d['content'])
-            assert delivery['chat_id'] == source.chat_id and delivery['reply_to'] == 'media-1', delivery
+            assert [(row['request_id'].split(':')[0], row['outcome']) for row in rows(before['unknown_sid'])[1:]] == [
+                ('restart-resume', 'completed')], rows(before['unknown_sid'])
+            assert len(peer.requests) == 2, peer.requests
+            for request in peer.requests:
+                wire = json.dumps(request['messages'])
+                # False explicitly means a cached-file reference, not implicit text inlining.
+                assert str(retained) in wire, wire
+                for text in ('MEDIA_RECOVERY_INPUT', 'ORIGINAL_CHANNEL_CONTEXT',
+                             'ORIGINAL_CHANNEL_PROMPT', 'ORIGINAL_QUOTE'):
+                    assert text in wire, (text, wire)
+                assert 'MUTATED_' not in wire
+            delivery = next(d for d in adapter.deliveries
+                            if 'LOCAL_ACK' in d['content'] and d['chat_id'] == source.chat_id)
+            assert delivery['reply_to'] == 'media-1', delivery
             assert delivery['metadata']['thread_id'] == 'topic-7', delivery
         else:
             assert not peer.requests and not adapter.deliveries

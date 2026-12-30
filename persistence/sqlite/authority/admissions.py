@@ -221,6 +221,12 @@ class SQLiteAdmissionRepository:
             return _record(store.latest_session_admission(self._store.holder(), session_id=session_id,
                                                           payload_marker=payload_marker, accept=accept))
 
+    def latest_admissions(self, *, session_ids: Sequence[str], payload_marker: str) -> dict[str, AdmissionRecord]:
+        with refused():
+            found = store.latest_session_admissions(self._store.holder(), session_ids=tuple(session_ids),
+                                                    payload_marker=payload_marker)
+            return {sid: _record(row) for sid, row in found.items()}
+
     def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
         with refused():
             return _record(owner.admitting(self._store.holder(), session_id=session_id, identity=identity))

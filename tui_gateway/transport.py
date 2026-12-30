@@ -138,11 +138,17 @@ class StdioTransport:
     """Writes JSON frames to a stream (usually ``sys.stdout``) resolved via a callable, so runtime
     monkey-patches of the stream keep working."""
 
-    __slots__ = ("_lock", "_stream_getter")
+    __slots__ = ("_lock", "_mailbox", "_stream_getter")
 
     def __init__(self, stream_getter: Callable[[], Any], lock: threading.Lock) -> None:
         self._stream_getter = stream_getter
         self._lock = lock
+        self._mailbox = FanoutTransport(self)
+
+    @accepts_encoded
+    def post(self, obj: dict, *, encoded: str | None = None) -> bool:
+        """``write`` that never waits for the reader: posted frames keep their order on one writer thread."""
+        return self._mailbox.write(obj, encoded=encoded)
 
     @accepts_encoded
     def write(self, obj: dict, *, encoded: str | None = None) -> bool:

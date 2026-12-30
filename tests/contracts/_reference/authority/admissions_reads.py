@@ -90,6 +90,10 @@ class AdmissionReadsMixin:
                     and (accept is None or accept(r["payload"]))), None)
         return rows.record(row) if row is not None else None
 
+    def latest_admissions(self, *, session_ids: Sequence[str], payload_marker: str) -> dict[str, AdmissionRecord]:
+        found = {sid: self.latest_admission(session_id=sid, payload_marker=payload_marker) for sid in session_ids}
+        return {sid: row for sid, row in found.items() if row is not None}
+
     def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
         selected = rows.session_rows(self._committed(), session_id)
         row = next((r for r in selected if r["principal_id"].startswith("automation:") and admits_identity(r["payload"], identity)), None)
