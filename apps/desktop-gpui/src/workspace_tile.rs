@@ -373,6 +373,9 @@ impl Tile {
                 }
                 parsed_tail.clear(); // The projected row indices may have changed.
             }
+            if same_session {
+                super::older_messages::keep_thinking(&self.messages, &mut messages);
+            }
             // Only the newest page came: the older rows already read stay above it.
             let kept = if older.is_some() && same_session && !self.older.rewritten {
                 hermes_desktop_gpui::transcript::loaded_above(&self.messages, &messages)

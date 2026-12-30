@@ -159,7 +159,7 @@ impl Workspace {
         };
         crate::activity_rows::tool_ui::thinking(
             message,
-            &format!("{}{key}-{msg_ix}", crate::activity_rows::THINKING_PREFIX),
+            &crate::activity_rows::thinking_id(key, msg_ix),
             self.ui_settings.expand_thinking,
             palette,
             &presentation,
@@ -174,6 +174,7 @@ impl Workspace {
         for tile in &mut self.tabs {
             tile.reset_activity_list();
         }
+        self.read_open_thinking(cx);
         self.save_ui_settings(cx);
         cx.notify();
     }

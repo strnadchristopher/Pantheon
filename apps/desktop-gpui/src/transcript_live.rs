@@ -77,7 +77,7 @@ impl Tile {
 }
 
 pub(super) fn has_reasoning(message: &Message) -> bool {
-    !message.reasoning_text().trim().is_empty()
+    message.has_reasoning()
 }
 
 impl super::Workspace {

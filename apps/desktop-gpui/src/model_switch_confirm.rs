@@ -6,11 +6,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
-    gateway::Reply,
+    gateway::{HydratedSnapshot, Reply},
     model_catalog::ModelChoice,
-    wire::{
-        CompressPayload, CompressSession, CompressionReceipt, CompressionReply, Method, Resume,
-    },
+    wire::{CompressPayload, CompressSession, CompressionReceipt, CompressionReply},
 };
 
 /// A guarded mid-chat pick. The draft stays in the editor until the model is applied.
@@ -265,22 +263,13 @@ impl Workspace {
         }) {
             return;
         }
-        let compact_wire = self.compact_wire_supported();
         let session_id = receipt.session_id.clone();
-        if !self.call_hydrated(
+        let paged = self.transcript_pages_supported();
+        if !self.attach(
+            key,
+            session_id,
             Operation::ResumeAfterModelCompaction(key, receipt),
-            Resume {
-                session_id,
-                display_projection: true,
-                omit_messages: false,
-                display_only: compact_wire,
-                include_inventory: compact_wire.then_some(false),
-                if_none_match: None,
-                after_message_count: None,
-                after_display_count: None,
-                prefix_etag: None,
-                compact_artifacts: false,
-            },
+            paged,
             cx,
         ) {
             self.model_compaction_failed(key, "Could not reload the compacted conversation", cx);
@@ -293,10 +282,10 @@ impl Workspace {
         &mut self,
         key: u64,
         receipt: CompressionReceipt,
-        reply: Reply,
+        result: Result<HydratedSnapshot, String>,
         cx: &mut Context<Self>,
     ) {
-        let hydrated = match reply.into_hydrated_snapshot(Resume::NAME) {
+        let hydrated = match result {
             Ok(view) if receipt.matches_snapshot(&view.snapshot) => view,
             Ok(_) => {
                 self.model_compaction_failed(

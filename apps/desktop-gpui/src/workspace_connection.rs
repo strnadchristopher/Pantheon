@@ -550,6 +550,8 @@ impl Workspace {
                     | Operation::Create(_)
                     | Operation::Resume(_)
                     | Operation::NewestMessages(_)
+                    | Operation::Peek(_)
+                    | Operation::ReadThinking(..)
                     | Operation::OlderMessages(..)
                     | Operation::Submit(_)
                     | Operation::VoiceSubmit(..)
