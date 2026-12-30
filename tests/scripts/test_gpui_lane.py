@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -229,7 +230,8 @@ case " $SSH_ANSWERS " in *" $1 "*) echo "0.50 8";; *) exit 255;; esac
 
 
 def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: str,
-                        scheduler: str = "") -> tuple[subprocess.CompletedProcess[str], list[str]]:
+                        scheduler: str = "", script: str = "lane",
+                        **extra: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run `lane <command>` with `ssh` and `rsync` replaced, so no machine is contacted; return
     the run and the machines it asked, in order."""
     fakes = tmp_path / "fakes"
@@ -255,8 +257,8 @@ def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: s
     python.write_text(f'#!/bin/sh\necho "$@" >>"{tmp_path}/scheduler-asked"\n{scheduler}\n', encoding="utf-8")
     python.chmod(0o755)
     env.update(PANTHEON_RUNTIME_ROOT=str(runtime), XDG_CONFIG_HOME=str(tmp_path / "config"))
-    run = subprocess.run(["bash", str(SCRIPTS / "lane"), command], env=env, capture_output=True, text=True,
-                         timeout=30, check=False)
+    run = subprocess.run(["bash", str(SCRIPTS / script), command], env={**env, **extra}, capture_output=True,
+                         text=True, timeout=30, check=False)
     return run, asked.read_text(encoding="utf-8").split()
 
 
@@ -353,3 +355,71 @@ case "$*" in *__prepare*) HOME="{home}" exec "$@" ;; esac
 def test_haiku_is_not_a_listed_build_host():
     listed = (SCRIPTS / "build-hosts").read_text(encoding="utf-8").splitlines()
     assert not [line for line in listed if line.startswith(("haiku ", "ideapad "))]
+
+
+@pytest.fixture
+def queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The scheduler's own queue file, in a home of this test's."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.delenv("COMPUTE_JOB", raising=False)
+    store = import_module("plugins.compute-scheduler.store")
+    with store.opened() as db:
+        db.execute("UPDATE hosts SET hours='always'")
+        db.commit()
+        yield store, db
+
+
+def _say(queue, available: bool) -> None:
+    store, db = queue
+    store.set_override(db, "archie", time.time(), available=available, until=None, who="t", words="t")
+    db.commit()
+
+
+@pytest.mark.parametrize("way", [{}, {"LANE_PICKER": "load"}, {"LANE_HOST": "archie"}, {"script": "archie.sh"}])
+def test_no_way_in_contacts_a_closed_machine(checkout: Path, tmp_path: Path, queue, way: dict[str, str]):
+    _say(queue, available=False)
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", **way)
+    assert run.returncode == 2 and "archie: closed to agents" in run.stderr, run.stderr
+    assert "archie" not in asked
+
+
+def test_an_open_machine_is_used_beside_a_closed_one(checkout: Path, tmp_path: Path, queue):
+    _say(queue, available=False)
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie ideapad")
+    assert run.returncode == 0, run.stderr
+    assert set(asked) == {"ideapad"}
+
+
+def _host_open(**extra: str) -> tuple[int, str]:
+    run = subprocess.run([sys.executable, str(SCRIPTS / "host-open"), "archie"], env={**os.environ, **extra},
+                         capture_output=True, text=True, timeout=30, check=False)
+    return run.returncode, run.stdout + run.stderr
+
+
+def test_the_users_word_outranks_the_weekly_hours(queue):
+    _, db = queue
+    other_day = time.strftime("%a", time.localtime(time.time() - 3 * 86400))
+    db.execute("UPDATE hosts SET hours=? WHERE name='archie'", (f"{other_day} 02:00-03:00",))
+    db.commit()
+    assert _host_open()[0] == 1
+    _say(queue, available=True)
+    assert _host_open() == (0, "")
+
+
+def test_a_queue_file_from_before_overrides_still_answers(queue):
+    _, db = queue
+    for table in ("overrides", "pauses", "placements"):
+        db.execute(f"DROP TABLE {table}")
+    db.commit()
+    assert _host_open() == (0, "")
+
+
+def test_an_exclusive_job_keeps_other_lanes_out_but_not_its_own(queue):
+    store, db = queue
+    job = store.add(db, title="benchmark", host="archie", command="true", resources="[]", exclusive=1, seconds=60,
+                    fallback="wait", state="running")
+    db.commit()
+    job = job if isinstance(job, str) else job["id"]
+    code, why = _host_open()
+    assert code == 1 and "to itself" in why
+    assert _host_open(COMPUTE_JOB=job) == (0, "")
