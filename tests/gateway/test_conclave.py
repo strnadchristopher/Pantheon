@@ -5,8 +5,9 @@ import pytest
 
 from agent.tool_dispatch_helpers import make_tool_result_message
 from gateway.agent_identity import main_agent_name
-from gateway.conclave import turn_display
+from gateway.conclave import NOTICE_HEADER, turn_display
 from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
+from gateway.session_agent_message import _wake_main
 from gateway.session_display import restore_display
 from gateway.session_restart_resume import _continuation_payload
 from tests.fixtures.storage_seed import seed_messages
@@ -127,6 +128,11 @@ async def test_stored_rows_are_placed_by_kind_and_each_view_pages_whole(tmp_path
                 'completion_note': ['n1'], 'home_project': {**note, 'kind': 'finished', 'line': 'x'}}},
             {'role': 'assistant', 'content': 'thread asks you', 'display_metadata': {
                 'completion_note': ['n2'], 'home_project': {**note, 'kind': 'needs_you', 'line': 'x'}}},
+            {'role': 'user', 'content': f'{NOTICE_HEADER} Messages are being held.]',
+             'display_kind': 'internal_notification'},
+            {'role': 'assistant', 'content': 'let them wait'},
+            {'role': 'user', 'content': 'Reminder: tea', 'display_kind': 'internal_notification'},
+            {'role': 'assistant', 'content': 'time for tea'},
             {'role': 'user', 'content': 'person 2'},
             {'role': 'assistant', 'content': None, 'tool_calls': [
                 {'id': 'm', 'type': 'function', 'function': {'name': 'desktop_project', 'arguments': '{}'}}]},
@@ -142,7 +148,7 @@ async def test_stored_rows_are_placed_by_kind_and_each_view_pages_whole(tmp_path
                           {'role': 'assistant', 'content': f'to agent more {index}'})
         seed_messages(env.store, home, {'role': 'user', 'content': 'person 3'})
 
-        expected = ['person 0', 'answer 0', 'thread asks you', 'person 2', 'answer 2', 'person 3']
+        expected = ['person 0', 'answer 0', 'thread asks you', 'Reminder: tea', 'time for tea', 'person 2', 'answer 2', 'person 3']
         assert said((await view(env, home, 'main'))['rows']) == expected
         for order in ('latest', 'oldest'):
             for name in ('main', 'conclave'):
@@ -185,3 +191,25 @@ async def test_conclave_belongs_to_the_main_agent_only_and_survives_a_restart(tm
                                             {'admission_id': 'a', 'attempt': 1, 'text': 'hi'})
             shown = turn_display(resumed)
             assert shown == {'kind': 'hidden', 'audience': 'conclave'} == restore_display(shown)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_about_held_agent_messages_is_a_conclave_turn(tmp_path, monkeypatch):
+    """The gateway's own notice wakes the main agent, and neither it nor the answer reaches the person's chat."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        home = (await _resume(env.viewer))['session_id']
+
+        async def act(sid, event):
+            pass
+
+        env.runner._handle_message = storing_model(env, act)
+        await rpc(env.viewer, 'prompt.submit', session_id=home, input_id='a', text='What is for lunch')
+        await async_wait_until(lambda: starts(env, home) and not env.store.admissions.list(session_id=home),
+                               what='the first turn')
+        assert await _wake_main(env.authority, f'{NOTICE_HEADER} Messages are being held.]', 'held:1')
+        await async_wait_until(lambda: len(starts(env, home)) == 2 and not env.store.admissions.list(session_id=home),
+                               what='the notice turn')
+        assert starts(env, home)[-1]['audience'] == 'conclave'
+        assert said((await view(env, home, 'main'))['rows']) == ['What is for lunch', 'Reply to: is for lunch']
+        assert len(said((await view(env, home, 'conclave'))['rows'])) == 2

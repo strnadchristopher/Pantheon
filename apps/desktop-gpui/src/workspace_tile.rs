@@ -172,6 +172,8 @@ impl Tile {
             _selection_subscriptions: [subscription, media, copy, view, file],
             editing_message: None,
             older: Default::default(),
+            main_chat: Default::default(),
+            arrivals: Default::default(),
             pane_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
             pane_focused: false,
@@ -258,6 +260,27 @@ impl Tile {
             checkpoint: None,
             checkpoint_stop: false,
         }
+    }
+
+    /// Whose newest message `entry` is, if it is one: the only rows that can be arriving.
+    pub(crate) fn newest_role(&self, entry: &ThreadItem) -> Option<&'static str> {
+        let index = match entry {
+            ThreadItem::PendingSubmission => return Some("user"),
+            ThreadItem::Stream => return Some("assistant"),
+            ThreadItem::Message(index) => *index,
+            _ => return None,
+        };
+        let (role, still_coming) = match self.messages.get(index)?.role.as_str() {
+            "user" => ("user", self.has_pending_submission()),
+            "assistant" => ("assistant", self.has_stream_item()),
+            _ => return None,
+        };
+        let newest = self
+            .visible_messages
+            .iter()
+            .rev()
+            .find(|&&other| self.messages[other].role == role);
+        (!still_coming && newest == Some(&index)).then_some(role)
     }
 
     pub(super) fn install(&mut self, hydrated: HydratedSnapshot, home: bool) {
@@ -362,9 +385,10 @@ impl Tile {
                 retain_elapsed(&self.messages, &mut messages);
                 busy_input::retain_busy_inputs(&self.messages, &mut messages);
             }
+            let mut page = None;
             if home {
                 self.read_home_steps(&messages, snapshot.running, snapshot.execution_generation);
-                self.project_home_messages(&mut messages);
+                page = self.project_home_messages(&mut messages);
                 if same_session {
                     self.merge_steered_main_rows(&mut messages);
                 }
@@ -372,6 +396,12 @@ impl Tile {
                     artifacts = hermes_desktop_gpui::chat_files::collect_artifacts(&messages);
                 }
                 parsed_tail.clear(); // The projected row indices may have changed.
+            }
+            if page.is_some()
+                && same_session
+                && hermes_desktop_gpui::main_chat::brings_reply(&self.messages, &messages)
+            {
+                self.arrivals.reply(Instant::now());
             }
             // Only the newest page came: the older rows already read stay above it.
             let kept = if older.is_some() && same_session && !self.older.rewritten {
@@ -395,6 +425,9 @@ impl Tile {
                 }
                 self.artifacts = artifacts;
                 self.older = super::older_messages::Older::from(older);
+                if let Some(page) = page {
+                    self.main_chat.starts_with(page);
+                }
             }
             // Markdown is a pure function of a message's text: a re-install of the same chat (a settled
             // turn, a reconnect) keeps the blocks already parsed for every unchanged message, and the
@@ -704,6 +737,14 @@ impl Tile {
         message
             .timestamp
             .get_or_insert_with(hermes_desktop_gpui::clock::now);
+        if !self.showing_conclave() && message.display_kind.as_deref() != Some("hidden") {
+            match message.role.as_str() {
+                "user" => self.arrivals.user_row(&message.text_str(), Instant::now()),
+                // A streamed reply came in with its first words.
+                "assistant" if self.stream.is_empty() => self.arrivals.reply(Instant::now()),
+                _ => {}
+            }
+        }
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden")
             || transcript_live::has_reasoning(&message);

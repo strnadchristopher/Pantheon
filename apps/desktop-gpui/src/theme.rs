@@ -30,6 +30,8 @@ pub struct Palette {
     pub elevated: Hsla,
     pub composer: Hsla,
     pub bubble: Hsla,
+    /// The fill behind the agent's own words, only where both sides are bubbles (the main chat).
+    pub reply: Option<Hsla>,
     pub ink: Hsla,
     pub muted: Hsla,
     pub hover: Hsla,
@@ -76,6 +78,7 @@ impl Palette {
             elevated: color(0xffffff, 0x1a1a1a),
             composer: discovery_color(surfaces.composer),
             bubble: ink.opacity(if dark { 0.05 } else { 0.02 }),
+            reply: None,
             ink,
             muted: color(0x62626b, 0xa1a1a1),
             hover: ink.opacity(0.07),
@@ -145,6 +148,21 @@ impl Palette {
             veil + (1. - veil) * 0.45
         };
         palette
+    }
+
+    /// The main chat: the person's words in the accent, the agent's in ink, told apart by hue as
+    /// well as by side. Washes, so they sit on glass and on a painting as on a flat stage.
+    pub fn main_chat(mut self) -> Self {
+        let (mine, reply) = if self.dark {
+            (0.18, 0.08)
+        } else {
+            // Light's grey falls just short of 4.5:1 on the accent wash.
+            self.muted = self.ink.opacity(0.74);
+            (0.12, 0.055)
+        };
+        self.bubble = self.brand_ink.opacity(mine);
+        self.reply = Some(self.ink.opacity(reply));
+        self
     }
 
     /// Small status chips: a faint ink wash over glass (an opaque slab reads
@@ -402,6 +420,67 @@ mod tests {
         assert!(base.composer.l < base.elevated.l);
         // Neutral surfaces leave the accent alone.
         assert_eq!([hex(base.brand), hex(base.brand_ink)], [0x0000f2, 0x8585ff]);
+    }
+
+    #[test]
+    fn main_chat_bubbles_show_and_keep_their_text_readable() {
+        let over = |wash: Hsla, base: Hsla| {
+            let (wash, base) = (gpui::Rgba::from(wash), gpui::Rgba::from(base));
+            [(wash.r, base.r), (wash.g, base.g), (wash.b, base.b)]
+                .into_iter()
+                .fold(0, |hex, (top, under)| {
+                    let mixed = top * wash.a + under * (1. - wash.a);
+                    (hex << 8) | (mixed * 255.).round() as u32
+                })
+        };
+        let opaque = |hex: u32| -> Hsla { rgb(hex).into() };
+        let colors = |background, foreground, accent| ArchieColors {
+            background,
+            surface: background,
+            foreground,
+            accent,
+            selection: background,
+        };
+        let plain = |theme| Palette::new(theme, WindowAppearance::Dark);
+        let palettes = [
+            plain(Theme::Dark),
+            plain(Theme::Light),
+            plain(Theme::Dark).classic(),
+            plain(Theme::Light).classic(),
+            colors(0x1b1f2a, 0xe8e6e3, 0x7aa2f7).apply(plain(Theme::Dark)),
+            colors(0x17130f, 0xefe6da, 0xf0a860).apply(plain(Theme::Dark)),
+            colors(0xf4efe6, 0x2a2622, 0x8a4b12).apply(plain(Theme::Light)),
+        ];
+        for palette in palettes {
+            let chat = palette.main_chat();
+            let stage = over(chat.stage, chat.canvas);
+            let mine = over(chat.bubble, opaque(stage));
+            let reply = over(chat.reply.unwrap(), opaque(stage));
+            for bubble in [mine, reply] {
+                assert!(
+                    contrast(bubble, stage) >= 1.1,
+                    "{bubble:06x} on {stage:06x}"
+                );
+                let ink = over(chat.ink, opaque(bubble));
+                assert!(contrast(bubble, ink) >= 7., "text on {bubble:06x}");
+                for quiet in [chat.muted, chat.brand_ink] {
+                    let quiet = over(quiet, opaque(bubble));
+                    assert!(
+                        contrast(bubble, quiet) >= 4.5,
+                        "{quiet:06x} on {bubble:06x}"
+                    );
+                }
+            }
+            let apart = [16, 8, 0]
+                .map(|shift| ((mine >> shift) & 255).abs_diff((reply >> shift) & 255))
+                .into_iter()
+                .max();
+            assert!(apart >= Some(12), "{mine:06x} and {reply:06x} look alike");
+        }
+        assert!(
+            plain(Theme::Dark).reply.is_none(),
+            "other chats keep their look"
+        );
     }
 
     #[test]

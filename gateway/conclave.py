@@ -9,6 +9,7 @@ A turn has the audience of the row that opened it. When it is not clear who a ro
 an answer the person never sees is worse than a line too many.
 """
 from gateway.agent_identity import main_agent_name, stored_manager_name
+from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
 from gateway.session_display import AGENT_MESSAGE, HIDDEN
 from persistence.core.errors import AuthorityRefusal
 
@@ -16,6 +17,10 @@ CAPABILITY = 'conclave-v1'
 MAIN, CONCLAVE = 'main', 'conclave'
 INPUT = 'audience_v1'
 _AGENT_INPUT = 'agent_message_v1'
+# The gateway's own notices about agents' messages (one it holds, one it could not deliver), which wake the main
+# agent. The producer names their admission; the header opens their stored row, and clients place old rows by it.
+NOTICE_PRODUCER = 'agent-messages'
+NOTICE_HEADER = '[Agent messages. This is from the gateway, not the user.'
 
 
 def admit_audience(params):
@@ -27,9 +32,16 @@ def admit_audience(params):
     return {INPUT: CONCLAVE} if audience == CONCLAVE else {}
 
 
+def _agent_notice(payload):
+    from gateway.session_completion_notes import _producer
+    descriptor = payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+    return _producer(descriptor.get('identity')) == NOTICE_PRODUCER
+
+
 def audience_of(payload):
     """The view an admitted input and its turn belong to."""
-    return CONCLAVE if payload.get(INPUT) == CONCLAVE or payload.get(_AGENT_INPUT) else MAIN
+    return (CONCLAVE if payload.get(INPUT) == CONCLAVE or payload.get(_AGENT_INPUT) or _agent_notice(payload)
+            else MAIN)
 
 
 def turn_display(payload):
@@ -94,6 +106,8 @@ def opens(row):
     if metadata.get('audience') in (MAIN, CONCLAVE):
         return metadata['audience']
     if metadata.get(AGENT_MESSAGE):
+        return CONCLAVE
+    if kind == INTERNAL_NOTIFICATION_DISPLAY_KIND and str(row.get('content') or '').startswith(NOTICE_HEADER):
         return CONCLAVE
     if kind == HIDDEN and not (metadata.get('submission_id') or metadata.get('home_completion')):
         return None  # scaffolding inside a turn (a liveness check)

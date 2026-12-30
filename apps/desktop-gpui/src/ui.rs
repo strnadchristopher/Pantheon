@@ -2850,21 +2850,110 @@ fn render_stream_message(
     let last_text = blocks
         .iter()
         .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule));
+    let parts = blocks.iter().enumerate().map(|(ix, block)| {
+        let board = native.remove(&ix);
+        let part = ReplyPart::of(block, board.is_some());
+        let block = board.unwrap_or_else(|| {
+            render_md_block(
+                block,
+                palette,
+                probe,
+                highlighting,
+                if last_text == Some(ix) { fade } else { &[] },
+                text_binding(selection, ix, palette),
+            )
+        });
+        (part, block)
+    });
+    match palette.reply {
+        Some(fill) => reply_bubbles(parts.collect(), fill, probe),
+        None => column()
+            .w_full()
+            .gap(px(10.))
+            .children(parts.map(|(_, block)| block)),
+    }
+}
+
+/// The agent's words in bubbles: short text is hugged, code, tables and lists take the whole width.
+/// Boards, pictures and files are surfaces of their own, so they stand between bubbles at full width.
+fn reply_bubbles(parts: Vec<(ReplyPart, Div)>, fill: Hsla, probe: Option<&probe::Probe>) -> Div {
+    let mut segments: Vec<(ReplyPart, Vec<Div>)> = Vec::new();
+    for (part, block) in parts {
+        match segments.last_mut() {
+            Some((held, blocks)) if part != ReplyPart::Bare && *held != ReplyPart::Bare => {
+                if part == ReplyPart::Wide {
+                    *held = part;
+                }
+                blocks.push(block);
+            }
+            _ => segments.push((part, vec![block])),
+        }
+    }
     column()
         .w_full()
-        .gap(px(10.))
-        .children(blocks.iter().enumerate().map(|(ix, block)| {
-            native.remove(&ix).unwrap_or_else(|| {
-                render_md_block(
-                    block,
-                    palette,
-                    probe,
-                    highlighting,
-                    if last_text == Some(ix) { fade } else { &[] },
-                    text_binding(selection, ix, palette),
-                )
-            })
+        .gap(px(8.))
+        .children(segments.into_iter().map(|(part, blocks)| {
+            let body = column().min_w_0().max_w_full().gap(px(10.));
+            if part == ReplyPart::Bare {
+                return row().w_full().child(body.w_full().children(blocks));
+            }
+            row().w_full().justify_start().child(
+                body.when(part == ReplyPart::Wide, |body| body.w_full())
+                    .relative()
+                    .px(px(BUBBLE_PAD_X))
+                    .py(px(BUBBLE_PAD_Y))
+                    .child(transcript_edge::surface(
+                        fill,
+                        gpui::transparent_black(),
+                        bubble_corners(false),
+                    ))
+                    .children(probe.map(|p| p.region("chat-reply-bubble", None)))
+                    .children(blocks),
+            )
         }))
+}
+
+const BUBBLE_RADIUS: f32 = 18.;
+/// The bottom corner on the sender's side.
+const BUBBLE_TAIL: f32 = 6.;
+const BUBBLE_PAD_X: f32 = 14.;
+const BUBBLE_PAD_Y: f32 = 10.;
+/// The least room left of one of the person's messages, and the widest one gets: a readable line.
+const BUBBLE_GUTTER: f32 = 48.;
+const BUBBLE_MAX: f32 = 680.;
+
+fn bubble_corners(mine: bool) -> gpui::Corners<gpui::Pixels> {
+    let mut corners = gpui::Corners::all(px(BUBBLE_RADIUS));
+    if mine {
+        corners.bottom_right = px(BUBBLE_TAIL);
+    } else {
+        corners.bottom_left = px(BUBBLE_TAIL);
+    }
+    corners
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplyPart {
+    Text,
+    Wide,
+    Bare,
+}
+
+impl ReplyPart {
+    /// `mounted`: the block is a plugin's board, not its text.
+    fn of(block: &crate::markdown::MdBlock, mounted: bool) -> Self {
+        use crate::markdown::MdBlock;
+        match block {
+            _ if mounted => Self::Bare,
+            MdBlock::Image { .. } | MdBlock::Media { .. } => Self::Bare,
+            MdBlock::Code { .. }
+            | MdBlock::TableRow { .. }
+            | MdBlock::Item { .. }
+            | MdBlock::Quote(_)
+            | MdBlock::Rule => Self::Wide,
+            _ => Self::Text,
+        }
+    }
 }
 
 pub(crate) fn render_message(
@@ -2874,7 +2963,7 @@ pub(crate) fn render_message(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
-    mut native: std::collections::BTreeMap<usize, Div>,
+    native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
     let text = if cached_blocks.is_some() {
         String::new()
@@ -2898,8 +2987,15 @@ pub(crate) fn render_message(
                 return div();
             }
             let reactions = reaction_chips(message, palette, probe);
+            let chat = palette.reply.is_some();
+            let corners = if chat {
+                bubble_corners(true)
+            } else {
+                gpui::Corners::all(px(6.))
+            };
             let bubble = row()
                 .justify_end()
+                .when(chat, |line| line.pl(px(BUBBLE_GUTTER)))
                 // The same whether or not a turn is running: a turn starting must not move the transcript.
                 .pt(px(if palette.classic {
                     1.
@@ -2920,16 +3016,18 @@ pub(crate) fn render_message(
                                 .border_1()
                                 .border_color(palette.line)
                         })
-                        .px(px(10.))
-                        .py(px(6.))
+                        .when(chat, |bubble| {
+                            bubble.max_w(crate::theme::scaled(BUBBLE_MAX))
+                        })
+                        .px(px(if chat { BUBBLE_PAD_X } else { 10. }))
+                        .py(px(if chat { BUBBLE_PAD_Y } else { 6. }))
                         .gap(px(10.))
                         .relative()
                         .child(transcript_edge::surface(
                             palette.bubble,
                             gpui::transparent_black(),
-                            6.,
+                            corners,
                         ))
-                        .rounded(px(6.))
                         .text_size(crate::theme::scaled(landing::CHAT_TEXT))
                         .line_height(crate::theme::scaled(landing::CHAT_LINE))
                         .when_some(
@@ -2983,21 +3081,8 @@ pub(crate) fn render_message(
             if blocks.is_empty() {
                 return div();
             }
-            let body = column()
-                .w_full()
-                .gap(px(10.))
-                .children(blocks.iter().enumerate().map(|(ix, block)| {
-                    native.remove(&ix).unwrap_or_else(|| {
-                        render_md_block(
-                            block,
-                            palette,
-                            probe,
-                            highlighting,
-                            &[],
-                            text_binding(selection, ix, palette),
-                        )
-                    })
-                }));
+            let body =
+                render_stream_message(blocks, &[], palette, probe, highlighting, selection, native);
             column()
                 .w_full()
                 .child(body)

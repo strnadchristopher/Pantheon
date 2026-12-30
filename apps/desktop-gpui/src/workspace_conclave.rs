@@ -237,7 +237,9 @@ impl Tile {
         let generation = self.generation;
         if let Some(state) = self.conclave.as_mut().filter(|s| s.enabled) {
             state.turn.start(&event.payload);
-            state.turn_generation = Some(generation);
+            // A turn nobody announced waits for its stored rows, which say whether it shows here.
+            state.turn_generation =
+                (!hermes_desktop_gpui::main_chat::unannounced(event)).then_some(generation);
         }
     }
 
@@ -253,7 +255,11 @@ impl Tile {
         }
     }
 
-    pub(super) fn project_home_messages(&self, rows: &mut Vec<Message>) {
+    /// Leaves in `rows` what the shown view holds; the main chat's answer says what the page left out.
+    pub(super) fn project_home_messages(
+        &mut self,
+        rows: &mut Vec<Message>,
+    ) -> Option<hermes_desktop_gpui::main_chat::Page> {
         if let Some(state) = self.conclave.as_ref().filter(|s| s.enabled) {
             for row in rows.iter_mut() {
                 if row.role == "assistant"
@@ -273,18 +279,21 @@ impl Tile {
             }
         }
         match self.transcript_view() {
-            Some(View::Conclave) => rows.retain_mut(|row| {
-                row.audience = View::of(row);
-                View::of(row) == View::Conclave
-                    && (row.role != "tool"
-                        || conclave::has_sent(&row.display_metadata)
-                        || !row.recipients.is_empty())
-            }),
+            Some(View::Conclave) => {
+                rows.retain_mut(|row| {
+                    row.audience = View::of(row);
+                    View::of(row) == View::Conclave
+                        && (row.role != "tool"
+                            || conclave::has_sent(&row.display_metadata)
+                            || !row.recipients.is_empty())
+                });
+                None
+            }
             view => {
                 if let Some(view) = view {
                     rows.retain(|row| View::of(row) == view);
                 }
-                hermes_desktop_gpui::transcript::quiet_home(rows);
+                Some(self.main_chat.filter(rows))
             }
         }
     }

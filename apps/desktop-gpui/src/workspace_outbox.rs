@@ -389,6 +389,7 @@ impl Workspace {
         send.attachments = entry.attachments;
         send.held_skill = true;
         send.after_row = tile.messages.iter().rev().find_map(|row| row.row_id);
+        tile.arrivals.send(&send.text, std::time::Instant::now());
         tile.optimistic = Some(send);
         tile.sync_list_tail();
         self.persist_workspace(cx);
@@ -492,6 +493,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(tile) = self.tile_mut(key) {
+            tile.arrivals.send(&text, std::time::Instant::now());
             tile.optimistic = Some(hermes_desktop_gpui::optimistic_send::OptimisticSend::new(
                 Uuid::new_v4().to_string(),
                 text,

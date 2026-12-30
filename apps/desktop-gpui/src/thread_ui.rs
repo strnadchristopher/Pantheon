@@ -220,6 +220,15 @@ impl Workspace {
         let Some(tile) = self.tile_ref(key) else {
             return div().into_any_element();
         };
+        let main_chat = self.is_home(tile) && !tile.showing_conclave();
+        let palette = if main_chat {
+            palette.main_chat()
+        } else {
+            palette
+        };
+        let entering = main_chat
+            .then(|| self.entrance(tile, &entry, window))
+            .flatten();
         let probe = (tile.key == self.active)
             .then_some(self.probe.as_ref())
             .flatten();
@@ -371,7 +380,8 @@ impl Workspace {
                         self.thread_row(body)
                     };
                 }
-                let animate = msg_ix >= tile.animated_from
+                let animate = !main_chat
+                    && msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
                 if transcript::is_machine_notice(item) {
                     // Same inset as tool rows: activity lines share one left edge.
@@ -698,7 +708,34 @@ impl Workspace {
                 None => return div().into_any_element(),
             },
         };
-        self.thread_row(inner.into_any_element())
+        let inner = match entering {
+            // Moved in place: the row has its full height from the first frame.
+            Some(entrance) => div()
+                .w_full()
+                .relative()
+                .top(px(entrance.offset))
+                .opacity(entrance.opacity)
+                .child(inner)
+                .into_any_element(),
+            None => inner.into_any_element(),
+        };
+        self.thread_row(inner)
+    }
+
+    /// How this row of the main chat is drawn, while it arrives.
+    fn entrance(
+        &self,
+        tile: &Tile,
+        entry: &crate::workspace::ThreadItem,
+        window: &Window,
+    ) -> Option<hermes_desktop_gpui::main_chat::Entrance> {
+        let entrance = tile.arrivals.entrance(
+            tile.newest_role(entry)?,
+            std::time::Instant::now(),
+            crate::shell_widgets::reduced_motion(),
+        )?;
+        window.request_animation_frame();
+        Some(entrance)
     }
 
     /// A message on its way to the gateway, or one that failed and can be retried or edited.

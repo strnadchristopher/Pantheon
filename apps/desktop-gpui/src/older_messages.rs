@@ -77,17 +77,33 @@ impl Tile {
 
     /// Puts `rows` above the held ones without moving what is on screen. Returns how many joined.
     fn prepend(&mut self, mut rows: Vec<Message>) -> usize {
+        let mut page = None;
         if self.transcript_view().is_some() {
-            self.project_home_messages(&mut rows);
+            page = self.project_home_messages(&mut rows);
         }
         let mut artifacts = chat_files::collect_artifacts(&rows);
         chat_files::merge_artifacts(&mut artifacts, std::mem::take(&mut self.artifacts));
         self.artifacts = artifacts;
         if self.transcript_view().is_none() {
-            self.project_home_messages(&mut rows);
+            page = self.project_home_messages(&mut rows);
         }
         let count = rows.len();
+        // Held rows whose turn the older page shows to be one this chat does not hold.
+        let gone = page.map_or_else(Vec::new, |page| self.main_chat.joins(page, &self.messages));
+        for &index in gone.iter().rev() {
+            self.messages.remove(index);
+            self.parsed_messages.remove(index);
+        }
+        self.animated_from = self.animated_from.saturating_sub(gone.len());
+        if self.shows_submission()
+            && let Some(send) = &mut self.optimistic
+        {
+            send.message_floor = send.message_floor.saturating_sub(gone.len());
+        }
         if count == 0 {
+            if !gone.is_empty() {
+                self.reset_list();
+            }
             return 0;
         }
         self.messages.splice(0..0, rows);

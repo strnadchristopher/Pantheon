@@ -321,6 +321,25 @@ def stall_boards() -> None:
     app.add_middleware(Boards)
 
 
+def agent_notices() -> None:
+    """``agent-notice.json`` holds the words of one notice; the gateway wakes the main agent with it, once."""
+    from gateway import session_agent_message
+    start = session_agent_message.start
+
+    async def watch(authority):
+        while True:
+            await asyncio.sleep(0.2)
+            if (text := control("agent-notice.json", None)) and await session_agent_message._wake_main(
+                    authority, text, "held:synthetic"):
+                return
+
+    def started(authority):
+        start(authority)
+        authority._synthetic_notices = asyncio.create_task(watch(authority), name="synthetic-notices")
+
+    session_agent_message.start = started
+
+
 def install_fleet() -> None:
     import real_pair_fleet
     real_pair_fleet.install(control)
@@ -367,6 +386,7 @@ def main() -> int:
     install_fakes(port)
     hold_turn_store()
     stall_boards()
+    agent_notices()
     install_fleet()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
