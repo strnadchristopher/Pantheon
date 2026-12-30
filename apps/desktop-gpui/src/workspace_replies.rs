@@ -146,6 +146,8 @@ impl Workspace {
             }
             Operation::Routines(request) => self.routine_response(request, reply, cx),
             Operation::Results => self.results_response(reply, cx),
+            Operation::Fleet => self.fleet_response(reply, cx),
+            Operation::FleetControl(host) => self.fleet_control_response(host, reply, cx),
             Operation::Artifacts(token) => self.artifacts_response(token, reply, cx),
             Operation::ArtifactPicture(id) => self.artifact_picture(id, reply, cx),
             Operation::Pets(op) => self.pets_response(op, reply, cx),
@@ -600,6 +602,7 @@ impl Workspace {
         } else if self.visible_page() == Some(crate::pages::Page::Artifacts) {
             self.open_artifacts(cx);
         }
+        self.read_fleet(cx);
         self.pantheon_connected(cx);
         self.session_links_connected(cx);
         self.refresh_upstream(cx);

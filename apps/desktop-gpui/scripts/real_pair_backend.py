@@ -321,6 +321,11 @@ def stall_boards() -> None:
     app.add_middleware(Boards)
 
 
+def install_fleet() -> None:
+    import real_pair_fleet
+    real_pair_fleet.install(control)
+
+
 def write_home(port: int) -> None:
     import yaml
     from hermes_cli import fork_subscriptions as subscriptions
@@ -362,6 +367,7 @@ def main() -> int:
     install_fakes(port)
     hold_turn_store()
     stall_boards()
+    install_fleet()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
     ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))

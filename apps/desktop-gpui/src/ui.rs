@@ -1691,6 +1691,7 @@ impl Workspace {
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
                 Some(Overlay::Page(Page::Artifacts)) => self.artifacts_loaded(),
                 Some(Overlay::Page(Page::Results)) => self.results_loaded(),
+                Some(Overlay::Page(Page::Fleet)) => self.fleet_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
