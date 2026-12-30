@@ -405,13 +405,17 @@ def reset_journey_chat(window):
             window.click(button)
         else:
             window.ids.key("w", "Control_L", "Alt_L")
+        return button
 
     window.ready()
     while window.read()["state"]["tabs"] > 1:
         count = window.read()["state"]["tabs"]
         close()
         window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
-    close()
+    closed = close()
+    # A blank chat already reads as reset: wait for its replacement, or the next step
+    # takes the closed tile's button from the old frame.
+    window.wait(lambda frame: closed not in frame["anchors"], "the last journey tile was not replaced")
     window.state(session=None, draft="", fullscreen=None)
 
 
