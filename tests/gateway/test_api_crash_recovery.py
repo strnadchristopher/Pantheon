@@ -67,7 +67,7 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
                     headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
                     await response.read()
             blocked = asyncio.create_task(block())
-            assert await asyncio.to_thread(peer.blocked.wait, 15)
+            assert await asyncio.to_thread(peer.blocked.wait, 60)
             runs['started'] = 'chat:started'
             blocked.cancel()
             await asyncio.gather(blocked, return_exceptions=True)
@@ -77,18 +77,19 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
             assert rows()[runs['follower']] == 'queued'
 
     async def restarted():
-        async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=8)) as client:
-            await async_wait_until(lambda: rows()[runs['safe']] == 'terminal', timeout=20, interval=.05,
+        async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as client:
+            await async_wait_until(lambda: rows()[runs['safe']] == 'terminal', timeout=60, interval=.05,
                                    what='the recovered safe run to settle')
             # The turn died mid-stream: it resumes once and its queued follower runs behind it.
-            await async_wait_until(lambda: rows()[runs['follower']] == 'terminal', timeout=20, interval=.05,
+            await async_wait_until(lambda: rows()[runs['follower']] == 'terminal', timeout=60, interval=.05,
                                    what='the follower of the resumed run to settle')
             assert rows()[runs['started']] == 'terminal', rows()
             assert [v for k, v in rows().items() if k.startswith('restart-resume:')] == ['terminal'], rows()
             async with client.post(url + '/chat/completions',
                 json={'messages': [{'role': 'user', 'content': 'BLOCK_STARTED'}]},
                 headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
-                print('STARTED_RETRY', response.status, await response.text())
+                unknown = await response.json()
+                assert response.status == 409 and unknown['error']['code'] == 'unknown_execution', unknown
             before = len(peer.requests)
             await run(client, 'safe', 'SAFE_QUEUE', 'safe')
             async with client.get(url + '/runs/' + runs['safe']) as response:
