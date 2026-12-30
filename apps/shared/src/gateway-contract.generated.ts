@@ -4927,6 +4927,82 @@ export interface Artifact {
   size?: number | null
   created_at: number
 }
+export interface ComputeFleetParams {
+  profile?: string | null
+}
+export interface ComputeFleetResult {
+  at: number
+  hosts: ComputeHost[]
+  waiting: ComputeWaiting[]
+}
+export interface ComputeHost {
+  name: string
+  label: string
+  state: 'open' | 'full' | 'held' | 'in_use' | 'closed' | 'paused' | 'down'
+  why: string
+  reported_at?: number | null
+  load?: ComputeLoad | null
+  agents: ComputeAgents
+  hours: string
+  open_until?: number | null
+  opens_at?: number | null
+  override?: ComputeOverride | null
+  paused?: ComputePause | null
+  hold?: ComputeHold | null
+  work: ComputeWork[]
+}
+export interface ComputeLoad {
+  cpu: number
+  ram: number
+  disk_free_gb: number
+  gpu_busy?: boolean | null
+}
+export interface ComputeAgents {
+  running: number
+  limit: number
+}
+/** What the person said about this machine. It outranks the weekly hours; ``until`` null: until further notice. */
+export interface ComputeOverride {
+  available: boolean
+  until?: number | null
+  who: string
+  words: string
+  at: number
+}
+export interface ComputePause {
+  who: string
+  at: number
+}
+/** One piece of work has the machine to itself. ``start`` null: it still waits for the rest to finish there. */
+export interface ComputeHold {
+  id: string
+  title: string
+  owner?: string | null
+  start?: number | null
+  end?: number | null
+}
+export interface ComputeWork {
+  id: string
+  kind: 'job' | 'agent' | 'tools' | 'lane'
+  title: string
+  owner?: string | null
+  state: 'reserved' | 'running' | 'paused'
+  started?: number | null
+}
+export interface ComputeWaiting {
+  id: string
+  kind: 'job' | 'agent' | 'tools' | 'lane'
+  title: string
+  owner?: string | null
+  why: string
+  since: number
+  hosts: Record<string, string>
+}
+export interface ComputeControlParams {
+  profile?: string | null
+  host: string
+  do: 'pause' | 'resume' | 'end_override' | 'release_hold'
+}
 export interface ResultsDaysParams {
   profile?: string | null
   before?: string | null
@@ -8371,6 +8447,10 @@ export interface CanonicalRpcMethods {
   'client.presence': { params: ClientPresenceParams; result: ClientPresenceResult }
   /** Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired). */
   'command.observe': { params: CommandObserveParams; result: CommandObserveResult }
+  /** Pause or resume new work on a machine, end what was said about it, or end an exclusive hold. */
+  'compute.control': { params: ComputeControlParams; result: ComputeFleetResult }
+  /** Every machine agents can work on: its state and why, its load, and what runs or waits. */
+  'compute.fleet': { params: ComputeFleetParams; result: ComputeFleetResult }
   'config.get': { params: ConfigGetParams; result: CanonicalConfigGetResult }
   'config.set': { params: CanonicalConfigSetParams; result: ConfigSetResult }
   /** Cancel a queued cron admission or latch cancellation on a started one. */
@@ -8558,6 +8638,8 @@ export const CANONICAL_RPC_METHODS = [
   'client.hello',
   'client.presence',
   'command.observe',
+  'compute.control',
+  'compute.fleet',
   'config.get',
   'config.set',
   'cron.cancel',
