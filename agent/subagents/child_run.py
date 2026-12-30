@@ -1091,6 +1091,10 @@ class _ChildRun:
         if resumed is not None:
             self.worktree_info = resumed.get("worktree")
         elif not self.place_remotely(parent_cwd):
+            if getattr(self.child, "_delegate_run_origin", None) in ("continue", "auto"):
+                from terminal_backends.fleet import local_again
+                with child_profile_scope(self.child):
+                    local_again(self.child_task_id)
             self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
         if self.worktree_info is not None and resumed is None:
             with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):

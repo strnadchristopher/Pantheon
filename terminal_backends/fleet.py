@@ -78,6 +78,15 @@ def unbind(task_id: str) -> None:
     cleanup_vm(task_id)  # a continued subagent has the same id and must not find the machine it left
 
 
+def local_again(task_id: str) -> None:
+    """A continued subagent that gets no machine this time: its tools run on this host, like any other's."""
+    from tools.terminal_tool import (  # health: allow PLC0415 -- the tools layer imports the backends
+        _qualify_task_key, _task_env_overrides)
+    key = _qualify_task_key(task_id)
+    if (_task_env_overrides.get(key) or {}).get("env_type") == "fleet":
+        _task_env_overrides.pop(key, None)
+
+
 def ask_hub(call: Callable[..., Any], *args: Any, **given: Any) -> Any:
     """One client call that outlasts a short hub outage: the job runs on meanwhile, and every call is safe to repeat."""
     give_up = time.monotonic() + _HUB_AWAY_S

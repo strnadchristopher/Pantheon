@@ -1,8 +1,10 @@
 """A subagent's stay on another machine, from its place in line to its branch coming home. The scheduler and helper are
 stand-ins; git, the files and every command are real."""
 from collections import namedtuple
+import json
 import sys
 import threading
+from unittest.mock import patch
 
 import pytest
 
@@ -145,3 +147,46 @@ def test_a_continued_subagent_goes_on_from_what_came_home(repo, tmp_path):
     said = shell('cat new.txt; pwd -P')
     assert 'unfinished' in said and str(tmp_path / 'haiku') in said
     again.end()
+
+
+@pytest.mark.parametrize('still_on', [True, False])
+def test_continuing_asks_for_a_machine_again_even_if_its_last_directory_exists_here(repo, tmp_path, monkeypatch, still_on):
+    from hermes_constants import get_hermes_home
+    from agent.subagents.spawn import delegate_task
+    from tests.tools.test_delegate_continue import _parent, _ScriptedModel
+    from tools.terminal_tool import record_session_cwd, terminal_tool
+
+    def remote_tools(on):
+        (get_hermes_home() / 'config.yaml').write_text(json.dumps({'delegation': {'remote_tools': on}}))
+    client, given, ran = Hosts(tmp_path), [], []
+    real = remote.RemoteStay
+
+    def on_next_host(*args, **kwargs):
+        given.append(Scheduler(tmp_path, f'host{len(given)}'))
+        return real(*args, **{**kwargs, 'placement': given[-1], 'client': client})
+    monkeypatch.setattr(remote, 'RemoteStay', on_next_host)
+
+    class Works(_ScriptedModel):
+        def __call__(self, **kw):
+            child = super().__call__(**kw)
+            answer = child.run_conversation.side_effect
+
+            def run_conversation(user_message, conversation_history=None, **rest):
+                task = rest.get('task_id') or child._subagent_id
+                ran.append(json.loads(terminal_tool(command=f'echo "$HOME"; cd {tmp_path}', task_id=task)))
+                return answer(user_message, conversation_history=conversation_history, **rest)
+            child.run_conversation.side_effect = run_conversation
+            return child
+    parent = _parent()
+    parent._current_task_id = 'parent-task'
+    record_session_cwd('parent-task', str(repo))
+    with patch('run_agent.AIAgent', side_effect=Works()):
+        remote_tools(True)
+        out = json.loads(delegate_task(tasks=[{'goal': 'write it'}], background=False, parent_agent=parent))
+        sid = out['results'][0]['subagent_id']
+        remote_tools(still_on)
+        json.loads(delegate_task(action='continue', subagent_id=sid, message='go on', background=False,
+                                 parent_agent=parent))
+    assert str(tmp_path / 'host0') in ran[0]['output'], ran
+    assert len(given) == (2 if still_on else 1)
+    assert ran[1]['exit_code'] == 0 and (str(tmp_path / 'host1') in ran[1]['output']) is still_on, ran

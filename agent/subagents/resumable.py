@@ -359,6 +359,7 @@ def record_start(run: Any) -> None:
                       "unit_id": getattr(child, "_delegation_unit_id", None),
                       "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": prev.get("worktree")
                       or run.worktree_info, "outcome": "running", "resume_mode": None,
+                      "remote": getattr(run, "remote", None) is not None,  # its cwd is a path of another machine
                       # Kept across continues: a tree the child made in an earlier run is still its own.
                       "worktrees_at_start": prev.get("worktrees_at_start") or start_trees,
                       # A promise belongs to one stop: this run's own stop (or boot recovery) makes it afresh.
@@ -783,7 +784,7 @@ def last_workspace(parent_agent: Any, sid: str) -> Optional[dict[str, Any]]:
     """``{cwd, worktree}`` the child stopped in, for a continue to start there instead of the parent's cwd."""
     record = _write(_db_path_for(parent_agent), lambda ledger: _row(ledger, sid)) or {}
     cwd = record.get("cwd")
-    if not (isinstance(cwd, str) and os.path.isdir(cwd)):
+    if record.get("remote") or not (isinstance(cwd, str) and os.path.isdir(cwd)):
         return None
     worktree = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
     return {"cwd": cwd, "worktree": worktree if worktree and os.path.isdir(worktree.get("path") or "") else None}

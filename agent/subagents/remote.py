@@ -144,7 +144,7 @@ class RemoteStay:
         """Bash on the machine, for the worktree's own upkeep."""
         job = uuid.uuid4().hex
         ask_hub(self._client.start, self._place.host, ["bash", "-c", script], job=job, timeout=_SCRIPT_TIMEOUT_S,
-                           label=self._place.run)
+                label=self._place.run)
         deadline = time.monotonic() + _SCRIPT_TIMEOUT_S + 60
         while not (now := ask_hub(self._client.wait, job, 5))["final"]:
             if time.monotonic() > deadline or (not now["host_connected"] and self._down()):
