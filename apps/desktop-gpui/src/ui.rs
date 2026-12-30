@@ -1059,10 +1059,12 @@ impl Workspace {
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
             // The dot says what the line under it says.
-            let state = if of == GroupKey::Running && line_kind(session, of) == "stalled" {
-                ActivityState::Stalled
-            } else {
-                self.row_activity(session)
+            let state = match (of, line_kind(session, of), self.row_activity(session)) {
+                (GroupKey::Running, "stalled", _) => ActivityState::Stalled,
+                (GroupKey::Running, "status", ActivityState::Working) => {
+                    ActivityState::WaitingOnBackground
+                }
+                (_, _, state) => state,
             };
             let waiting = self
                 .waiting
