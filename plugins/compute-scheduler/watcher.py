@@ -3,11 +3,10 @@
 ``tick`` takes the clock and the link to the hosts, so every rule here is tested without either. Nothing in it speaks to
 the user: a notice goes to the job's owner and climbs only while nobody deals with it (``gateway/compute_watch.py``)."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import json
-from zoneinfo import ZoneInfo
 
-from . import link, store, windows
+from . import link, machines, store, windows
+from .opening import clock, is_open
 
 IN_USE_SECONDS = 600    # the pointer moved this recently
 LOST_SECONDS = 900      # a running job's host has not answered for this long
@@ -16,30 +15,12 @@ QUIET_SECONDS = 1800    # no output for this long
 RETRY_SECONDS = 120
 
 
-def clock(at, tz):
-    return datetime.fromtimestamp(at, ZoneInfo(tz)).strftime('%a %b %-d, %-I:%M %p')
-
-
-def availability(db, host, now):
-    """One sentence on whether agents may use this computer now, and until when."""
-    said, spans = store.override(db, host['name'], now), store.free(db, host, now)
-    if said and said['until'] is None:
-        return f'{"Open" if said["available"] else "Closed"} to agents until further notice'
-    if not spans:
-        return 'No free hours set'
-    if spans[0].start > now:
-        return f'Closed to agents until {clock(spans[0].start, host["tz"])}'
-    if spans[0].end - now >= (windows.HORIZON_DAYS - 1) * 86400:
-        return 'Always open to agents'
-    return f'Open to agents until {clock(spans[0].end, host["tz"])}'
-
-
 def run_id(row):
     return f'{row["id"]}-{row["runs"]}'
 
 
 def _ssh(host, row):
-    return None if row['from_here'] else host['ssh']
+    return None if row['from_here'] else host['ssh'] or None
 
 
 def _limit(row):
@@ -53,7 +34,7 @@ def _look(db, now, call):
     if not hosts:
         return {}
     with ThreadPoolExecutor(len(hosts)) as pool:
-        answers = list(pool.map(lambda host: call(host['ssh'], {'do': 'probe'}), hosts))
+        answers = list(pool.map(lambda host: call(host['ssh'] or None, {'do': 'probe'}), hosts))
     found = {}
     for host, answer in zip(hosts, answers):
         before = store.seen(host)
@@ -72,15 +53,31 @@ def in_use(seen, now):
     return not seen.get('locked') and (bool(seen.get('fullscreen')) or now - seen.get('moved', 0) < IN_USE_SECONDS)
 
 
-def _blocked(row, seen, others, now):
-    """Why this job cannot start on its host right now, or None. The user's own use wins over a job that needs his
-    GPU, his screen or the whole machine; a plain build runs at low priority beside him."""
-    if not seen.get('up'):
-        return 'the computer is off, asleep or unreachable'
-    needs = set(json.loads(row['resources']))
-    for other in others:
-        if row['exclusive'] or other['exclusive'] or needs & set(json.loads(other['resources'])) & {'gpu', 'desktop'}:
+def _unreachable(seen):
+    return None if seen.get('up') else 'the computer is off, asleep or unreachable'
+
+
+def _taken(db, row):
+    """The other work on this computer that this job cannot run beside, whether it was queued or placed."""
+    needs, host = set(json.loads(row['resources'])), row['host']
+    if button := machines.pause(db, host):
+        return f'{button["who"]} paused {host}'
+    held = machines.holder(db, host)
+    if held and held['id'] != row['id']:
+        return f'"{held["title"]}" has {host} to itself'
+    for other in machines.running_jobs(db, host):
+        if row['exclusive'] or needs & set(json.loads(other['resources'])) & {'gpu', 'desktop'}:
             return f'job {other["id"]} is using it'
+    for other in machines.placed(db, host):
+        if row['exclusive'] or any(json.loads(other['needs']).get(name) for name in needs & {'gpu', 'desktop'}):
+            return f'"{other["title"]}" is using it'
+    return None
+
+
+def _blocked(row, seen, now):
+    """Why the user's own use keeps this job off its host right now, or None. He wins over a job that needs his GPU, his
+    screen or the whole machine; a plain build runs at low priority beside him."""
+    needs = set(json.loads(row['resources']))
     if 'desktop' in needs and seen.get('locked'):
         return 'the screen is locked'
     if row['asked']:
@@ -139,7 +136,7 @@ def _check(db, row, seen, now, call):
     needs, why, resume = set(json.loads(row['resources'])), None, True
     if row['cancel']:
         why = 'cancelled'
-    elif not row['asked'] and not _open(db, host, now):
+    elif not row['asked'] and not is_open(db, host, now):
         said = store.override(db, host['name'], now)
         why = f'the user closed {host["name"]}' if said and not said['available'] else 'the free hours ended'
     elif 'desktop' in needs and seen.get('locked'):
@@ -183,11 +180,6 @@ def _ended(db, row, answer, now):
     store.record(db, row['id'], now, 'finished')
     if not db.execute('SELECT 1 FROM jobs WHERE after=?', (row['id'],)).fetchone():
         store.notify(db, row, now, 'It finished.', problem=False)
-
-
-def _open(db, host, now):
-    free = store.free(db, host, now)
-    return bool(free) and free[0].start <= now
 
 
 def _split(db, row, now):
@@ -251,8 +243,10 @@ def _place(db, row, seen, now, call):
         until = min(plan.until, now + _limit(row)) if not row['checkpoint'] else plan.until
     if row['not_before'] > now:
         return None
-    others = [other for other in store.jobs(db, 'running') if other['host'] == row['host']]
-    if why := _blocked(row, seen, others, now):
+    shared = _taken(db, row)
+    # Work already there finishes first and nothing new joins it, so a job that wants the computer alone gets its turn.
+    store.change(db, row['id'], draining=int(bool(row['exclusive'] and shared)))
+    if why := _unreachable(seen) or shared or _blocked(row, seen, now):
         since = row['blocked_since'] or now
         if row['other_host'] and now - since >= BLOCKED_SECONDS:
             return _requeue(db, row, now, f'{why}; moved to {row["other_host"]}', host=row['other_host'], other_host=None)
@@ -270,7 +264,7 @@ def _place(db, row, seen, now, call):
 
 def _missed(db, row, host, now):
     """The hours a waiting job was held for closed without it: its owner hears that once."""
-    if row['blocked_since'] and not row['missed_told'] and not row['asked'] and not _open(db, host, now):
+    if row['blocked_since'] and not row['missed_told'] and not row['asked'] and not is_open(db, host, now):
         store.change(db, row['id'], missed_told=1)
         store.record(db, row['id'], now, 'the free hours ended before it could start')
         store.notify(db, row, now, f'The free hours ended before it could start ({row["note"]}). It stays queued.')
@@ -279,7 +273,7 @@ def _missed(db, row, host, now):
 def tick(db, now, call=link.call):
     for orphan in db.execute('SELECT * FROM orphans').fetchall():
         host = store.host(db, orphan['host'])
-        answer = call(None if orphan['here'] else host['ssh'], {'do': 'stop', 'run': orphan['run']})
+        answer = call(None if orphan['here'] else host['ssh'] or None, {'do': 'stop', 'run': orphan['run']})
         if answer is not None and answer['state'] != 'running':
             db.execute('DELETE FROM orphans WHERE run=?', (orphan['run'],))
             db.commit()

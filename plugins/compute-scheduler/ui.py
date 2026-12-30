@@ -6,7 +6,7 @@ import time
 from hermes_cli.native_plugin_ui import button, column, data, heading, local, node, text
 
 store = import_module('plugins.compute-scheduler.store')
-watcher = import_module('plugins.compute-scheduler.watcher')
+opening = import_module('plugins.compute-scheduler.opening')
 windows = import_module('plugins.compute-scheduler.windows')
 HOST = 'archie'
 
@@ -26,8 +26,8 @@ def snapshot(now):
 
 def _host(db, host, now):
     said = store.override(db, host['name'], now)
-    return {'name': host['name'], 'state': watcher.availability(db, host, now),
-            'override': f'You said "{said["words"]}". Set by {said["who"]}, {watcher.clock(said["at"], host["tz"])}.' if said else None}
+    return {'name': host['name'], 'state': opening.availability(db, host, now),
+            'override': f'You said "{said["words"]}". Set by {said["who"]}, {opening.clock(said["at"], host["tz"])}.' if said else None}
 
 
 def _row(row):

@@ -4,7 +4,7 @@ import json
 import time
 from zoneinfo import ZoneInfo
 
-from . import store, watcher, windows
+from . import opening, store, windows
 
 NAME, TOOLSET = 'compute_queue', 'compute'
 ACTIONS = ('submit', 'list', 'status', 'cancel', 'hours', 'available', 'unavailable', 'end_override')
@@ -56,7 +56,7 @@ def describe(row, tz):
     shown = {'job': row['id'], 'title': row['title'], 'host': row['host'], 'state': row['state'], 'note': row['note'],
              'minutes': row['seconds'] // 60}
     if row['started']:
-        shown['started'] = watcher.clock(row['started'], tz)
+        shown['started'] = opening.clock(row['started'], tz)
     if row['asked']:
         shown['user_asked'] = row['asked']
     return shown
@@ -127,7 +127,7 @@ def _when(db, row, now):
     if not plan.fits and row['fallback'] != 'wait':
         return f'It does not fit the hours {host["name"]} is free ({host["hours"]}), so its fallback applies: {row["fallback"]}.'
     if plan.at > now:
-        return f'Held until {watcher.clock(plan.at, host["tz"])}, when {host["name"]} is free.'
+        return f'Held until {opening.clock(plan.at, host["tz"])}, when {host["name"]} is free.'
     return f'{host["name"]} is free: it starts within a minute unless the user or another job is using it.'
 
 
@@ -147,8 +147,8 @@ def _hours(db, args, turn, owner, now):
 
 def _shown(db, host, now):
     said = store.override(db, host['name'], now)
-    shown = {'now': watcher.availability(db, host, now), 'weekly_hours': f'{host["hours"]} ({host["tz"]})'}
-    return {**shown, 'override': f'"{said["words"]}", set by {said["who"]} {watcher.clock(said["at"], host["tz"])}'} if said else shown
+    shown = {'now': opening.availability(db, host, now), 'weekly_hours': f'{host["hours"]} ({host["tz"]})'}
+    return {**shown, 'override': f'"{said["words"]}", set by {said["who"]} {opening.clock(said["at"], host["tz"])}'} if said else shown
 
 
 def _overridden(db, args, turn, owner, now):
@@ -181,7 +181,7 @@ def _status(db, args, turn, owner, now):
     tz = store.host(db, row['host'])['tz']
     events = db.execute('SELECT at, what FROM events WHERE job=? ORDER BY seq DESC LIMIT 12', (row['id'],)).fetchall()
     return {**describe(row, tz), 'output': row['tail'],
-            'history': [f'{watcher.clock(event["at"], tz)}: {event["what"]}' for event in reversed(events)]}
+            'history': [f'{opening.clock(event["at"], tz)}: {event["what"]}' for event in reversed(events)]}
 
 
 def _cancelled(db, args, turn, owner, now):
