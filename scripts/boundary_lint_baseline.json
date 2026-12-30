@@ -9,6 +9,7 @@
     "plugins/browser/browser_use/provider.py tools.tool_backend_helpers.selection_error": 1,
     "plugins/browser/browserbase/provider.py plugins.browser._common.CloudBrowserProvider": 1,
     "plugins/browser/firecrawl/provider.py plugins.browser._common.CloudBrowserProvider": 1,
+    "plugins/compute-scheduler/link.py tools.environments.local.build_subprocess_env": 1,
     "plugins/compute-scheduler/placement.py gateway.fleet.client.FleetClient": 1,
     "plugins/compute-scheduler/placement.py hermes_cli.sqlite_util.write_txn": 1,
     "plugins/compute-scheduler/store.py hermes_cli.sqlite_util.add_column_if_missing": 1,
