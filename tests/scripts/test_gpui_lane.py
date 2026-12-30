@@ -383,6 +383,18 @@ def test_no_way_in_contacts_a_closed_machine(checkout: Path, tmp_path: Path, que
     assert "archie" not in asked
 
 
+@pytest.mark.parametrize("way", [{}, {"LANE_HOST": "archie"}, {"script": "archie.sh"}])
+def test_no_way_in_contacts_a_reserved_machine(checkout: Path, tmp_path: Path, queue, way: dict[str, str]):
+    _, db = queue
+    now = time.time()
+    import_module("plugins.compute-scheduler.reservations").add(
+        db, "archie", now, start=now, until=now + 3600, who="Gwen", why="a benchmark")
+    db.commit()
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", **way)
+    assert run.returncode == 2 and "reserved by Gwen" in run.stderr, run.stderr
+    assert "archie" not in asked
+
+
 def test_an_open_machine_is_used_beside_a_closed_one(checkout: Path, tmp_path: Path, queue):
     _say(queue, available=False)
     run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie ideapad")

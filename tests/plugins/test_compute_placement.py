@@ -327,3 +327,14 @@ def test_a_script_hears_why_there_is_no_place_and_chooses_itself_without_helpers
     hold.hold({'id': 'x', 'kind': 'lane', 'title': 'x'}, 0, hub, lambda: True, said.append)
     hold.hold({'id': 'x', 'kind': 'lane', 'title': 'x'}, 0, None, lambda: True, said.append)
     assert said[1:] == ['unseen', 'unseen']
+
+
+def test_a_reserved_computer_takes_no_new_agent_and_tells_the_ones_there_to_leave(hub):
+    first = run(hub, 'first', needs={'os': 'linux', 'features': ['cargo'], 'ram_gb': 30}, repeat_safe=True)
+    with store.opened() as db:
+        import_module('plugins.compute-scheduler.reservations').add(
+            db, first.host, hub.now, start=hub.now, until=hub.now + 3600, who='Gwen', why='a benchmark')
+    there = placement.status('first', hub.now)
+    assert there.leave and 'Reserved by Gwen' in there.why
+    second = ask(hub, 'second', needs={'os': 'linux', 'features': ['cargo']})
+    assert second.host != first.host

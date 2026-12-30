@@ -24,9 +24,9 @@ def queue_file():
     return next((found for found in (home / QUEUE for home in homes) if found.is_file()), None)
 
 
-def load_windows():
-    source = Path(__file__).resolve().parents[3] / "plugins" / "compute-scheduler" / "windows.py"
-    spec = util.spec_from_file_location("compute_windows", source)
+def load(name):
+    source = Path(__file__).resolve().parents[3] / "plugins" / "compute-scheduler" / f"{name}.py"
+    spec = util.spec_from_file_location(f"compute_{name}", source)
     module = util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -42,20 +42,27 @@ def closed(db, name, now):
     def one(table, where, *values):  # an older release's queue file lacks the newer tables
         return db.execute(f"SELECT * FROM {table} WHERE {where}", values).fetchone() if table in tables else None
 
-    if one("jobs", "id=? AND host=? AND state='running'", os.environ.get("COMPUTE_JOB", ""), host["name"]):
-        return None  # part of a job the queue itself started there
+    said = one("overrides", "host=? AND (until IS NULL OR until>?)", host["name"], now)
+    reservations = load("reservations")
+    found = reservations.standing(db, host["name"], said, now) if "reservations" in tables else []
+    held = reservations.in_force(found, now)
+    own = one("jobs", "id=? AND host=? AND state='running'", os.environ.get("COMPUTE_JOB", ""), host["name"])
+    if own:  # part of a job the queue itself started there; a scheduler older than reservations may start one in them
+        return reservations.sentence(held, host["tz"]) if held and not own["asked"] else None
     if one("pauses", "host=?", host["name"]):
         return "paused"
     if one("jobs", "host=? AND state='running' AND exclusive=1", host["name"]) or one(
             "placements", "host=? AND state IN ('reserved', 'running') AND exclusive_seconds IS NOT NULL", host["name"]):
         return "a job there has the computer to itself"
-    windows = load_windows()
+    windows = load("windows")
     free = windows.spans(host["hours"], host["tz"], now)
-    said = one("overrides", "host=? AND (until IS NULL OR until>?)", host["name"], now)
     if said:
         free = windows.overridden(free, now, available=said["available"], until=said["until"])
+    free = reservations.without(free, found, now)
     if free and free[0].start <= now:
         return None
+    if held and not (said and not said["available"]):
+        return reservations.sentence(held, host["tz"])
     if not free:
         return "closed to agents until further notice"
     opens = datetime.fromtimestamp(free[0].start, ZoneInfo(host["tz"]))

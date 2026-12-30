@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Keep every agent off a build machine for a set time, for a benchmark say.
+
+  host-reserve add archie --until 2026-12-30T06:15 [--from 2026-12-30T03:45] --by Gwen --why "BloodVNC benchmark"
+  host-reserve list
+  host-reserve end ID
+
+For Project Managers and the main agent. Nothing here can check who runs it, so --by is taken at its word. Times are in
+the machine's own time zone. A reservation lasts 12 hours at most and ends by itself. If the user says the machine is
+available after it was made, his word wins. lane, quick-check and archie.sh refuse a reserved machine through host-open,
+in checkouts that have this file. A lane that already runs is not stopped, so start the reservation early enough.
+"""
+import argparse
+from contextlib import closing
+from datetime import datetime
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+import sqlite3
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+SCHEDULER_VERSION = 4  # the queue file's version from the first scheduler that keeps to reservations
+
+
+def load_host_open():
+    loader = SourceFileLoader("host_open", str(Path(__file__).resolve().with_name("host-open")))
+    module = module_from_spec(spec_from_loader("host_open", loader))
+    loader.exec_module(module)
+    return module
+
+
+def moment(text, tz):
+    at = datetime.fromisoformat(text)
+    return (at if at.tzinfo else at.replace(tzinfo=ZoneInfo(tz))).timestamp()
+
+
+def add(db, reservations, args, now):
+    host = db.execute("SELECT * FROM hosts WHERE name=? OR ssh=?", (args.host, args.host)).fetchone()
+    if host is None:
+        raise ValueError(f"no machine named {args.host}")
+    number = reservations.add(db, host["name"], now, start=moment(args.start, host["tz"]) if args.start else now,
+                              until=moment(args.until, host["tz"]), who=args.by, why=args.why)
+    show(db, reservations, "r.id=?", number)
+    if db.execute("PRAGMA user_version").fetchone()[0] < SCHEDULER_VERSION:
+        print("The running scheduler ignores reservations until the gateway restarts on a release that has them: "
+              "its queued jobs can still start there. lane, quick-check and archie.sh refuse now.")
+
+
+def show(db, reservations, where, *values):
+    for row in db.execute(f"SELECT r.*, hosts.tz FROM reservations r JOIN hosts ON hosts.name=r.host WHERE {where} "
+                          "ORDER BY r.start, r.id", values):
+        start = datetime.fromtimestamp(row["start"], ZoneInfo(row["tz"]))
+        print(f"{row['id']}  {row['host']}: from {start:%a %b} {start.day}, {start:%H:%M}, {reservations.sentence(row, row['tz'])}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="host-reserve", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    adding = commands.add_parser("add")
+    adding.add_argument("host")
+    adding.add_argument("--until", required=True)
+    adding.add_argument("--from", dest="start")
+    adding.add_argument("--by", required=True)
+    adding.add_argument("--why", required=True)
+    commands.add_parser("list")
+    commands.add_parser("end").add_argument("id", type=int)
+    args, now = parser.parse_args(), time.time()
+    sys.dont_write_bytecode = True
+    host_open = load_host_open()
+    reservations, queue = host_open.load("reservations"), host_open.queue_file()
+    try:
+        if queue is None:
+            raise ValueError("this computer has no compute queue, so there is nothing to reserve in")
+        with closing(sqlite3.connect(queue, timeout=30)) as db, db:
+            db.row_factory = sqlite3.Row
+            # Only this table: the gateway may run an older release, and the rest of the file is its to upgrade.
+            db.execute(reservations.SCHEMA)
+            if args.command == "add":
+                add(db, reservations, args, now)
+            elif args.command == "list":
+                show(db, reservations, "r.until>?", now)
+            elif not db.execute("DELETE FROM reservations WHERE id=?", (args.id,)).rowcount:
+                raise ValueError(f"no reservation {args.id}")
+    except (sqlite3.Error, ValueError) as exc:
+        print(f"host-reserve: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
