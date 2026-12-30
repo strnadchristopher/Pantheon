@@ -70,17 +70,16 @@ impl Attention {
             .unwrap_or_default()
     }
 
-    /// The group each chat shows in.
-    pub(crate) fn chats(&self) -> HashMap<String, model::GroupKey> {
+    /// Where each chat shows, with its row.
+    pub(crate) fn chats(&self) -> HashMap<String, model::Shown> {
         self.groups()
             .into_iter()
             .flat_map(|group| {
-                let key = group.key;
                 group
                     .projects
                     .into_iter()
                     .flat_map(|project| project.rows)
-                    .filter_map(move |shown| Some((shown.row.session_id?, key)))
+                    .filter_map(|shown| Some((shown.row.session_id.clone()?, shown)))
             })
             .collect()
     }
@@ -114,7 +113,7 @@ impl Workspace {
     }
 
     /// The group Oracle's list shows each chat in, for the sidebar.
-    pub(crate) fn chat_groups(&self) -> HashMap<String, GroupKey> {
+    pub(crate) fn chat_groups(&self) -> HashMap<String, model::Shown> {
         self.home.attention.chats()
     }
 

@@ -903,9 +903,37 @@ fn genui_retry_reissues_requests_keeps_content_and_reports_missing_backend_hones
         "data",
         Ok(json!({"blocks":[{"type":"heading","text":"Observatory"}]})),
     );
-    h.finish(&key, &scope(), "data", Err("plugin_load_failed".into()));
-    // The board is still there, so a failed refresh has nothing to say.
-    assert!(!h.render(&key).walk().any(|n| n.key == "error"));
+    let rpc = h.handle("hermes-genui").unwrap();
+    let read = |h: &Host, name: &str| {
+        let effects = match name {
+            "poll" => h
+                .plugin("hermes-genui")
+                .unwrap()
+                .poll(&h.views[&key].view, &rpc),
+            name => h.act(&key, &Action::new(name, Value::Null)),
+        };
+        effects
+            .unwrap()
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Request { slot, request } if slot == "data" => Some(request),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let shows = |h: &Host, wanted: &str| h.render(&key).walk().any(|n| n.key == wanted);
+    // The board is still there, so a failed background check has nothing to say.
+    let request = read(&h, "poll");
+    let revision = h.start_background(&key, "data", &request).unwrap();
+    let failed = || Err("plugin_load_failed".into());
+    h.finish_revision(&key, &scope(), "data", revision, failed());
+    assert!(!shows(&h, "error"));
+    // Someone who pressed Refresh is told it failed, over the board they still have.
+    let request = read(&h, "refresh");
+    let revision = h.start(&key, "data", &request).unwrap();
+    h.finish_revision(&key, &scope(), "data", revision, failed());
+    assert!(shows(&h, "error") && shows(&h, "retry-plugin"));
+    assert!(h.render(&key).walk().any(|n| n.text == "Observatory"));
     let effects = h.act(&key, &Action::new("refresh", Value::Null)).unwrap();
     assert_eq!(effects.len(), 2);
     for e in effects {

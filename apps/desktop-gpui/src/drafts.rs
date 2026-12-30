@@ -12,6 +12,9 @@ use unicode_segmentation::UnicodeSegmentation;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+/// The text of a message that is only files.
+pub const ATTACHED_ONLY: &str = "[User attached files]";
+
 /// The shortest text worth saving, in visible characters. One or two are a stray key or a
 /// started word, quicker to retype than to find again; three is the shortest real prompt ("fix").
 pub const MIN_DRAFT_CHARS: usize = 3;
@@ -66,34 +69,56 @@ impl TileDraft {
     }
 
     /// Files that were still uploading died with the window: their messages go back to the composer
-    /// instead of being sent without them. Whether there were any.
-    pub fn reclaim_unuploaded(&mut self) -> bool {
-        let (lost, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.outbox)
-            .into_iter()
-            .partition(|entry| !entry.files.is_empty());
-        self.outbox = kept;
-        let found = !lost.is_empty();
-        for (view, draft) in [
-            (crate::conclave::View::Main, &mut self.text),
-            (crate::conclave::View::Conclave, &mut self.conclave_text),
+    /// instead of being sent without them, and so does everything written after them in that view,
+    /// which would otherwise overtake. `None` when nothing was lost.
+    pub fn reclaim_unuploaded(&mut self) -> Option<Reclaimed> {
+        use crate::conclave::View;
+        if self.outbox.iter().all(|entry| entry.files.is_empty()) {
+            return None;
+        }
+        let mut reclaimed = Reclaimed::default();
+        for (view, draft, attachments) in [
+            (View::Main, &mut self.text, &mut reclaimed.main),
+            (
+                View::Conclave,
+                &mut self.conclave_text,
+                &mut reclaimed.conclave,
+            ),
         ] {
-            let mut texts: Vec<_> = lost
-                .iter()
-                .filter(|entry| entry.audience == view)
-                .map(|entry| entry.text.as_str())
-                .collect();
+            let mut lost = false;
+            let mut texts = Vec::new();
+            self.outbox.retain_mut(|entry| {
+                if entry.audience != view {
+                    return true;
+                }
+                lost |= !entry.files.is_empty();
+                if lost {
+                    attachments.append(&mut entry.attachments);
+                    if entry.text != ATTACHED_ONLY {
+                        texts.push(std::mem::take(&mut entry.text));
+                    }
+                }
+                !lost
+            });
             if !draft.is_empty() {
-                texts.push(draft);
+                texts.push(std::mem::take(draft));
             }
             *draft = texts.join("\n\n");
         }
-        found
+        Some(reclaimed)
     }
 
     /// Shown under Drafts in the sidebar.
     pub fn listed(&self) -> bool {
         !self.board && self.worth_saving()
     }
+}
+
+/// Uploaded files of the messages that went back to each composer.
+#[derive(Debug, Default, PartialEq)]
+pub struct Reclaimed {
+    pub main: Vec<crate::wire::Attachment>,
+    pub conclave: Vec<crate::wire::Attachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,6 +140,9 @@ pub struct OutboxPrompt {
     /// Composer files (`PastedImage::id`) this message waits for; it goes once they are uploaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<u64>,
+    /// A `/skill` when it was sent: expanded on delivery, whatever the slash list knows by then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skill: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +161,24 @@ pub enum OutboxDelivery {
     Failed {
         retry_on_attach: bool,
     },
+}
+
+/// Held text shares the drafts file (`MAX_FILE`) with every draft, and JSON escapes can double it.
+const MAX_OUTBOX_TEXT: usize = 1024 * 1024;
+
+/// Whether a message of `more` bytes fits beside the `held` bytes already waiting.
+pub fn outbox_has_room(held: usize, more: usize) -> bool {
+    held.saturating_add(more) <= MAX_OUTBOX_TEXT
+}
+
+/// What a message that has not left yet waits for.
+pub fn held_status(online: bool, uploading: bool, behind_failed: bool) -> &'static str {
+    match (online, uploading, behind_failed) {
+        (false, ..) => "Waiting for connection",
+        (_, _, true) => "Waiting for the message above",
+        (_, true, _) => "Uploading attachments…",
+        _ => "Queued",
+    }
 }
 
 impl OutboxDelivery {
@@ -460,18 +506,58 @@ mod tests {
             busy: Some(BusySend::Steer),
             audience: Default::default(),
             files,
+            skill: false,
             delivery: OutboxDelivery::Queued,
+        };
+        let image = crate::wire::Attachment {
+            path: "/uploads/later.png".into(),
+            mime: "image/png".into(),
         };
         let mut draft = TileDraft {
             text: "next".into(),
-            outbox: vec![entry("with file", vec![1]), entry("plain", Vec::new())],
+            outbox: vec![
+                entry("before", Vec::new()),
+                entry(ATTACHED_ONLY, vec![1]),
+                entry("with file", vec![2]),
+                OutboxPrompt {
+                    attachments: vec![image.clone()],
+                    ..entry("after", Vec::new())
+                },
+                OutboxPrompt {
+                    audience: crate::conclave::View::Conclave,
+                    ..entry("other view", Vec::new())
+                },
+            ],
             ..TileDraft::default()
         };
-        assert!(draft.reclaim_unuploaded());
-        assert_eq!(draft.text, "with file\n\nnext");
-        assert_eq!(draft.outbox, [entry("plain", Vec::new())]);
-        assert!(!draft.reclaim_unuploaded());
-        assert_eq!(draft.text, "with file\n\nnext");
+        let reclaimed = draft.reclaim_unuploaded().expect("files were lost");
+        assert_eq!(reclaimed.main, [image]);
+        assert!(reclaimed.conclave.is_empty());
+        // Nothing written after the lost file goes ahead of it; what was before it still leaves.
+        assert_eq!(draft.text, "with file\n\nafter\n\nnext");
+        let left: Vec<_> = draft.outbox.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(left, ["before", "other view"]);
+        assert_eq!(draft.reclaim_unuploaded(), None);
+        assert_eq!(draft.text, "with file\n\nafter\n\nnext");
+    }
+
+    #[test]
+    fn many_messages_can_wait_until_the_drafts_file_would_not_hold_them() {
+        assert!(outbox_has_room(17 * 1024, 100));
+        assert!(outbox_has_room(0, 65 * 1024));
+        assert!(!outbox_has_room(MAX_OUTBOX_TEXT, 1));
+        assert!(2 * MAX_OUTBOX_TEXT as u64 <= MAX_FILE / 2);
+    }
+
+    #[test]
+    fn a_held_message_says_what_it_waits_for() {
+        assert_eq!(held_status(true, false, false), "Queued");
+        assert_eq!(held_status(true, true, false), "Uploading attachments…");
+        assert_eq!(
+            held_status(true, true, true),
+            "Waiting for the message above"
+        );
+        assert_eq!(held_status(false, true, true), "Waiting for connection");
     }
 
     #[test]
@@ -484,6 +570,7 @@ mod tests {
             busy: None,
             audience: Default::default(),
             files: Vec::new(),
+            skill: true,
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),

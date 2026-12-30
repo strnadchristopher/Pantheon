@@ -38,7 +38,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::oracle_attention::{GroupKey, chat_group};
-use hermes_desktop_gpui::sidebar_groups;
+use hermes_desktop_gpui::sidebar_groups::{self, GoalState};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::ui_settings::SessionGrouping;
@@ -865,13 +865,16 @@ impl Workspace {
         let open = self.open_chats();
         let board_supported = self.board_shown();
         let placed = self.chat_groups();
+        let shown_of = |session: &SessionRow| {
+            placed
+                .get(&crate::workspace::shell_state::session_id(session))
+                .or_else(|| placed.get(&session.session_id))
+        };
+        let goal_of = |session: &SessionRow| shown_of(session)?.row.goal.as_deref();
         let status_of = |session: &SessionRow| {
             let sid = crate::workspace::shell_state::session_id(session);
             chat_group(
-                placed
-                    .get(&sid)
-                    .or_else(|| placed.get(&session.session_id))
-                    .copied(),
+                shown_of(session).map(|shown| shown.group),
                 self.waiting.contains_key(&sid),
                 self.row_activity(session) != ActivityState::Idle,
             )
@@ -902,13 +905,44 @@ impl Workspace {
                     || on_screen
                         == Some(crate::workspace::shell_state::session_id(session).as_str())
             })
-            .map(|session| (session, self.row_view(session), status_of(session)))
+            .map(|session| {
+                let mut view = self.row_view(session);
+                let status = status_of(session);
+                // The feed's words count only while it agrees about where the chat is.
+                match shown_of(session).filter(|shown| shown.group == status) {
+                    Some(shown) => view.line = Some(shown.row.quiet_line().to_owned()),
+                    None if status == GroupKey::Running => view.line = Some("Working".to_owned()),
+                    None => {}
+                }
+                (session, view, status)
+            })
             .collect();
+        let line_kind = |session: &SessionRow, status: GroupKey| {
+            shown_of(session)
+                .filter(|shown| shown.group == status)
+                .map_or("", |shown| shown.row.line_kind.as_str())
+        };
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
         let section = |view: &crate::workspace::pantheon_state::RowView, status: GroupKey| {
             let project = view.project.as_ref().map(|project| project.id.as_str());
             sidebar_groups::section(status, project, by_project)
         };
+        let goal_section = |session: &SessionRow,
+                            view: &crate::workspace::pantheon_state::RowView,
+                            status: GroupKey| {
+            let project = view.project.as_ref().map(|project| project.id.as_str());
+            sidebar_groups::goal_section(status, project, goal_of(session), by_project)
+                .filter(|_| !history)
+        };
+        // Each goal heading's one state and count, both over the chats that sit under it.
+        let mut goals = std::collections::HashMap::<String, (GoalState, usize)>::new();
+        for (session, view, status) in &ordered {
+            if let Some(key) = goal_section(session, view, *status) {
+                let state = GoalState::of(line_kind(session, *status));
+                let goal = goals.entry(key).or_insert((state, 0));
+                *goal = (goal.0.max(state), goal.1 + 1);
+            }
+        }
         if !history {
             let order = {
                 let chats: Vec<_> = ordered
@@ -916,8 +950,15 @@ impl Workspace {
                     .map(|(session, view, status)| sidebar_groups::Chat {
                         status: *status,
                         project: view.project.as_ref().map(|project| project.id.as_str()),
+                        goal: goal_of(session),
                         pinned: view.pinned,
-                        last_active: session.last_active_at,
+                        // A row acted on moves before the gateway says when it did.
+                        entered: shown_of(session)
+                            .filter(|shown| {
+                                shown.group == *status && shown.row.state == status.id()
+                            })
+                            .map(|shown| shown.row.since)
+                            .or(session.last_active_at),
                     })
                     .collect();
                 sidebar_groups::order(&chats, by_project)
@@ -927,8 +968,10 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|index| unplaced[index].take())
                 .collect();
-            let shown = ordered.iter().filter(|(_, view, status)| {
+            let shown = ordered.iter().filter(|(session, view, status)| {
                 !self.ui_settings.section_collapsed(&section(view, *status))
+                    && !goal_section(session, view, *status)
+                        .is_some_and(|goal| self.ui_settings.section_collapsed(&goal))
             });
             self.observe_row_motion(shown.map(|(session, view, status)| {
                 (
@@ -956,7 +999,9 @@ impl Workspace {
         }
         let mut group = String::new();
         let mut folded = false;
+        let mut under: Option<String> = None;
         for (session, mut view, of) in ordered {
+            let goal = goal_section(session, &view, of);
             if !history {
                 let key = section(&view, of);
                 let label = match &view.project {
@@ -988,6 +1033,21 @@ impl Workspace {
                 if folded {
                     continue;
                 }
+                if goal != under {
+                    under = goal.clone();
+                    if let (Some(key), Some(name)) = (&goal, goal_of(session)) {
+                        let (state, count) =
+                            goals.get(key).copied().unwrap_or((GoalState::Working, 1));
+                        let heading = self.goal_heading(key, name, state, count, palette, cx);
+                        rows.push(self.moving_row(key, heading));
+                    }
+                }
+                if goal
+                    .as_deref()
+                    .is_some_and(|goal| self.ui_settings.section_collapsed(goal))
+                {
+                    continue;
+                }
                 if by_project {
                     // The heading already names it.
                     view.project = None;
@@ -997,7 +1057,14 @@ impl Workspace {
                 .resolved_id
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
-            let state = self.row_activity(session);
+            // The dot says what the line under it says.
+            let state = match (of, line_kind(session, of), self.row_activity(session)) {
+                (GroupKey::Running, "stalled", _) => ActivityState::Stalled,
+                (GroupKey::Running, "status", ActivityState::Working) => {
+                    ActivityState::WaitingOnBackground
+                }
+                (_, _, state) => state,
+            };
             let waiting = self
                 .waiting
                 .get(&sid)
@@ -1078,6 +1145,15 @@ impl Workspace {
             rows.push(if history {
                 item
             } else {
+                let item = match goal {
+                    Some(_) => div()
+                        .w_full()
+                        .flex_none()
+                        .pl(px(14.))
+                        .child(item)
+                        .into_any_element(),
+                    None => item,
+                };
                 self.moving_row(&id, item)
             });
         }
@@ -1691,6 +1767,7 @@ impl Workspace {
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
                 Some(Overlay::Page(Page::Artifacts)) => self.artifacts_loaded(),
                 Some(Overlay::Page(Page::Results)) => self.results_loaded(),
+                Some(Overlay::Page(Page::Fleet)) => self.fleet_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});

@@ -19,6 +19,11 @@ import time
 MARK = 'PANTHEON_JOB'
 CHECK_SECONDS = 0.5
 CANCEL_GRACE = 10
+# What a job gets of the helper's own environment. A list of what may pass, because this file runs alone on a machine
+# without Pantheon, where ``build_subprocess_env`` does not exist. Anything else a job needs, its caller sends.
+INHERITED = frozenset(('PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TZ', 'LANG', 'LANGUAGE', 'SSH_AUTH_SOCK',
+                       'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY'))
+INHERITED_PREFIXES = ('LC_', 'XDG_')
 LEFTOVER_GRACE = 2  # `exec > >(tee log)`: the tee still writes when its shell has ended
 
 
@@ -50,7 +55,12 @@ def boot_id():
 def born(pid):
     """When *pid* started: a reused pid has another answer. Empty when there is no such process."""
     return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, encoding='utf-8', errors='replace',
-                          env={**os.environ, 'LC_ALL': 'C'}, timeout=10, check=False).stdout.strip()
+                          env={'LC_ALL': 'C'}, timeout=10, check=False).stdout.strip()
+
+
+def job_env(spec):
+    kept = {name: value for name, value in os.environ.items() if name in INHERITED or name.startswith(INHERITED_PREFIXES)}
+    return {**kept, **spec['env'], MARK: spec['job']}
 
 
 def _marked(job):
@@ -200,7 +210,7 @@ def supervise(run):
     try:
         child = subprocess.Popen(spec['argv'], stdin=stdin, stdout=out, stderr=err, cwd=str(folder),
                                  # detached-spawn: ok — the supervisor ends the whole group, and the helper does if the supervisor died
-                                 env={**os.environ, **spec['env'], MARK: job}, start_new_session=True)
+                                 env=job_env(spec), start_new_session=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return finish(run, spec, 'failed', 'exec')
     write(run / 'leader', json.dumps({'pid': child.pid, 'born': born(child.pid)}))
