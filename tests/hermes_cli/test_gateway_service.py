@@ -1095,8 +1095,7 @@ class TestGatewaySystemServiceRouting:
         assert gateway_cli._systemd_restart_wait_timeout() == 155.0
 
     def test_wait_records_a_short_lived_failed_replacement(self, monkeypatch):
-        # A private clock: patching ``time.monotonic`` itself hands these ticks to other threads too.
-        ticks = iter((0.0, 0.0, 2.0))
+        ticks = iter((0.0, 0.0, 2.0))  # a private clock: other threads must not take these ticks
         monkeypatch.setattr(gateway_cli, "time", SimpleNamespace(
             monotonic=lambda: next(ticks), sleep=lambda _seconds: None))
         monkeypatch.setattr(
