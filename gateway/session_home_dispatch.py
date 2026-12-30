@@ -29,6 +29,7 @@ from gateway.session_runtime_workers import tracked_write
 from hermes_cli.project_board import whole_line
 from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
+from session_rules.titles import TITLE_RULE, short_title
 
 if TYPE_CHECKING:
     from gateway.session_authority import SessionAuthority
@@ -48,7 +49,7 @@ _completion = ContextVar('home_completion_turn', default=False)
 class Task(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
 
-    title: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=80, description=TITLE_RULE)
     brief: str = Field(min_length=1, max_length=24000, description=(
         'A self-contained assignment with the goal, essential context, constraints, and success criteria.'))
     project: str = Field(default='', max_length=200, description=(
@@ -388,7 +389,7 @@ async def dispatch(authority, parent, row, generation, task):
                                            session_id=sid, request_id=request_id)
         if existing is not None:
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': existing.status}
-        title = validate_title(' '.join(task.title.split()))
+        title = validate_title(short_title(task.title))
         child = await create_task_chat(authority, actor, request_id, project)
         if child.session_id != sid or child == parent:
             raise AuthorityRefusal('admission_conflict')
@@ -396,7 +397,7 @@ async def dispatch(authority, parent, row, generation, task):
         saved = await asyncio.to_thread(store.sessions.get, sid)
         if not saved.title:
             title = await asyncio.to_thread(store.sessions.next_title_in_lineage, title)
-            await tracked_write(authority, partial(title_new_session, authority, child, title))
+            await tracked_write(authority, partial(title_new_session, authority, child, title, by_agent=True))
         else:
             title = saved.title
         text = (f'Task assigned from Home\n\n{task.brief}\n\n'

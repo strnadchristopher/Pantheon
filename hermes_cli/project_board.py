@@ -110,6 +110,10 @@ def guidance(config, on_board=False, detected_check=''):
 
 
 PROJECT_NOTES_LIMIT = 4000
+#: How the id of a card starts when a Project Manager handed the work out (``project_thread``).
+ASSIGNED_CARD = 'thread-'
+#: The longest goal a card stores: a heading in a narrow sidebar.
+GOAL_MAX = 60
 
 
 def project_notes(db, pid, text=None):
@@ -126,6 +130,23 @@ def project_notes(db, pid, text=None):
 
 def title(body):
     return (body.strip().splitlines() or ['Untitled'])[0].lstrip('#').strip()[:120] or 'Untitled'
+
+
+def goal(text):
+    """The goal as it is stored: one line, or ``None`` for work that stands alone."""
+    return ' '.join(text.split()) or None
+
+
+def rename_goal(db, row, name):
+    """Give every card that shares *row*'s goal the new *name* in one write, so its group never splits."""
+    with write_txn(db):
+        row = get(db, row['project_id'], row['id'])
+        if not row['goal'] or not name:
+            raise AuthorityRefusal('invalid_params', field='goal')
+        for held in db.execute('SELECT * FROM project_cards WHERE project_id=? AND goal=?',
+                               (row['project_id'], row['goal'])).fetchall():
+            update(db, held, goal=name)
+        return get(db, row['project_id'], row['id'])
 
 
 def needs_title(body):
@@ -221,7 +242,7 @@ def require_revision(row, revision):
         raise AuthorityRefusal('revision_conflict')
 
 
-def save(db, actor, pid, cid, revision, body, *, name=None):
+def save(db, actor, pid, cid, revision, body, *, name=None, goal=None):
     from gateway.owner_identity import same_owner
     if not cid.strip() or not body.strip() and revision is None:
         raise AuthorityRefusal('invalid_params')
@@ -229,9 +250,9 @@ def save(db, actor, pid, cid, revision, body, *, name=None):
         settings(db, pid)
         if revision is None:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status,created_at,moved_at) "
-                "VALUES(?,?,?,?,?,'todo',?,?)",
-                (pid, cid, actor.subject, name or title(body), body, now(), now()))
+                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status,created_at,moved_at,goal) "
+                "VALUES(?,?,?,?,?,'todo',?,?,?)",
+                (pid, cid, actor.subject, name or title(body), body, now(), now(), goal))
             if not inserted.rowcount:
                 raise AuthorityRefusal('revision_conflict')
         row = get(db, pid, cid)
