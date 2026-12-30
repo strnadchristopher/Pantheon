@@ -497,9 +497,10 @@ def release_channel(window, out):
 def text_size(window, out):
     """One app-wide text size, live: Larger from the palette, Small from Settings,
     then Default again with every measured size back where it started."""
-    from shell_acceptance import reset_journey_chat
+    from shell_acceptance import reset_journey_chat, reveal_row
     reset_journey_chat(window)
     window.resize("wide")
+    reveal_row(window, "stored:synthetic-096")
     window.click("stored:synthetic-096")
     window.wait(lambda f: f["state"].get("session") == "synthetic-096" and f["state"]["messages"],
                 "the chat did not open")
@@ -606,7 +607,7 @@ def projects_settings(window, out):
 @step
 def auto_enhance(window, out):
     """Auto pill before and after routing, enhancement mark and the Enhanced affordance."""
-    from shell_acceptance import reset_journey_chat
+    from shell_acceptance import reset_journey_chat, reveal_row
     reset_journey_chat(window)
     flag("r5-live")
     try:
@@ -638,6 +639,8 @@ def auto_enhance(window, out):
         shot(window, out, "enhanced-open")
         # After a reload the affordance is still there (history carries original_text).
         reset_journey_chat(window)
+        # The new chat is the list's top row, and earlier steps can leave the list scrolled down.
+        reveal_row(window, f"stored:{sid}")
         window.click(f"stored:{sid}")
         window.wait(lambda f: f["state"].get("session") == sid
                     and any(k.startswith("message-enhanced/") for k in f["anchors"]),
@@ -667,8 +670,9 @@ def auto_enhance(window, out):
 @step
 def looks(window, out):
     """Glass, light and a narrow window with the round 5 labels."""
-    from shell_acceptance import reset_journey_chat, set_appearance, walglass_theme
+    from shell_acceptance import reset_journey_chat, reveal_row, set_appearance, walglass_theme
     gimme = visible_row(window, lambda row: row["project"] is not None, "no project row to show")
+    reveal_row(window, f"stored:{gimme}")
     window.click(f"stored:{gimme}")
     window.wait(lambda f: f["state"].get("session") == gimme, "project chat did not open")
     walglass_theme(window, out, True)
