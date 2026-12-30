@@ -71,7 +71,7 @@ if "GenUiAppLane" not in globals():
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
 if "seed_session_links" not in globals():
-    from session_links_fixture import pet_request, seed_session_links
+    from session_links_fixture import link_lookup, pet_request, seed_session_links
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -1347,6 +1347,8 @@ class Fixture:
 
     def stored_list(self, p):
         """``session.list {scope: "stored"}``: chats with messages, newest first, one page."""
+        if page := link_lookup(p):
+            return page
         query = p.get("query", "").casefold()
         now = time.time()
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
@@ -1357,7 +1359,7 @@ class Fixture:
                  **({"project_manager": row["project_manager"]}
                     if row.get("project_manager") and os.environ.get("PARITY_PROJECT_MANAGER_ONLY") != "1" else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if (row["messages"] or row.get("navigation_fixture")) and not row.get("job_chat") and not row.get("archived") and not row.get("board_shelved")
+                if (row["messages"] or row.get("navigation_fixture")) and not row.get("job_chat") and (not row.get("archived") or p.get("archived") == "include") and not row.get("board_shelved")
                 and not (p.get("chats_only") and row.get("source") == "subagent")
                 and (query in key.casefold() or query in row["title"].casefold()
                      or any(msg.get("role") in ("user", "assistant") and not msg.get("display_kind")

@@ -70,6 +70,38 @@ async def _live_env(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_session_link_finds_its_chat_past_newer_mentions_archived_or_hidden(tmp_path, monkeypatch):
+    """The desktop's session links (``session_links.rs``) look one id up in the stored listing."""
+    async with _stored_env(tmp_path, monkeypatch) as (conn, _authority, db):
+        targets = ("local-aaaa1111", "local-bbbb2222", "local-cccc3333")
+        for sid in (*targets, *(f"mention-{index:02}" for index in range(25))):
+            seed_session(db, sid, "cli", model="m", cwd=str(tmp_path))
+            text = "the work" if sid in targets else " ".join(f"see @session:default/{target}" for target in targets)
+            seed_messages(db, sid, {"role": "user", "content": text})
+            db.sessions.end(sid, "cli_exit")
+        db.sessions.set_archived(targets[1], True)
+        db.sessions.set_hidden(targets[2], True)
+
+        async def found(target, **params):
+            cursor, pages = None, 0
+            while True:
+                page = (await conn.dispatch({"id": 1, "method": "session.list", "params": {
+                    "scope": "stored", "query": target, **params, **({"cursor": cursor} if cursor else {})}}))["result"]
+                pages, cursor = pages + 1, page["next_cursor"]
+                if target in {row["id"] for row in page["sessions"]}:
+                    return pages
+                if cursor is None:
+                    return None
+
+        # One page of 20 misses a chat that 25 newer ones mention; the default filters never list the others.
+        assert await found(targets[0], limit=20) == 2
+        assert await found(targets[1], limit=20) is None and await found(targets[2], limit=20) is None
+        for target in targets:
+            assert await found(target, limit=20, archived="include", include_hidden=True) == 2
+            assert await found(target, limit=100, archived="include", include_hidden=True) == 1
+
+
+@pytest.mark.asyncio
 async def test_session_list_stored_archived_modes_and_picker_filtering(tmp_path, monkeypatch):
     async with _stored_env(tmp_path, monkeypatch) as (conn, _authority, db):
         for sid, archived in (("active-msg", False), ("arch-msg", True), ("empty-zero", False),

@@ -6890,7 +6890,7 @@
           },
           "command": {
             "default": "",
-            "maxLength": 160,
+            "maxLength": 4000,
             "title": "Command",
             "type": "string"
           },
@@ -6980,7 +6980,7 @@
             "type": "string"
           },
           "label": {
-            "maxLength": 120,
+            "maxLength": 200,
             "title": "Label",
             "type": "string"
           }
@@ -7414,7 +7414,7 @@
             "title": "Project Id"
           },
           "line": {
-            "maxLength": 240,
+            "maxLength": 4000,
             "title": "Line",
             "type": "string"
           },
