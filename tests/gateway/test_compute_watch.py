@@ -77,6 +77,8 @@ async def test_his_words_count_only_when_he_typed_them(tmp_path, monkeypatch, qu
         await env.authority.submit(env.owner, Submission('typed', ref, {'text': 'Please run it on my computer  now.'}, 'queue'))
         assert watch.person_said(env.authority, sid, 'run it on my Computer now')
         assert not watch.person_said(env.authority, sid, 'now')
+        await env.authority.submit(env.owner, Submission('short', ref, {'text': "Archie's free"}, 'queue'))
+        assert watch.person_said(env.authority, sid, "archie's free") and not watch.person_said(env.authority, sid, 'free')
 
 
 @pytest.mark.asyncio

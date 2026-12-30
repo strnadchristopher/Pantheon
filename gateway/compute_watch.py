@@ -56,20 +56,27 @@ def refresh(authority):
 
 
 def person_said(authority, session_id, words):
-    """The person typed *words* in this chat, in one of their latest messages."""
+    """The person typed *words* in this chat, in one of their latest messages. A word or two must be all of one."""
     words = ' '.join(words.casefold().split())
-    if len(words.split()) < 3:
-        return False
     from gateway.session_authority import admission_row  # it starts this module
     rows = map(admission_row, authority_persistence(authority).admissions.list(session_id=session_id, pending_only=False))
     typed = [row['payload']['text'] for row in rows
              if is_viewer_input(row) and not str(row['request_id']).startswith(_AGENT_REQUESTS)]
-    return any(words in ' '.join(text.casefold().split()) for text in typed[-20:])
+    said = [' '.join(text.casefold().split()) for text in typed[-20:]]
+    return words in said or (len(words.split()) >= 3 and any(words in text for text in said))
 
 
 def leads(authority, session_id):
     store = authority_persistence(authority)
     return is_home(store, session_id) or bool(is_project_manager(store, session_id))
+
+
+def lead_name(authority, session_id):
+    """What the person calls the lead agent that acts in this chat."""
+    from gateway.agent_identity import main_agent_name, manager_name
+    store = authority_persistence(authority)
+    project = is_project_manager(store, session_id)
+    return (manager_name(authority, project) if project else main_agent_name(store)) or 'a Project Manager'
 
 
 async def _recipient(authority, owner, level):

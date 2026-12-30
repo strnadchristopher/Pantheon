@@ -20,6 +20,20 @@ def clock(at, tz):
     return datetime.fromtimestamp(at, ZoneInfo(tz)).strftime('%a %b %-d, %-I:%M %p')
 
 
+def availability(db, host, now):
+    """One sentence on whether agents may use this computer now, and until when."""
+    said, spans = store.override(db, host['name'], now), store.free(db, host, now)
+    if said and said['until'] is None:
+        return f'{"Open" if said["available"] else "Closed"} to agents until further notice'
+    if not spans:
+        return 'No free hours set'
+    if spans[0].start > now:
+        return f'Closed to agents until {clock(spans[0].start, host["tz"])}'
+    if spans[0].end - now >= (windows.HORIZON_DAYS - 1) * 86400:
+        return 'Always open to agents'
+    return f'Open to agents until {clock(spans[0].end, host["tz"])}'
+
+
 def run_id(row):
     return f'{row["id"]}-{row["runs"]}'
 
@@ -125,8 +139,9 @@ def _check(db, row, seen, now, call):
     needs, why, resume = set(json.loads(row['resources'])), None, True
     if row['cancel']:
         why = 'cancelled'
-    elif not row['asked'] and not _open(host, now):
-        why = 'the free hours ended'
+    elif not row['asked'] and not _open(db, host, now):
+        said = store.override(db, host['name'], now)
+        why = f'the user closed {host["name"]}' if said and not said['available'] else 'the free hours ended'
     elif 'desktop' in needs and seen.get('locked'):
         why = 'the screen was locked'
     # A desktop job moves the pointer itself, so there only a fullscreen program of his counts for the others.
@@ -170,8 +185,8 @@ def _ended(db, row, answer, now):
         store.notify(db, row, now, 'It finished.', problem=False)
 
 
-def _open(host, now):
-    free = windows.spans(host['hours'], host['tz'], now)
+def _open(db, host, now):
+    free = store.free(db, host, now)
     return bool(free) and free[0].start <= now
 
 
@@ -201,6 +216,18 @@ def _misfit(db, row, host, plan, now):
     return True
 
 
+def _closed(db, row, now):
+    """The user closed this computer until further notice. The job waits for him to open it, unless it has somewhere else
+    to go, asked to be told, or can no longer meet its deadline. ``_missed`` tells its owner that it waits."""
+    why = f'the user closed {row["host"]} until further notice'
+    if row['other_host']:
+        return _requeue(db, row, now, f'{why}; moved to {row["other_host"]}', host=row['other_host'], other_host=None,
+                        fallback='wait' if row['fallback'] == 'other_host' else row['fallback'])
+    if row['fallback'] == 'tell' or (row['deadline'] and now + row['seconds'] > row['deadline']):
+        return _unplaced(db, row, now, why)
+    return store.change(db, row['id'], note=f'waiting: {why}', blocked_since=row['blocked_since'] or now)
+
+
 def _place(db, row, seen, now, call):
     if row['after']:
         before = store.job(db, row['after'])
@@ -212,7 +239,10 @@ def _place(db, row, seen, now, call):
     if row['asked']:
         until = now + _limit(row)
     else:
-        plan = windows.plan(windows.spans(host['hours'], host['tz'], now), now, seconds=row['seconds'],
+        said = store.override(db, host['name'], now)
+        if said and not said['available'] and said['until'] is None:
+            return _closed(db, row, now)
+        plan = windows.plan(store.free(db, host, now), now, seconds=row['seconds'],
                             checkpoint=row['checkpoint'], deadline=row['deadline'])
         if not plan.fits and _misfit(db, row, host, plan, now):
             return None
@@ -240,7 +270,7 @@ def _place(db, row, seen, now, call):
 
 def _missed(db, row, host, now):
     """The hours a waiting job was held for closed without it: its owner hears that once."""
-    if row['blocked_since'] and not row['missed_told'] and not row['asked'] and not _open(host, now):
+    if row['blocked_since'] and not row['missed_told'] and not row['asked'] and not _open(db, host, now):
         store.change(db, row['id'], missed_told=1)
         store.record(db, row['id'], now, 'the free hours ended before it could start')
         store.notify(db, row, now, f'The free hours ended before it could start ({row["note"]}). It stays queued.')
