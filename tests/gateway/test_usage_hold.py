@@ -85,12 +85,13 @@ async def gateway(tmp_path, monkeypatch, *, real_mutations=False):
                         lambda provider, config, model=None: {'api_mode': 'chat_completions', 'provider': provider,
                                                               'base_url': '', 'api_key': 'sample'})
     (tmp_path / 'config.yaml').write_text(json.dumps(_config(tmp_path)), encoding='utf-8')
-    env = SimpleNamespace(usage=usage, turns=turns, mutations=mutations, surface=_stop(), fail=1,
+    env = SimpleNamespace(usage=usage, turns=turns, ran={}, mutations=mutations, surface=_stop(), fail=1,
                           compaction={'summary': {'aborted': False}}, gate=None, offset=0.0)
     monkeypatch.setattr(state, '_now', lambda: time.time() + env.offset)
 
     async def execute(authority, ref, row):
         turns.append(row)
+        env.ran.setdefault(ref.session_id, []).append(row['payload']['text'])
         authority.persistence.messages.append(ref.session_id, NewMessage(role='user', content=row['payload']['text']))
         failed = env.fail > 0
         env.fail -= 1
@@ -772,18 +773,22 @@ async def test_the_real_switch_and_compaction_commit(tmp_path, monkeypatch, summ
                                    request_id='queued', payload={'text': 'queued follow-up'}, gate=None)
         await choose(env, hold, 'switch:claude-max')
         ended = (await rpc(env.viewer, 'usage_hold.get', session_id=sid))['hold']
-        texts = [turn['payload']['text'] for turn in env.turns]
+        # The new chat runs on its own, so only the order inside each chat is promised.
+        await async_wait_until(lambda: len(env.turns) == 3, what='the continuation and the queued message')
+        texts = env.ran[sid]
         history = env.store.messages.read_conversation(
             env.store.lineage.current_segments([sid]).get(sid, sid))
         assert env.store.bindings.receipt(sid).policy
-        assert texts[2:] == ['queued follow-up']
+        assert texts[0] == ASK and texts[-1] == 'queued follow-up'
         if summary == 'written':
             assert ended['resolution']['outcome'] == 'continued'
-            assert texts[1].endswith(ASK) and len(continuations(env, sid)) == 1
+            assert len(texts) == 3 and texts[1].endswith(ASK) and len(continuations(env, sid)) == 1
             assert history[0].as_openai_message()['content'] == 'SUMMARY'
         else:
             assert ended['resolution']['outcome'] == 'continued_in_new_chat'
-            assert sid in texts[1] and ended['resolution']['continued_session_id'] != sid
+            new_id = ended['resolution']['continued_session_id']
+            continued, = env.ran[new_id]
+            assert new_id != sid and sid in continued and len(texts) == 2
             assert history[0].as_openai_message()['content'] == ASK
 
 
