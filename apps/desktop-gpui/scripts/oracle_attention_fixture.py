@@ -160,7 +160,7 @@ class OracleAttentionLane:
         groups = []
         for key, label in (("needs_you", "Needs You"), ("running", "In Progress"), ("done", "Done")):
             members = sorted((row for row in rows if row["state"] == key),
-                             key=lambda row: -row["since"] if key == "done" else row["since"])
+                             key=lambda row: (-row["since"], row["key"]))
             by_project = {}
             for row in members:
                 row["dismissible"] = key == "done"
