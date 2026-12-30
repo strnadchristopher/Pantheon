@@ -14,7 +14,8 @@ review), working sessions (a task, a Project Manager, one of Oracle's threads), 
 
 Flag files beside the private quota log steer it: `attention-refuse` (refuse the next action),
 `attention-latest` (stream three `session.latest` lines for the running task, then push a change),
-`attention-new` (a new question arrives), `attention-fail` (refuse the next read),
+`attention-new` (a new question arrives), `attention-fail` (while it exists every read fails, a change is
+pushed each second, and the read times go to `attention-failed-reads.json`),
 `attention-empty` (nothing to show), `attention-many` (200 working chats).
 """
 import json
@@ -69,6 +70,8 @@ class OracleAttentionLane:
         self.collapsed = set()
         self.dismissed = {}
         self.answers = []
+        self.failed = []
+        self.pushed = 0.0
         self.revision = 0
         self.streaming = []
         if self.on and os.environ.get("PARITY_APPROVALS_ONLY") != "1":
@@ -241,7 +244,10 @@ class OracleAttentionLane:
         if method == "home.attention":
             if set(p) - {"if_none_match", "profile"}:
                 raise ValueError("invalid_params")
-            if self.flag("attention-fail"):
+            if self.held("attention-fail"):
+                self.failed.append(time.time())
+                self.fixture.quota_log_path.with_name("attention-failed-reads.json").write_text(
+                    json.dumps(self.failed), encoding="utf-8")
                 raise ValueError("Synthetic attention read failed")
             feed = self.feed()
             if p.get("if_none_match") == feed["revision"]:
@@ -300,6 +306,9 @@ class OracleAttentionLane:
         if not self.on:
             return
         self.card_tick()
+        if self.held("attention-fail") and time.time() - self.pushed >= 1:
+            self.pushed = time.time()
+            self.changed()
         if self.flag("attention-latest"):
             # Three lines in a burst: the panel paints the last, at most a few times a second.
             for line in ATT_LATEST:

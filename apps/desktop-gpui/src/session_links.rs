@@ -8,24 +8,50 @@ use gpui::{
     point, prelude::*, px,
 };
 use hermes_desktop_gpui::{
+    delivery::retry_delay,
     gateway::Reply,
     markdown::{MdBlock, Style, about},
-    session_ref::{self, Shown},
-    wire::List,
+    session_ref::{self, Lookup, Shown},
+    wire::{Method, SessionPage},
 };
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
 };
 
-pub(crate) const UNAVAILABLE: &str = "Session unavailable";
+pub(crate) use session_ref::UNAVAILABLE;
+
+/// The stored listing asked for one id. It also matches every chat that mentions the id, newest
+/// first, so the chat itself may be pages down. An archived or hidden chat still opens from its link.
+#[derive(serde::Serialize)]
+struct FindSession {
+    scope: &'static str,
+    archived: &'static str,
+    include_hidden: bool,
+    limit: u32,
+    query: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
+impl Method for FindSession {
+    const NAME: &'static str = "session.list";
+    type Reply = SessionPage;
+}
+
+/// A lookup until the gateway settles it: every token form awaiting it, and the failures so far.
+#[derive(Default)]
+struct Asking {
+    tokens: Vec<String>,
+    failures: u8,
+}
 
 #[derive(Default)]
 pub(crate) struct SessionLinks {
     shown: HashMap<String, Shown>,
     wanted: BTreeSet<String>,
-    /// Lookups in flight, by session id: every token form awaiting that id's answer.
-    asking: HashMap<String, Vec<String>>,
+    /// Lookups not settled yet, by session id.
+    asking: HashMap<String, Asking>,
 }
 impl Global for SessionLinks {}
 
@@ -74,8 +100,8 @@ impl SessionLinks {
             return false;
         }
         cx.update_global(|links: &mut Self, _| {
-            if let Some(tokens) = links.asking.get_mut(id) {
-                tokens.push(token.to_owned());
+            if let Some(asking) = links.asking.get_mut(id) {
+                asking.tokens.push(token.to_owned());
             }
         });
         true
@@ -326,22 +352,15 @@ impl Workspace {
             } else if SessionLinks::join(id, &token, cx) {
                 // `@session:x` and `@session:me/x` share one lookup.
                 Shown::Pending
-            } else if self.call(
-                Operation::SessionLink(id.to_owned()),
-                List {
-                    scope: "stored",
-                    picker: false,
-                    chats_only: false,
-                    limit: 20,
-                    cursor: None,
-                    query: Some(id.to_owned()),
-                    compact: self.compact_wire_supported(),
-                    if_none_match: None,
-                },
-                cx,
-            ) {
+            } else if self.find_session(id, None, cx) {
                 cx.update_global(|links: &mut SessionLinks, _| {
-                    links.asking.insert(id.to_owned(), vec![token.clone()]);
+                    links.asking.insert(
+                        id.to_owned(),
+                        Asking {
+                            tokens: vec![token.clone()],
+                            failures: 0,
+                        },
+                    );
                 });
                 Shown::Pending
             } else {
@@ -356,30 +375,83 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_session_link(&mut self, id: String, reply: Reply, cx: &mut Context<Self>) {
-        let tokens = cx.update_global(|links: &mut SessionLinks, _| {
-            links.asking.remove(&id).unwrap_or_default()
-        });
-        let shown = reply
-            .decode::<List>()
-            .ok()
-            .and_then(|page| {
-                page.sessions
-                    .into_iter()
-                    .find(|row| row.session_id == id || row.resolved_id.as_deref() == Some(&id))
-            })
-            .map_or_else(
-                || Shown::Unavailable(UNAVAILABLE.into()),
-                |row| Shown::Open(row.display_title()),
-            );
-        SessionLinks::record(
-            tokens
-                .into_iter()
-                .map(|token| (token, shown.clone()))
-                .collect(),
+    fn find_session(&mut self, id: &str, cursor: Option<String>, cx: &mut Context<Self>) -> bool {
+        self.call(
+            Operation::SessionLink(id.to_owned()),
+            FindSession {
+                scope: "stored",
+                archived: "include",
+                include_hidden: true,
+                limit: 100,
+                query: id.to_owned(),
+                cursor,
+            },
             cx,
-        );
-        cx.notify();
+        )
+    }
+
+    /// Only the whole listing without the chat makes a reference unavailable. An error or a
+    /// timeout says nothing about the chat: the reference stays pending and is asked for again.
+    pub(super) fn finish_session_link(&mut self, id: String, reply: Reply, cx: &mut Context<Self>) {
+        match session_ref::looked_up(&id, reply.decode::<FindSession>()) {
+            Lookup::Settled(shown) => {
+                let asked = cx
+                    .default_global::<SessionLinks>()
+                    .asking
+                    .remove(&id)
+                    .unwrap_or_default();
+                SessionLinks::record(
+                    asked
+                        .tokens
+                        .into_iter()
+                        .map(|token| (token, shown.clone()))
+                        .collect(),
+                    cx,
+                );
+                cx.notify();
+            }
+            Lookup::More(cursor) => {
+                if !self.find_session(&id, Some(cursor), cx) {
+                    self.retry_session_link(id, cx);
+                }
+            }
+            Lookup::Failed => self.retry_session_link(id, cx),
+        }
+    }
+
+    fn retry_session_link(&mut self, id: String, cx: &mut Context<Self>) {
+        let links = cx.default_global::<SessionLinks>();
+        let Some(asking) = links.asking.get_mut(&id) else {
+            return;
+        };
+        let wait = retry_delay(asking.failures, 0);
+        asking.failures = asking.failures.saturating_add(1);
+        let generation = self.connection;
+        cx.spawn(async move |app, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = app.update(cx, |app, cx| {
+                // A new connection asks again by itself.
+                if app.connection == generation && !app.find_session(&id, None, cx) {
+                    app.retry_session_link(id, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The old connection's lookups will never answer: ask again on this one.
+    pub(super) fn session_links_connected(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = cx
+            .default_global::<SessionLinks>()
+            .asking
+            .keys()
+            .cloned()
+            .collect();
+        for id in ids {
+            if !self.find_session(&id, None, cx) {
+                self.retry_session_link(id, cx);
+            }
+        }
     }
 
     /// A clicked reference opens like a sidebar row.

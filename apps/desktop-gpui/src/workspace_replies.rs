@@ -601,6 +601,7 @@ impl Workspace {
             self.open_artifacts(cx);
         }
         self.pantheon_connected(cx);
+        self.session_links_connected(cx);
         self.refresh_upstream(cx);
         self.call(
             Operation::LandingProfile,
