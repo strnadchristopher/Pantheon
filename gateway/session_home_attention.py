@@ -36,6 +36,7 @@ from gateway.session_persistence import authority_persistence
 from gateway.session_waiting import missed, missed_rpc, subject
 from hermes_cli import project_board as board
 from persistence.core.errors import AuthorityRefusal
+from tui_gateway.contracts.home_attention import ASK_MAX, CHOICE_MAX, LINE_MAX
 from tui_gateway.transport import send_to_all
 
 logger = logging.getLogger(__name__)
@@ -49,9 +50,6 @@ DONE_WINDOW = 24 * 3600
 ROWS_MAX = 200
 DONE_MAX = 60
 TITLE_MAX = 120
-LINE_MAX = 240
-ASK_MAX = 4000
-CHOICE_MAX = 200
 CHOICES_MAX = 8
 _WATCH_EVERY = 1.0
 _SOURCES = ('cli', 'tui', 'gui', 'desktop', 'local')

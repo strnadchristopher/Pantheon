@@ -36,6 +36,7 @@ pub(crate) struct Attention {
     pub feed: Option<model::Feed>,
     pub error: Option<String>,
     refresh: Refresh,
+    backoff: model::Backoff,
     stale: bool,
     pub reads: u64,
     pub overlay: model::Overlay,
@@ -127,7 +128,7 @@ impl Workspace {
             return;
         }
         self.home.attention.stale = false;
-        if !self.home.attention.refresh.request() {
+        if self.home.attention.backoff.waiting() || !self.home.attention.refresh.request() {
             return;
         }
         if !self.call(
@@ -141,8 +142,12 @@ impl Workspace {
     }
 
     fn finish_read(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let reply = reply.decode::<model::ReadAttention>();
         let attention = &mut self.home.attention;
-        match reply.decode::<model::ReadAttention>() {
+        if reply.is_ok() {
+            attention.backoff.reset();
+        }
+        match reply {
             Ok(feed) if feed.not_modified => {
                 if let Some(feed) = &attention.feed {
                     attention.overlay.settle(feed, Instant::now());
@@ -164,7 +169,10 @@ impl Workspace {
                 attention.error = None;
                 attention.reads += 1;
             }
-            Err(reason) => attention.error = Some(board_model::short(&reason)),
+            Err(reason) => {
+                attention.error = Some(board_model::short(&reason));
+                self.read_attention_later(cx);
+            }
         }
         self.follow_ask(cx);
         let attention = &mut self.home.attention;
@@ -172,6 +180,22 @@ impl Workspace {
             self.read_attention(cx);
         }
         cx.notify();
+    }
+
+    /// The read failed: try again after a wait, and send none before it.
+    fn read_attention_later(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let until = self.home.attention.backoff.failed(now);
+        let generation = self.connection;
+        cx.spawn(async move |app, cx| {
+            cx.background_executor().timer(until - now).await;
+            let _ = app.update(cx, |app, cx| {
+                if app.connection == generation && app.home.attention.backoff.due(until) {
+                    app.attention_changed(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Something on screen is grouped by the feed: Oracle's list, or the sidebar's chats.
@@ -192,6 +216,7 @@ impl Workspace {
 
     pub(crate) fn retry_attention(&mut self, cx: &mut Context<Self>) {
         self.home.attention.error = None;
+        self.home.attention.backoff.skip();
         self.read_attention(cx);
         cx.notify();
     }
@@ -243,6 +268,7 @@ impl Workspace {
     /// A (re)connected gateway: read again when anything shows the feed.
     pub(crate) fn attention_connected(&mut self, cx: &mut Context<Self>) {
         self.home.attention.refresh.reset();
+        self.home.attention.backoff.reset();
         self.home.attention.stale = true;
         if self.attention_wanted() {
             self.read_attention(cx);
@@ -253,6 +279,7 @@ impl Workspace {
     pub(super) fn attention_disconnected(&mut self, cx: &mut Context<Self>) {
         let attention = &mut self.home.attention;
         attention.refresh.reset();
+        attention.backoff.reset();
         attention.stale = true;
         attention.paint_due = false;
         let now = Instant::now();

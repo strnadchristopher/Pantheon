@@ -58,15 +58,15 @@ def _row(result, key):
     return None, None
 
 
-def _clarify(env, sid, generation, prompt_id, choices, *, multi=False):
-    prompt = SimpleNamespace(clarify_id=prompt_id, question='Which icon set should ship?', choices=choices,
+def _clarify(env, sid, generation, prompt_id, choices, *, multi=False, question='Which icon set should ship?'):
+    prompt = SimpleNamespace(clarify_id=prompt_id, question=question, choices=choices,
                              multi_select=multi, event=threading.Event())
     env.authority.sessions[sid].controls.register_clarify(sid, generation, prompt)
     return prompt
 
 
-def _approval(env, sid, generation, route, request_id):
-    entry = _ApprovalEntry({'command': 'rm -rf build', 'description': 'Delete the build folder before packaging',
+def _approval(env, sid, generation, route, request_id, command='rm -rf build'):
+    entry = _ApprovalEntry({'command': command, 'description': 'Delete the build folder before packaging',
                             'request_id': request_id})
     gate._gateway_queues.setdefault(route, []).append(entry)
     env.authority.sessions[sid].controls.register(sid, route, generation, entry.data)
@@ -137,6 +137,30 @@ async def test_attention_groups_every_kind_of_session_by_state_then_project(tmp_
         assert [c['id'] for c in task['ask']['choices']] == ['once', 'deny', 'session', 'always']
         assert [c['label'] for c in task['ask']['choices']][:2] == ['Approve', 'Deny']
         assert task['card']['id'] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_a_long_ask_reaches_the_person_whole_beside_every_other_row(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        asking, approving, busy = (_chat(env, name) for name in ('long-ask', 'long-command', 'busy'))
+        for sid in (asking, approving, busy):
+            env.authority.executing[sid] = 1
+        question = 'word ' * 119 + 'ship?'
+        choice = 'c' * 180
+        command = 'echo ' + 'x' * 595
+        assert len(question) == len(command) == 600
+        _clarify(env, asking, 1, 'q-long', [choice, 'No'], question=question)
+        _approval(env, approving, 1, 'route-long', 'a-long', command=command)
+        try:
+            result = await rpc(env.viewer, 'home.attention')
+        finally:
+            gate._gateway_queues.pop('route-long', None)
+        group, row = _row(result, asking)
+        assert group == 'needs_you' and row['line'] == question
+        assert row['ask']['choices'][0]['label'] == choice
+        assert _row(result, approving)[1]['ask']['command'] == command
+        assert _row(result, busy)[0] == 'running'
 
 
 @pytest.mark.asyncio
