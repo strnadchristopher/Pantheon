@@ -242,6 +242,107 @@ def test_the_pane_answers_through_the_real_plugin_worker(db, tmp_path):
     assert state(db, job)[0] == 'cancelled' and 'Archie' in json.dumps(reply['tree'])
 
 
+def say(db, now, available, until=None, host='archie'):
+    store.set_override(db, host, now, available=available, until=until, who='Noah', words='archie is available')
+
+
+def test_a_timed_opening_outranks_the_weekly_hours_then_expires(db, far):
+    now, until = at(28, 19), at(28, 21)
+    say(db, now, True, until)
+    host = store.host(db, 'archie')
+    assert store.free(db, host, now)[:2] == [(now, until), (at(29, 2), at(29, 16))]
+    fits, long = add(db, now, seconds=1800), add(db, now, seconds=3 * 3600)
+    watcher.tick(db, now, far)
+    assert [state(db, job)[0] for job in (fits, long)] == ['running', 'queued']
+    watcher.tick(db, until + 1, far)
+    assert store.override(db, 'archie', until + 1) is None
+    assert state(db, fits)[0] == 'queued' and far.runs[f'{fits}-1']['reason'] == 'stopped'
+    assert watcher.availability(db, host, until + 1) == 'Closed to agents until Tue Dec 29, 2:00 AM'
+
+
+def test_an_opening_that_meets_the_weekly_hours_is_one_span(db):
+    say(db, at(28, 1), True, at(28, 12))
+    assert store.free(db, store.host(db, 'archie'), at(28, 1))[0] == (at(28, 1), at(28, 16))
+
+
+def test_open_until_further_notice_holds_across_reopening_until_it_is_ended(db, far):
+    say(db, at(28, 19), True)
+    db.commit()
+    with store.opened() as again:  # a restarted gateway opens the same file
+        host = store.host(again, 'archie')
+        later = at(28, 19) + 30 * 86400
+        assert store.free(again, host, later)[0].start <= later
+        assert watcher.availability(again, host, later) == 'Open to agents until further notice'
+        store.end_override(again, 'archie')
+        assert store.free(again, host, at(28, 19))[0].start == at(29, 2)
+
+
+def test_closing_a_computer_stops_its_work_and_holds_the_queue(db, far):
+    now = at(28, 9)
+    build, urgent = add(db, now), add(db, now, asked='run it on archie now')
+    movable, queued = add(db, now, other_host='sonnet'), add(db, now, not_before=now + 30)
+    watcher.tick(db, now, far)
+    assert state(db, build)[0] == state(db, urgent)[0] == 'running'
+    say(db, now + 60, False)
+    for later in (60, 61, 120):
+        watcher.tick(db, now + later, far)
+    assert state(db, build) == state(db, urgent) == state(db, queued) == ('queued', 'archie')
+    assert 'until further notice' in store.job(db, build)['note']
+    assert state(db, movable) == ('running', 'sonnet')
+    assert sum('It stays queued' in text for text in notices(db)) == 3  # each owner once
+    store.end_override(db, 'archie')
+    watcher.tick(db, now + 180, far)
+    assert state(db, build)[0] == state(db, queued)[0] == 'running'
+
+
+def test_closed_until_a_time_reopens_by_itself(db, far):
+    now, job = at(28, 9), add(db, at(28, 9))
+    say(db, now, False, at(28, 11))
+    watcher.tick(db, now, far)
+    assert 'starts Mon Dec 28, 11:00 AM' in store.job(db, job)['note']
+    watcher.tick(db, at(28, 11), far)
+    assert state(db, job)[0] == 'running'
+
+
+def test_only_a_lead_with_his_words_overrides_the_hours(db, monkeypatch):
+    from gateway import compute_watch, local_desktop_ui
+    leads = [False]
+    monkeypatch.setattr(local_desktop_ui, 'project_turn', lambda task_id: (SimpleNamespace(), 'chat'))
+    monkeypatch.setattr(compute_watch, 'person_said', lambda authority, chat, words: words == 'archie is available until 9')
+    monkeypatch.setattr(compute_watch, 'leads', lambda authority, chat: leads[0])
+    monkeypatch.setattr(compute_watch, 'lead_name', lambda authority, chat: 'Noah')
+    monkeypatch.setattr(tool.time, 'time', lambda: at(28, 19))
+    db.commit()
+
+    def call(action, **args):
+        return json.loads(tool.compute_queue({'action': action, 'host': 'archie', **args}))
+    said = {'user_asked': 'archie is available until 9', 'until': '2026-12-28T21:00'}
+    assert not call('available', **said)['success']
+    leads[0] = True
+    assert not call('available', user_asked='he said so')['success'] and not call('available')['success']
+    assert not call('available', **{**said, 'until': '2026-12-28T18:00'})['success']
+    assert call('available', **said)['now'] == 'Open to agents until Mon Dec 28, 9:00 PM'
+    shown = call('hours')['hosts']['archie']
+    assert 'archie is available until 9' in shown['override'] and 'Noah' in shown['override']
+    assert call('end_override')['now'] == 'Closed to agents until Tue Dec 29, 2:00 AM'
+    call('unavailable', user_asked=said['user_asked'])
+    assert not call('end_override')['success'], 'reopening what he closed takes his words'
+
+
+def test_the_pane_shows_every_override_and_ends_one(db, monkeypatch):
+    now = at(28, 19)
+    monkeypatch.setattr(ui.time, 'time', lambda: now)
+    say(db, now, True, at(28, 21))
+    say(db, now, False, host='sonnet')
+    db.commit()
+    view = {'data': ui.snapshot(now), 'local': {}, 'saved': {}}
+    drawn = json.dumps(ui.render(view))
+    assert 'until Mon Dec 28, 9:00 PM' in drawn and 'Closed to agents until further notice' in drawn
+    assert 'archie is available' in drawn and 'Set by Noah' in drawn
+    ui.act(view, {'name': 'end', 'value': {'payload': 'archie'}})
+    assert store.override(db, 'archie', now) is None and store.override(db, 'sonnet', now)
+
+
 def _until(run, wanted):
     end = time.time() + 20
     while time.time() < end:

@@ -7,6 +7,8 @@ from uuid import uuid4
 from hermes_cli.sqlite_util import open_db
 from hermes_constants import get_hermes_home
 
+from . import windows
+
 OPEN = ('queued', 'running')
 RESOURCES = ('gpu', 'cpu', 'desktop')
 FALLBACKS = ('wait', 'other_host', 'split', 'tell')
@@ -29,6 +31,8 @@ CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, a
 CREATE TABLE IF NOT EXISTS orphans (run TEXT PRIMARY KEY, host TEXT NOT NULL, here INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, job TEXT NOT NULL, text TEXT NOT NULL, problem INTEGER NOT NULL,
   level INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL, settled INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS overrides (host TEXT PRIMARY KEY, available INTEGER NOT NULL, until REAL, who TEXT NOT NULL,
+  words TEXT NOT NULL, at REAL NOT NULL);
 """
 
 
@@ -67,6 +71,36 @@ def host(db, name):
         known = ', '.join(r['name'] for r in db.execute('SELECT name FROM hosts ORDER BY name'))
         raise ValueError(f'No host named "{name}". Hosts: {known}')
     return row
+
+
+def override(db, host_name, now):
+    """What the user last said about this computer, while it still holds. It outranks the weekly hours."""
+    return db.execute('SELECT * FROM overrides WHERE host=? AND (until IS NULL OR until>?)', (host_name, now)).fetchone()
+
+
+def set_override(db, host_name, now, *, available, until, who, words):
+    """``until`` None is "until further notice". Closing a computer also ends the leave earlier jobs had to run at once."""
+    if until is not None and until <= now:
+        raise ValueError('until must be in the future')
+    db.execute('INSERT OR REPLACE INTO overrides (host, available, until, who, words, at) VALUES (?,?,?,?,?,?)',
+               (host_name, int(available), until, who, words, now))
+    if not available:
+        for row in jobs(db, *OPEN):
+            if row['host'] == host_name and row['asked']:
+                change(db, row['id'], asked=None)
+                record(db, row['id'], now, f'the user closed {host_name} after asking for it: "{words}"')
+
+
+def end_override(db, host_name):
+    if not db.execute('DELETE FROM overrides WHERE host=?', (host_name,)).rowcount:
+        raise ValueError(f'{host_name} follows its weekly hours already')
+
+
+def free(db, host_row, now):
+    """The spans this computer is open to agents: its weekly hours under the user's override."""
+    spans = windows.spans(host_row['hours'], host_row['tz'], now)
+    said = override(db, host_row['name'], now)
+    return windows.overridden(spans, now, available=said['available'], until=said['until']) if said else spans
 
 
 def job(db, job_id):

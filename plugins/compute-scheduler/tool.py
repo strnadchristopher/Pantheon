@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from . import store, watcher, windows
 
 NAME, TOOLSET = 'compute_queue', 'compute'
+ACTIONS = ('submit', 'list', 'status', 'cancel', 'hours', 'available', 'unavailable', 'end_override')
 SCHEMA = {
     'name': NAME,
     'description': (
@@ -14,11 +15,13 @@ SCHEMA = {
         'running heavy work over ssh. The job runs unattended when that computer is free, is watched, retried on failure, '
         'and you are messaged in this chat when it finishes or needs you, so do not poll. '
         'Work that waits for a job is not finished: call desktop_project complete only after its result is in. '
-        'actions: submit, list, status, cancel, hours (show when each host is free).'),
+        'actions: submit, list, status, cancel, hours (when each host is free). When the user says a host is available '
+        'or not, the main agent records it: available, unavailable (with until, or until further notice without it), '
+        'end_override (back to the weekly hours).'),
     'parameters': {
         'type': 'object',
         'properties': {
-            'action': {'type': 'string', 'enum': ['submit', 'list', 'status', 'cancel', 'hours']},
+            'action': {'type': 'string', 'enum': list(ACTIONS)},
             'job': {'type': 'string', 'description': 'status, cancel: the job ID.'},
             'title': {'type': 'string', 'description': 'What it does, in a few words.'},
             'host': {'type': 'string', 'description': 'archie (default), sonnet or haiku.'},
@@ -38,9 +41,11 @@ SCHEMA = {
             'steps': {'type': 'array', 'description': 'For split: the same work as ordered parts.', 'items': {
                 'type': 'object', 'properties': {'command': {'type': 'string'}, 'minutes': {'type': 'integer'}},
                 'required': ['command', 'minutes']}},
+            'until': {'type': 'string', 'description':
+                      "available, unavailable: ISO time it ends, in the host's time zone. Only when he gave one."},
             'user_asked': {'type': 'string', 'description':
-                           'Only when the user himself, in this chat, asked to run this outside the free hours: his exact '
-                           'words. They are checked against his messages and recorded. Never set it on your own judgment.'},
+                           'His exact words, only when the user himself, in this chat, asked to run this outside the free '
+                           'hours, or said a host is available or not. They are checked against his messages and recorded. Never set it on your own judgment.'},
         },
         'required': ['action'],
     },
@@ -69,6 +74,20 @@ def _text(value, name):
     return value.strip()
 
 
+def _moment(value, host):
+    moment = datetime.fromisoformat(value)
+    return (moment if moment.tzinfo else moment.replace(tzinfo=ZoneInfo(host['tz']))).timestamp()
+
+
+def _his_words(args, turn):
+    from gateway.compute_watch import person_said  # gateway modules load with the first call, not with the plugin
+    asked = ' '.join(str(args.get('user_asked') or '').split()) or None
+    if asked and (turn is None or not person_said(*turn, asked)):
+        raise ValueError('user_asked must be the exact words (three or more, or a whole message) the user sent in this '
+                         'chat. A request relayed by another agent does not count: a job without it waits for the free hours.')
+    return asked
+
+
 def _submit(db, args, turn, owner, now):
     host = store.host(db, args.get('host') or 'archie')
     resources = sorted(set(args.get('resources') or ['cpu']))
@@ -84,13 +103,8 @@ def _submit(db, args, turn, owner, now):
         raise ValueError('split needs at least two steps')
     deadline = None
     if args.get('deadline'):
-        moment = datetime.fromisoformat(args['deadline'])
-        deadline = (moment if moment.tzinfo else moment.replace(tzinfo=ZoneInfo(host['tz']))).timestamp()
-    from gateway.compute_watch import person_said  # gateway modules load with the first call, not with the plugin
-    asked = ' '.join(str(args.get('user_asked') or '').split()) or None
-    if asked and (turn is None or not person_said(*turn, asked)):
-        raise ValueError('user_asked must be the exact words (three or more) of a message the user sent in this chat. '
-                         'A request relayed by another agent does not count: leave it out and the job waits for the free hours.')
+        deadline = _moment(args['deadline'], host)
+    asked = _his_words(args, turn)
     return store.add(
         db, now, title=_text(args.get('title'), 'title')[:120], host=host['name'], command=_text(args.get('command'), 'command'),
         steps=json.dumps(steps) if steps else None, from_here=int(bool(args.get('from_here'))),
@@ -103,7 +117,10 @@ def _when(db, row, now):
     host = store.host(db, row['host'])
     if row['asked']:
         return 'It starts as soon as the computer can take it: the user asked for it.'
-    plan = windows.plan(windows.spans(host['hours'], host['tz'], now), now, seconds=row['seconds'],
+    said = store.override(db, host['name'], now)
+    if said and not said['available'] and said['until'] is None:
+        return f'The user closed {host["name"]} until further notice ("{said["words"]}").'
+    plan = windows.plan(store.free(db, host, now), now, seconds=row['seconds'],
                         checkpoint=row['checkpoint'], deadline=row['deadline'])
     if plan.at is None and row['fallback'] == 'wait':
         return f'It never fits the hours {host["name"]} is free ({host["hours"]}): it will be handed back to you.'
@@ -125,7 +142,36 @@ def _listed(db, args, turn, owner, now):
 
 
 def _hours(db, args, turn, owner, now):
-    return {'hosts': {row['name']: f'{row["hours"]} ({row["tz"]})' for row in db.execute('SELECT * FROM hosts')}}
+    return {'hosts': {row['name']: _shown(db, row, now) for row in db.execute('SELECT * FROM hosts')}}
+
+
+def _shown(db, host, now):
+    said = store.override(db, host['name'], now)
+    shown = {'now': watcher.availability(db, host, now), 'weekly_hours': f'{host["hours"]} ({host["tz"]})'}
+    return {**shown, 'override': f'"{said["words"]}", set by {said["who"]} {watcher.clock(said["at"], host["tz"])}'} if said else shown
+
+
+def _overridden(db, args, turn, owner, now):
+    """Opening a computer takes his own words. So does closing it: either way the pane shows them back to him."""
+    if not _may_lead(turn):
+        raise ValueError('Only the main agent or a Project Manager records what the user said about a computer.')
+    host = store.host(db, _text(args.get('host'), 'host'))
+    words = _text(_his_words(args, turn), 'user_asked')
+    until = _moment(args['until'], host) if args.get('until') else None
+    from gateway.compute_watch import lead_name
+    store.set_override(db, host['name'], now, available=args['action'] == 'available', until=until,
+                       who=lead_name(*turn), words=words)
+    return {'host': host['name'], **_shown(db, host, now)}
+
+
+def _override_ended(db, args, turn, owner, now):
+    host = store.host(db, _text(args.get('host'), 'host'))
+    said = store.override(db, host['name'], now)
+    if not _may_lead(turn) or (said and not said['available'] and not _his_words(args, turn)):
+        raise ValueError('Only the main agent or a Project Manager ends an override, and reopening a computer the user '
+                         'closed takes his own words in user_asked.')
+    store.end_override(db, host['name'])
+    return {'host': host['name'], **_shown(db, host, now)}
 
 
 def _status(db, args, turn, owner, now):
@@ -151,7 +197,7 @@ def _may_lead(turn):
     return turn is not None and leads(*turn)
 
 
-_ACTIONS = {'submit': _queued, 'list': _listed, 'status': _status, 'cancel': _cancelled, 'hours': _hours}
+_ACTIONS = dict(zip(ACTIONS, (_queued, _listed, _status, _cancelled, _hours, _overridden, _overridden, _override_ended)))
 
 
 def compute_queue(args, task_id=None, session_id=None, **_ids):
