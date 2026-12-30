@@ -48,23 +48,21 @@ pub fn goal_section(
     Some(format!("goal:{}:{goal}", project.unwrap_or_default()))
 }
 
-/// How a goal is doing, over all its open chats: the one that needs the most attention speaks.
+/// How the chats under a goal heading are doing: the one that needs the most attention speaks. A
+/// chat of the goal that needs the person sits in Needs You, and counts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GoalState {
     Working,
     Waiting,
     Stalled,
-    NeedsYou,
 }
 
 impl GoalState {
-    pub fn of(status: GroupKey, line_kind: &str) -> Option<Self> {
-        match (status, line_kind) {
-            (GroupKey::Done, _) => None,
-            (GroupKey::NeedsYou, _) => Some(Self::NeedsYou),
-            (_, "stalled") => Some(Self::Stalled),
-            (_, "status") => Some(Self::Waiting),
-            _ => Some(Self::Working),
+    pub fn of(line_kind: &str) -> Self {
+        match line_kind {
+            "stalled" => Self::Stalled,
+            "status" => Self::Waiting,
+            _ => Self::Working,
         }
     }
 
@@ -73,7 +71,6 @@ impl GoalState {
             Self::Working => "Working",
             Self::Waiting => "Waiting",
             Self::Stalled => "Stalled",
-            Self::NeedsYou => "Needs you",
         }
     }
 }
@@ -178,17 +175,13 @@ mod tests {
 
     #[test]
     fn a_goal_speaks_for_the_chat_that_needs_the_most() {
-        let states = [
-            GoalState::of(GroupKey::Running, "action"),
-            GoalState::of(GroupKey::Running, "stalled"),
-            GoalState::of(GroupKey::Done, "summary"),
-            GoalState::of(GroupKey::Running, "status"),
-        ];
-        assert_eq!(states.into_iter().flatten().max(), Some(GoalState::Stalled));
+        let most = |kinds: &[&str]| kinds.iter().map(|kind| GoalState::of(kind)).max();
         assert_eq!(
-            GoalState::of(GroupKey::NeedsYou, "ask"),
-            Some(GoalState::NeedsYou)
+            most(&["action", "stalled", "status"]),
+            Some(GoalState::Stalled)
         );
+        assert_eq!(most(&["action", "status"]), Some(GoalState::Waiting));
+        assert_eq!(most(&["action", ""]), Some(GoalState::Working));
     }
 
     #[test]

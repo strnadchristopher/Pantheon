@@ -917,6 +917,11 @@ impl Workspace {
                 (session, view, status)
             })
             .collect();
+        let line_kind = |session: &SessionRow, status: GroupKey| {
+            shown_of(session)
+                .filter(|shown| shown.group == status)
+                .map_or("", |shown| shown.row.line_kind.as_str())
+        };
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
         let section = |view: &crate::workspace::pantheon_state::RowView, status: GroupKey| {
             let project = view.project.as_ref().map(|project| project.id.as_str());
@@ -929,19 +934,13 @@ impl Workspace {
             sidebar_groups::goal_section(status, project, goal_of(session), by_project)
                 .filter(|_| !history)
         };
-        // Each goal's one state, over every chat that serves it, wherever that chat sits, and how many
-        // sit under its heading.
+        // Each goal heading's one state and count, both over the chats that sit under it.
         let mut goals = std::collections::HashMap::<String, (GoalState, usize)>::new();
         for (session, view, status) in &ordered {
-            let kind = shown_of(session).map_or("", |shown| shown.row.line_kind.as_str());
-            if let Some(state) = GoalState::of(*status, kind)
-                && let Some(key) = goal_section(session, view, GroupKey::Running)
-            {
+            if let Some(key) = goal_section(session, view, *status) {
+                let state = GoalState::of(line_kind(session, *status));
                 let goal = goals.entry(key).or_insert((state, 0));
-                *goal = (
-                    goal.0.max(state),
-                    goal.1 + usize::from(*status == GroupKey::Running),
-                );
+                *goal = (goal.0.max(state), goal.1 + 1);
             }
         }
         if !history {
@@ -1059,7 +1058,12 @@ impl Workspace {
                 .resolved_id
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
-            let state = self.row_activity(session);
+            // The dot says what the line under it says.
+            let state = if of == GroupKey::Running && line_kind(session, of) == "stalled" {
+                ActivityState::Stalled
+            } else {
+                self.row_activity(session)
+            };
             let waiting = self
                 .waiting
                 .get(&sid)

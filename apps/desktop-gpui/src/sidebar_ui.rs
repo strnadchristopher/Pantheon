@@ -551,7 +551,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A goal inside In Progress: its name, how many chats sit under it and the one state all its
+    /// A goal inside In Progress: its name, how many chats sit under it and the one state those
     /// chats add up to. A press folds it to this line.
     pub(crate) fn goal_heading(
         &self,
@@ -569,7 +569,7 @@ impl Workspace {
                 .child(text)
         };
         let tone = match state {
-            GoalState::NeedsYou | GoalState::Stalled => palette.ink,
+            GoalState::Stalled => palette.ink,
             GoalState::Working | GoalState::Waiting => palette.muted,
         };
         let name = row()
