@@ -196,7 +196,7 @@ def transcript_links(window, out):
     def painted(frame):
         texts = [a.get("text") or {} for n, a in frame["anchors"].items() if n.startswith("transcript-text/")]
         values = [t.get("value", "") for t in texts]
-        return values if any(TITLE in v for v in values) and "session-link/synthetic-005" in frame["anchors"] else None
+        return values if any(TITLE in v for v in values) and "session-link/synthetic-005" in frame["anchors"] and "session-link/synthetic-004" in frame["anchors"] else None
 
     frame = window.wait(painted, "session reference titles did not paint")
     values = painted(frame)
@@ -206,7 +206,9 @@ def transcript_links(window, out):
     require("@session:default/synthetic-005" not in body and "@session:synthetic-005" not in body,
             "the raw id is gone")
     require(f"{TITLE}, then" in body and f"({TITLE})." in body, "punctuation around a reference is kept")
-    require("Session unavailable;" in body and "Session in work." in body, "dead references read as quiet text")
+    require("session-link/synthetic-004" in frame["anchors"] and "Archived cutover notes" in body,
+            f"an archived chat is still a link: {body!r}")
+    require("Session unavailable;" in body and body.count("Session unavailable") == 1 and "Session in work." in body, "dead references read as quiet text")
     require("`@session:default/synthetic-007`" in body or "@session:default/synthetic-007" in body,
             "a reference in code stays literal")
     for dead in ("missing-404", "synthetic-006", "synthetic-007"):
