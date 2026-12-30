@@ -17,7 +17,9 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
 from tools import file_state
-from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
+from agent.subagents.config import (
+    _get_child_timeout, _get_remote_tools, _get_subagent_approval_callback, _get_worktree_isolation,
+)
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
     _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
@@ -982,6 +984,7 @@ class _ChildRun:
     heartbeat: Any = None
     child_start: float = field(default_factory=time.monotonic)
     worktree_info: Optional[dict[str, str]] = None
+    remote: Any = None  # its ``remote.RemoteStay`` while its tools run on another machine
     child_task_id: str = ""
     parent_task_id: Optional[str] = None
     wall_start: float = 0.0
@@ -1009,6 +1012,8 @@ class _ChildRun:
 
     def attach_worktree(self, entry_dict: dict[str, Any]) -> dict[str, Any]:
         """Inspect + prune the child worktree, reporting into the entry (no-op without isolation)."""
+        if (home := self.leave_machine()) is not None:
+            entry_dict["worktree"] = home
         info = self.worktree_info
         if info is None:
             return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
@@ -1025,6 +1030,41 @@ class _ChildRun:
             entry_dict["worktree"] = subagent_worktree.unproven_worktree_payload(info, f"finalize raised: {e}")
         return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
 
+    def place_remotely(self, parent_cwd: Optional[str]) -> bool:
+        """Give the child's tools a machine (``delegation.remote_tools``). False: they run on this host."""
+        if not _get_remote_tools():
+            return False
+        from agent.subagents import remote
+        from agent.subagents.routes import child_profile_scope
+
+        def stopped() -> bool:
+            self.child._touch_activity("waiting for a machine")  # waiting in line is not a stall
+            return getattr(self.child, "_interrupt_requested", False) is True
+        stay = remote.RemoteStay(
+            self.child_task_id, self.child_task_id, self.goal, parent_cwd or _resolve_workspace_hint(self.parent_agent),
+            owner=getattr(self.parent_agent, "session_id", None), cancelled=stopped,
+            resumed=getattr(self.child, "_delegate_run_origin", None) in ("continue", "auto"))
+        try:
+            with child_profile_scope(self.child):
+                route = stay.begin()
+        except remote.PlacementCancelled as exc:
+            self.child._delegate_auto_cancelled = str(exc)  # ``refused_start`` reports it as interrupted
+            return True
+        self.remote = stay
+        if route is None:
+            return False
+        self.goal += stay.context_note(route)
+        return True
+
+    def leave_machine(self) -> Optional[dict[str, Any]]:
+        """The child's work comes home and its place is free again. Safe to repeat."""
+        stay, self.remote = self.remote, None
+        if stay is None:
+            return None
+        from agent.subagents.routes import child_profile_scope
+        with child_profile_scope(self.child):
+            return stay.end()
+
     def seed_workspace(self) -> None:
         """Seed cwd/container aliases and optional worktree isolation for the child;
         ``goal`` is extended with the worktree contract note when isolation engaged."""
@@ -1040,6 +1080,7 @@ class _ChildRun:
         # action='continue': the child picks up where it stopped (its last cwd, its own worktree), not the parent's.
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
+        parent_cwd = None
         with _quiet("Child cwd seed failed: %s"):
             from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
             parent_cwd = tool_session_cwd(self.parent_task_id)  # where the parent's own terminal is
@@ -1049,7 +1090,11 @@ class _ChildRun:
 
         if resumed is not None:
             self.worktree_info = resumed.get("worktree")
-        else:
+        elif not self.place_remotely(parent_cwd):
+            if getattr(self.child, "_delegate_run_origin", None) in ("continue", "auto"):
+                from terminal_backends.fleet import local_again
+                with child_profile_scope(self.child):
+                    local_again(self.child_task_id)
             self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
         if self.worktree_info is not None and resumed is None:
             with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):
@@ -1382,6 +1427,8 @@ class _ChildRun:
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
+            with _quiet("Leaving the subagent's machine failed: %s"):
+                self.leave_machine()
             self.close_resources()
             with _quiet("Durable subagent stop record failed: %s"):
                 from agent.subagents.resumable import record_stop, release_unstarted
