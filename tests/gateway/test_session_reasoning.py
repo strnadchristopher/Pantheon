@@ -25,6 +25,10 @@ async def test_a_page_leaves_reasoning_out_and_one_row_reads_it_back(tmp_path, m
             {'content': [{'type': 'thinking', 'thinking': 'Check carefully', 'signature': signature},
                          {'type': 'text', 'text': 'nested'}]}]}])
         _append(db, target, 'assistant', 'sealed', reasoning_details=[{'type': 'reasoning.encrypted', 'data': signature}])
+        # A replay envelope with nothing to read: its text is the answer, its thinking is signature only.
+        _append(db, target, 'assistant', 'replay', reasoning_details=[{'type': 'native_assistant', 'messages': [
+            {'content': [{'type': 'thinking', 'thinking': '', 'signature': signature},
+                         {'type': 'text', 'text': 'replay'}]}]}])
         _append(db, target, 'assistant', 'silent')
 
         async def rows(**extra):
@@ -38,7 +42,7 @@ async def test_a_page_leaves_reasoning_out_and_one_row_reads_it_back(tmp_path, m
 
         async def read(row_id, connection=owner):
             return await _call(connection, 'session.reasoning', session_id=ref.session_id, row_id=row_id)
-        for text, expected in (('plain', 'Look first'), ('nested', 'Check carefully'), ('sealed', ''), ('silent', '')):
+        for text, expected in (('plain', 'Look first'), ('nested', 'Check carefully'), ('sealed', ''), ('replay', ''), ('silent', '')):
             row_id = page[text]['row_id']
             assert (await read(row_id))['result'] == {'row_id': row_id, 'reasoning': expected}
         assert ref.session_id not in owner.subscriptions
@@ -48,9 +52,8 @@ async def test_a_page_leaves_reasoning_out_and_one_row_reads_it_back(tmp_path, m
         other = AuthorityConnection(authority, object(), {'user_id': 'someone-else'})
         assert (await read(page['plain']['row_id'], other))['error']['data']['reason'] == 'permission_denied'
         await other.close()
-        for bad in ({'reasoning': 'full'}, {'reasoning': 'omit', 'subagent_id': 'child'}):
-            refused = await _call(owner, 'session.transcript', session_id=ref.session_id, **bad)
-            assert refused['error']['data']['reason'] == 'invalid_params', refused
+        refused = await _call(owner, 'session.transcript', session_id=ref.session_id, reasoning='full')
+        assert refused['error']['data']['reason'] == 'invalid_params', refused
     finally:
         await owner.close()
         store.close_all_db_handles()

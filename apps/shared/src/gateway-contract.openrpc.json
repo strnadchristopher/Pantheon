@@ -52264,6 +52264,18 @@
             "title": "Session Id",
             "type": "string"
           },
+          "subagent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Id"
+          },
           "row_id": {
             "title": "Row Id",
             "type": "integer"
@@ -60664,7 +60676,7 @@
     },
     {
       "name": "session.reasoning",
-      "summary": "The readable reasoning of one `session.transcript` row (`row_id`), for a page read with `reasoning: 'omit'`. Never attaches the caller. Refusals: invalid_params, not_found (no such displayed row in this conversation), permission_denied, profile_mismatch.",
+      "summary": "The readable reasoning of one `session.transcript` row (`row_id`), for a page read with `reasoning: 'omit'` (with that page's `subagent_id`). Never attaches the caller. Refusals: invalid_params, not_found (no such displayed row in this conversation or child), permission_denied, profile_mismatch.",
       "params": [
         {
           "name": "params",

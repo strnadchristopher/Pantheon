@@ -4,7 +4,7 @@ More than half of a transcript page is reasoning a reader has folded away: the p
 (``reasoning_details``, signatures included) and the same text again in ``reasoning`` and
 ``reasoning_content``. ``session.transcript`` with ``reasoning: 'omit'`` leaves every reasoning field out and
 marks the rows that have readable text ``has_reasoning: true``; ``session.reasoning {session_id, row_id}``
-returns that text when the reader opens the row.
+(with the page's ``subagent_id`` for a delegated child's row) returns that text when the reader opens the row.
 """
 import asyncio
 import json
@@ -83,20 +83,27 @@ def omit_reasoning(rows):
 
 
 async def reasoning(connection, ref, params):
-    row_id = params.get('row_id')
-    if (set(params) - {'session_id', 'profile', 'row_id'} or not isinstance(ref.session_id, str) or not ref.session_id
+    row_id, subagent_id = params.get('row_id'), params.get('subagent_id')
+    if (set(params) - {'session_id', 'profile', 'subagent_id', 'row_id'}
+            or not isinstance(ref.session_id, str) or not ref.session_id
+            or not (subagent_id is None or (isinstance(subagent_id, str) and subagent_id))
             or type(row_id) is not int or not 0 < row_id < 2 ** 63):
         raise AuthorityRefusal('invalid_params')
-    from gateway.session_stored_reads import _readable_target
-    target = _readable_target(connection, ref, params)
     authority = connection.authority
+    # One displayed row of this conversation's (or child's) own lineage: another session's row id is not found.
+    if subagent_id is not None:
+        from gateway.session_transcript_subagent import subagent_message
+        row = await subagent_message(connection, ref, params, subagent_id, row_id)
+    else:
+        from gateway.session_stored_reads import _readable_target
+        target = _readable_target(connection, ref, params)
+        row = await asyncio.to_thread(
+            lambda: authority_persistence(authority).messages.read_display_message(target, row_id))
+    if row is None:
+        raise AuthorityRefusal('not_found', field='row_id')
 
-    def read():
+    def text():
         from gateway.session_controls import display_projection
-        # One displayed row of this conversation's own lineage: another session's row id is not found.
-        row = authority_persistence(authority).messages.read_display_message(target, row_id)
-        if row is None:
-            raise AuthorityRefusal('not_found', field='row_id')
         projected = display_projection([{**row.as_wire_row(), 'row_id': row_id}], authority.profile_id, image_urls=False)
-        return {'row_id': row_id, 'reasoning': next((reasoning_text(item) for item in projected), '')}
-    return await asyncio.to_thread(read)
+        return next((reasoning_text(item) for item in projected), '')
+    return {'row_id': row_id, 'reasoning': await asyncio.to_thread(text)}

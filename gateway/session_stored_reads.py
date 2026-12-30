@@ -513,8 +513,7 @@ def _transcript_params(params):
             or order not in ('oldest', 'latest') or type(inline_images) is not bool
             or not (subagent_id is None or (isinstance(subagent_id, str) and subagent_id))
             or view not in (None, MAIN, CONCLAVE) or (view is not None and subagent_id is not None)
-            # A child's row has no ``session.reasoning`` read, so its page never leaves reasoning out.
-            or reasoning not in (None, 'omit') or (reasoning is not None and subagent_id is not None)):
+            or reasoning not in (None, 'omit')):
         raise AuthorityRefusal('invalid_params')
     return limit, order, inline_images, subagent_id, cursor, view, reasoning == 'omit'
 
@@ -526,7 +525,7 @@ async def transcript(connection, ref, params):
     held = None if cursor is None else _decode_cursor(cursor, binding)
     if subagent_id is not None:
         from gateway.session_transcript_subagent import subagent_transcript
-        return await subagent_transcript(connection, ref, params, binding, held, limit, inline_images)
+        return await subagent_transcript(connection, ref, params, binding, held, limit, inline_images, omit)
     target = _readable_target(connection, ref, params)
     authority = connection.authority
 

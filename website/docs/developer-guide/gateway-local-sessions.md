@@ -241,9 +241,9 @@ listener keeps working.
   once), and at most 2 MiB of JSON, cut between tool groups (a tool result whose call sits on another
   page is still labelled from it); a single larger row keeps only its role, kind, time, ids and the
   head of its text and carries `truncated: true`. Images read `[image]` unless `inline_images: true`.
-  `reasoning: "omit"` (`session-transcript-lazy-reasoning-v1`, not with `subagent_id`) leaves out every
+  `reasoning: "omit"` (`session-transcript-lazy-reasoning-v1`) leaves out every
   reasoning field and marks a row that has readable reasoning `has_reasoning: true`;
-  `session.reasoning({session_id, row_id})` returns `{row_id, reasoning}` when the reader opens it.
+  `session.reasoning({session_id, row_id, subagent_id?})` returns `{row_id, reasoning}` when the reader opens it.
   The cursor is opaque and bound to the session, the child and the order.
   `order: "oldest"` (the default) is also the poll: `next_cursor` is never null; read until a page is
   empty, then keep that cursor and pass it again for the rows written since. The cursor holds the

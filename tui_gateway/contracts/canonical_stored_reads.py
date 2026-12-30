@@ -25,7 +25,7 @@ class StoredTranscriptParams(CanonicalSessionParams):
     # Home only (``conclave-v1``): the rows of one view. Each view has its own cursors. Omitted: every row.
     view: Literal['main', 'conclave'] | None = None
     # ``omit`` (``session-transcript-lazy-reasoning-v1``): no reasoning fields; a row that has readable reasoning
-    # carries ``has_reasoning`` and ``session.reasoning`` reads it. Not with ``subagent_id``.
+    # carries ``has_reasoning`` and ``session.reasoning`` reads it.
     reasoning: Literal['omit'] | None = None
 
 
@@ -89,6 +89,8 @@ canonical_method('session.transcript', params=StoredTranscriptParams, result=Sto
 
 
 class StoredReasoningParams(CanonicalSessionParams):
+    # The ``subagent_id`` the row's page was read with.
+    subagent_id: str | None = None
     row_id: int
 
 
@@ -100,5 +102,5 @@ class StoredReasoningResult(Result):
 
 canonical_method('session.reasoning', params=StoredReasoningParams, result=StoredReasoningResult,
                  doc="The readable reasoning of one `session.transcript` row (`row_id`), for a page read with "
-                     "`reasoning: 'omit'`. Never attaches the caller. Refusals: invalid_params, not_found (no such "
-                     "displayed row in this conversation), permission_denied, profile_mismatch.")
+                     "`reasoning: 'omit'` (with that page's `subagent_id`). Never attaches the caller. Refusals: "
+                     "invalid_params, not_found (no such displayed row in this conversation or child), permission_denied, profile_mismatch.")

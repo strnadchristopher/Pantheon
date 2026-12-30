@@ -15,10 +15,10 @@ import traceback
 import weakref
 
 
-def _append(store, sid, role, content):
+def _append(store, sid, role, content, **fields):
     """One message row, as a running child writes it; returns its row id."""
     from tests.fixtures.storage_seed import seed_messages
-    return seed_messages(store, sid, {'role': role, 'content': content})[0]
+    return seed_messages(store, sid, {'role': role, 'content': content, **fields})[0]
 
 
 def _compact(store, sid, messages, tail_count=0):
@@ -44,6 +44,7 @@ def seed(store, target):
     child('empty-child', target, 'sa-2-empty')
     # The finished child compressed once: the continuation inherits its model_config.
     _append(store, 'done-child', 'user', 'done goal')
+    _append(store, 'done-child', 'assistant', 'done early', reasoning='Child thinking')
     store.sessions.end('done-child', 'compression')
     seed_session(store, 'done-child-2', 'subagent', parent_session_id='done-child',
                  model_config={'_delegate_from': target, '_subagent_id': 'sa-1-done'})
@@ -57,7 +58,7 @@ def seed(store, target):
     child('branch-child', 'branch', 'sa-0-branch')
     rows = {}
     # The delegating conversation's own rows never join a child's transcript.
-    _append(store, target, 'user', 'PARENT_PRIVATE')
+    rows['parent'] = [_append(store, target, 'assistant', 'PARENT_PRIVATE', reasoning='PARENT_PRIVATE')]
     # A queued child: its row is reserved with no model_config (``_reserve_child_transcript``), the markers
     # still in memory, and the delegating conversation then rotates through compression.
     seed_session(store, 'rotating-parent', 'cli')
@@ -207,6 +208,17 @@ async def probe():
             receipt['live_ended'] = await transcript(ws, sid, 'sa-0-live')
             for name in ('sa-1-done', 'sa-0-nested', 'sa-0-foreign', 'sa-0-branch', 'sa-9-unknown'):
                 receipt[name] = await transcript(ws, sid, name)
+            # Reasoning left out of a child's page is read back by row, only through the child that holds it.
+            lazy = receipt['lazy'] = await transcript(ws, sid, 'sa-1-done', reasoning='omit')
+            thought = next(m['row_id'] for m in lazy['rows'] if m.get('has_reasoning'))
+            receipt['reasoning'] = {}
+            for name, child, row_id in (
+                    ('own', 'sa-1-done', thought), ('sibling', 'sa-0-nested', thought),
+                    ('no_child', None, thought), ('delegator', 'sa-1-done', receipt['rows']['parent'][0]),
+                    ('unknown', 'sa-9-unknown', thought)):
+                reply = await rpc(ws, 'session.reasoning', session_id=sid, row_id=row_id,
+                                  **({'subagent_id': child} if child else {}))
+                receipt['reasoning'][name] = reply.get('result', reply.get('error'))
             # A reaction on a row of the segment before the rotation: shown archived, owned by the ancestor.
             ancestor = next(m['row_id'] for m in receipt['sa-1-done']['rows'] if m.get('text') == 'done goal')
             store.messages.set_reaction('done-child-2', ancestor, '\U0001f44d', author='user')

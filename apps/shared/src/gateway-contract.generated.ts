@@ -6718,6 +6718,7 @@ export interface StoredTranscriptRow {
 export interface StoredReasoningParams {
   profile?: string | null
   session_id: string
+  subagent_id?: string | null
   row_id: number
 }
 export interface StoredReasoningResult {
@@ -8599,7 +8600,7 @@ export interface CanonicalRpcMethods {
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   /** Mark the session read now (its lineage's shared last_read_at watermark). */
   'session.read': { params: CanonicalSessionParams; result: SessionReadResult }
-  /** The readable reasoning of one `session.transcript` row (`row_id`), for a page read with `reasoning: 'omit'`. Never attaches the caller. Refusals: invalid_params, not_found (no such displayed row in this conversation), permission_denied, profile_mismatch. */
+  /** The readable reasoning of one `session.transcript` row (`row_id`), for a page read with `reasoning: 'omit'` (with that page's `subagent_id`). Never attaches the caller. Refusals: invalid_params, not_found (no such displayed row in this conversation or child), permission_denied, profile_mismatch. */
   'session.reasoning': { params: StoredReasoningParams; result: StoredReasoningResult }
   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
