@@ -5,6 +5,7 @@
 //! sentences for refusals and elapsed time. State lives in `oracle_attention_state.rs`, drawing
 //! in `oracle_attention_ui.rs`.
 use crate::approvals::WaitKind;
+use crate::delivery::retry_delay;
 use crate::project_manager::clip;
 use crate::wire::Method;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -21,6 +22,46 @@ pub const LINE_MAX: usize = 240;
 pub const LINE_EVERY: Duration = Duration::from_millis(400);
 /// A refusal stays on its row this long before the row reads as the gateway says.
 pub const REFUSAL_FOR: Duration = Duration::from_secs(6);
+
+/// After a failed read, no other is sent until the wait is over, however often the gateway
+/// announces a change: each failure in a row waits longer (`delivery::retry_delay`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Backoff {
+    failures: u8,
+    until: Option<Instant>,
+}
+
+impl Backoff {
+    /// When to read again.
+    pub fn failed(&mut self, now: Instant) -> Instant {
+        let until = now + retry_delay(self.failures, 0);
+        self.failures = self.failures.saturating_add(1);
+        self.until = Some(until);
+        until
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.until.is_some()
+    }
+
+    /// The wait that ends at `until` is over. False: a later failure or a good read replaced it.
+    pub fn due(&mut self, until: Instant) -> bool {
+        let due = self.until == Some(until);
+        if due {
+            self.until = None;
+        }
+        due
+    }
+
+    /// The person asked for a read: it goes now, and another failure still waits longer.
+    pub fn skip(&mut self) {
+        self.until = None;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
 
 // --- the wire ---------------------------------------------------------------------------------
 
@@ -1144,6 +1185,48 @@ pub fn refusal(act: &Act, reason: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Reads sent in ten minutes of a change announced every second while every read fails.
+    fn failing_reads(backs_off: bool) -> usize {
+        let start = Instant::now();
+        let mut backoff = Backoff::default();
+        let (mut reads, mut retry) = (0, None);
+        for second in 0..600 {
+            let now = start + Duration::from_secs(second);
+            if let Some(until) = retry.filter(|until| *until <= now) {
+                backoff.due(until);
+            }
+            if !backoff.waiting() {
+                reads += 1;
+                if backs_off {
+                    retry = Some(backoff.failed(now));
+                }
+            }
+        }
+        reads
+    }
+
+    #[test]
+    fn a_failing_read_backs_off_from_the_change_push() {
+        assert_eq!(failing_reads(false), 600);
+        assert_eq!(failing_reads(true), 43);
+        let now = Instant::now();
+        let mut backoff = Backoff::default();
+        let first = backoff.failed(now);
+        backoff.skip();
+        let second = backoff.failed(now);
+        assert!(
+            second > first,
+            "asking by hand does not start the waits over"
+        );
+        assert!(
+            !backoff.due(first) && backoff.waiting(),
+            "a replaced wait ends nothing"
+        );
+        assert!(backoff.due(second) && !backoff.waiting());
+        backoff.reset();
+        assert_eq!(backoff.failed(now), first);
+    }
 
     fn feed(value: serde_json::Value) -> Feed {
         serde_json::from_value::<Feed>(value).unwrap().cleaned()
