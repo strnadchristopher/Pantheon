@@ -92,7 +92,8 @@ class AttentionRow(Result):
     review: AttentionReview | None
     card: AttentionCard | None
     dismissible: bool
-    # The card's stored goal: rows that share one sit under one heading. Null for work that stands alone.
+    # The card's stored goal, or null for work that stands alone. Clients group by it inside In Progress
+    # only, on (project_id, goal): the same text in two projects gets two headings.
     goal: str | None = Field(default=None, max_length=60)
     # Needs You only: what kind of wait it is; null for finished work to read or merge.
     waiting_on: WaitingOn | None = None
