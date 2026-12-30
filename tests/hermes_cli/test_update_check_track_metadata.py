@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 import threading
@@ -39,7 +40,9 @@ def _rest_client(repo: Path, root: Path, worker: Path, monkeypatch):
     from hermes_cli.web_routers import actions
 
     monkeypatch.setenv("HERMES_HOME", str(root))
-    monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: repo)
+    # The module the checker's own import will read: after an earlier test re-imports hermes_cli.config,
+    # the dotted-string form patches the stale copy still hanging off the package.
+    monkeypatch.setattr(importlib.import_module("hermes_cli.config"), "get_project_root", lambda: repo)
     monkeypatch.setattr(actions, "_server_path", lambda _name: repo)
     monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
     monkeypatch.setattr(actions, "detect_install_method", lambda _root: "git")

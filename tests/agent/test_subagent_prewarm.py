@@ -172,7 +172,10 @@ def test_concurrent_leases_are_exclusive_and_preserve_global_tool_names(tmp_path
         assert wait_for_idle_prewarm(timeout=5.0)
         assert tool_schemas._last_resolved_tool_names == ["parent_only_sentinel"]
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        # Hold refills: one finishing mid-race would hand a later caller a fifth, new slot.
+        with patch("agent.subagents.prewarm._schedule_fill"), \
+                patch("agent.subagents.prewarm._schedule_deferred_refill"), \
+                ThreadPoolExecutor(max_workers=6) as ex:
             results = list(ex.map(lambda _: acquire_prewarmed_slot(spec), range(6)))
 
         leased = [s for s in results if s is not None]
