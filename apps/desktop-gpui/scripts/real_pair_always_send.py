@@ -87,6 +87,9 @@ def always_send(j, check, pair):
     texts = ["skill chat message 1", "/real-pair-demo held skill", "skill chat message 3"]
     pair.type_into_draft(w, "/real-pair-d")
     pair.wait(w, lambda f: "real-pair-demo" in f["state"]["slashSkills"], "the skills were not listed", 15)
+    for _ in "/real-pair-d":  # simulated Ctrl is lost on this display, so no Ctrl+A
+        w.ids.key("BackSpace")
+    w.state(draft="")
     b.signal(signal.SIGSTOP)
     write_all(w, texts)
     time.sleep(1)
