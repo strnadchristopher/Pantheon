@@ -10,7 +10,7 @@ the feed itself (folded groups, dismissed Done rows; ``home_attention.v1``), and
 first seen (``home_attention.since.v1``), which nothing else records and clients sort by.
 
 ``home.attention`` returns three groups in order (Needs You, In Progress, Done), each split by project,
-rows within a group in a stable order. ``home.attention.changed`` is pushed to every client of the
+rows newest first by ``since`` (ties by key). Clients show that order and never sort rows again. ``home.attention.changed`` is pushed to every client of the
 profile when the feed may have changed (at most once a second, from an in-memory signature), so no
 client polls; a running row's live line rides the existing ``session.latest`` push.
 
@@ -279,7 +279,7 @@ def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
             'project_id': project, 'line': _line(line, ASK_MAX if state == 'needs_you' else LINE_MAX),
             'line_kind': line_kind, 'since': float(since or 0),
-            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None}
+            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None, 'goal': None}
 
 
 def _written_file(reader, sid):
@@ -327,6 +327,7 @@ def _card_rows(reader):
             continue
         row = _card_row(reader, card)
         if row is not None:
+            row['goal'] = card['goal']
             reader.add(row)
 
 
@@ -539,9 +540,10 @@ def _grouped(reader, prefs):
     dismissed = prefs['dismissed']
     rows = [row for row in reader.rows.values()
             if not (row['state'] == 'done' and dismissed.get(row['key'], -1) >= row['since'])]
-    done = sorted((row for row in rows if row['state'] == 'done'), key=lambda row: -row['since'])[:DONE_MAX]
-    live = sorted((row for row in rows if row['state'] != 'done'), key=lambda row: (row['since'], row['key']))
-    rows = (live + done)[:ROWS_MAX]
+    rows.sort(key=lambda row: (-row['since'], row['key']))
+    # Needs You first, so the cap never drops an old ask for newer work.
+    by_state = {state: [row for row in rows if row['state'] == state] for state in ('needs_you', 'running', 'done')}
+    rows = (by_state['needs_you'] + by_state['running'] + by_state['done'][:DONE_MAX])[:ROWS_MAX]
     groups = []
     for state, label in GROUPS:
         members = [row for row in rows if row['state'] == state]

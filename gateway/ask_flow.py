@@ -184,7 +184,8 @@ async def drive(authority, wake, now=None):
                 await _check_again(authority, ask, wake, now)
             elif ask['level'] == 'main' and ask['id'] in overdue and not (ask['message'] or ask['worded']):
                 await _state_it(authority, ask, wake)
-            elif ask['id'] in overdue or not await _hand(authority, store, actor, agents, asker, ask):
+            elif ask['id'] in overdue or (not await _hand(authority, store, actor, agents, asker, ask)
+                                          and asks.climbs(ask)):
                 await tracked_write(authority, partial(asks.climb, store, ask['id'], asks.above(ask['level']), now=now))
         except AuthorityRefusal:
             logger.warning('Ask %s could not be handed on', ask['id'], exc_info=True)

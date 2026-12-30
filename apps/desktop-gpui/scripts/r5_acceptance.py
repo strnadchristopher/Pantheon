@@ -82,10 +82,14 @@ def scroll_to(window, name, over):
 def visible_row(window, predicate, reason):
     """A painted chat row (sid) whose round 5 view matches, wheeling the
     list down when none is on screen (more fixture chats push rows lower)."""
+    from shell_acceptance import sidebar_list_bounds
     for _ in range(8):
         frame = window.read()
+        list_top, list_bottom = sidebar_list_bounds(frame)
         for row in frame["state"]["pantheon"]["rows"]:
-            if in_view(frame, f"stored:{row['id']}") and predicate(row):
+            anchor = frame["anchors"].get(f"stored:{row['id']}")
+            rect = apply_rect(anchor) if anchor else None
+            if rect and list_top <= rect[1] and rect[3] <= list_bottom and predicate(row):
                 return row["id"]
         left, top, right, bottom = apply_rect(frame["anchors"]["sidebar"])
         window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
@@ -99,7 +103,13 @@ def visible_row(window, predicate, reason):
 
 
 def open_menu(window, sid):
-    hover(window, f"stored:{sid}")
+    from shell_acceptance import reveal_row
+    # Pinning or filing the chat just before this can still be moving its row: aim again if it did.
+    for _ in range(4):
+        reveal_row(window, f"stored:{sid}")
+        hover(window, f"stored:{sid}")
+        if f"more:{sid}" in window.read()["anchors"]:
+            break
     window.click(f"more:{sid}")
     window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("sid") == sid, "row menu did not open")
 
@@ -428,6 +438,13 @@ def session_list(window, out):
         raise AssertionError("delete did not start: " + json.dumps({k: frame["state"]["pantheon"][k] for k in
                              ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}") from error
     window.wait(lambda f: f["state"].get("session") != unread, "the deleted chat stayed open")
+    # Undo stays in sight however far down the list is scrolled.
+    from shell_acceptance import scroll_rows, sidebar_list_bounds
+    scroll_rows(window, (170, 400), 20)
+    frame = window.read()
+    rect = apply_rect(frame["anchors"]["undo-delete"]) if "undo-delete" in frame["anchors"] else None
+    require(rect and rect[1] >= apply_rect(frame["anchors"]["new-chat"])[3] and rect[3] <= sidebar_list_bounds(frame)[0],
+            f"Undo is not above the scrolled chat list: {rect}")
     shot(window, out, "undo-delete", settle=0.1)
     window.click("undo-delete")
     window.wait(lambda f: f["state"]["pantheon"]["deleting"] is None and unread in
@@ -483,9 +500,10 @@ def release_channel(window, out):
 def text_size(window, out):
     """One app-wide text size, live: Larger from the palette, Small from Settings,
     then Default again with every measured size back where it started."""
-    from shell_acceptance import reset_journey_chat
+    from shell_acceptance import reset_journey_chat, reveal_row
     reset_journey_chat(window)
     window.resize("wide")
+    reveal_row(window, "stored:synthetic-096")
     window.click("stored:synthetic-096")
     window.wait(lambda f: f["state"].get("session") == "synthetic-096" and f["state"]["messages"],
                 "the chat did not open")
@@ -592,7 +610,7 @@ def projects_settings(window, out):
 @step
 def auto_enhance(window, out):
     """Auto pill before and after routing, enhancement mark and the Enhanced affordance."""
-    from shell_acceptance import reset_journey_chat
+    from shell_acceptance import reset_journey_chat, reveal_row
     reset_journey_chat(window)
     flag("r5-live")
     try:
@@ -624,6 +642,8 @@ def auto_enhance(window, out):
         shot(window, out, "enhanced-open")
         # After a reload the affordance is still there (history carries original_text).
         reset_journey_chat(window)
+        # The new chat is the list's top row, and earlier steps can leave the list scrolled down.
+        reveal_row(window, f"stored:{sid}")
         window.click(f"stored:{sid}")
         window.wait(lambda f: f["state"].get("session") == sid
                     and any(k.startswith("message-enhanced/") for k in f["anchors"]),
@@ -653,8 +673,9 @@ def auto_enhance(window, out):
 @step
 def looks(window, out):
     """Glass, light and a narrow window with the round 5 labels."""
-    from shell_acceptance import reset_journey_chat, set_appearance, walglass_theme
+    from shell_acceptance import reset_journey_chat, reveal_row, set_appearance, walglass_theme
     gimme = visible_row(window, lambda row: row["project"] is not None, "no project row to show")
+    reveal_row(window, f"stored:{gimme}")
     window.click(f"stored:{gimme}")
     window.wait(lambda f: f["state"].get("session") == gimme, "project chat did not open")
     walglass_theme(window, out, True)

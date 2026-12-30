@@ -153,7 +153,7 @@ impl Workspace {
         };
         let disabled = tile.files_block_send()
             || tile.draft.read(cx).is_composing()
-            || !self.can_send_tile(tile)
+            || !self.can_accept_tile(tile)
             || (tile.draft.read(cx).text.trim().is_empty() && tile.own_images().next().is_none());
         let key = tile.key;
         let width = tile.composer_width.clone();

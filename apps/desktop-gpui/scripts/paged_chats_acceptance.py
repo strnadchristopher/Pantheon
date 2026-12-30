@@ -87,53 +87,50 @@ def tab(frame, sid):
 
 
 def send_while_connecting(window, out, log, sid, refused=False):
-    """Text up, resume held: send, try a second one, then let the resume answer."""
+    """Text up, resume held: send two messages, then let the resume answer (or refuse once)."""
     reset_journey_chat(window)
     reveal_row(window, f"stored:{sid}")
     hold = log.with_name("paged-resume.hold")
+    refuse = log.with_name("paged-resume.fail")
     hold.touch()
-    sent = f"Early message for {sid}"
-    try:
-        window.click(f"stored:{sid}")
-        window.wait(lambda f: tab(f, sid).get("refreshing") and tab(f, sid)["messages"], "no text before the resume")
-        window.click("draft")
-        window.ids.type_ascii(sent)
-        window.state(draft=sent)
-        window.ids.key("Return")
-        window.wait(lambda f: "composer-send-pending" in f["anchors"] and not f["state"]["draft"], "Enter did nothing")
-        window.ids.type_ascii("Second")
-        window.state(draft="Second")
-        window.ids.key("Return")
-        time.sleep(0.4)
-        frame = window.read()
-        require(frame["state"]["draft"] == "Second", "a second Enter lost or replaced a message")
-        require(tab(frame, sid)["refreshing"], "the resume was not held")
-        window.png(out / f"paged-{sid}-waiting.png")
-        if refused:
-            log.with_name("paged-resume.fail").touch()
-    finally:
-        hold.unlink()
-    if refused:
-        window.wait(lambda f: "composer-send-failed" in f["anchors"], "a refused chat hid the unsent message")
-        window.png(out / f"paged-{sid}-refused.png")
-        window.click("composer-send-retry")
+    sent = [f"Early message for {sid}", f"Second message for {sid}"]
 
     def submits():
         return [c for c in lines(log, "composer-calls.jsonl") if c["method"] == "prompt.submit" and c["session_id"] == sid]
 
-    window.wait(lambda f: submits() and not tab(f, sid)["refreshing"], "the message was lost")
+    try:
+        window.click(f"stored:{sid}")
+        window.wait(lambda f: tab(f, sid).get("refreshing") and tab(f, sid)["messages"], "no text before the resume")
+        window.click("draft")
+        for text in sent:
+            window.ids.type_ascii(text)
+            window.state(draft=text)
+            window.ids.key("Return")
+            window.wait(lambda f: not f["state"]["draft"], "Enter did nothing")
+        time.sleep(0.4)
+        require(tab(window.read(), sid)["refreshing"], "the resume was not held")
+        require(not submits(), "a message went before the chat connected")
+        window.png(out / f"paged-{sid}-waiting.png")
+        if refused:
+            refuse.touch()
+    finally:
+        hold.unlink()
+    if refused:  # not a failure that passes by itself, so it waits for the person
+        window.wait(lambda f: "outbox-retry" in f["anchors"], "a refused chat offered no Retry")
+        require(not submits(), "a message went to a chat that refused to open")
+        window.png(out / f"paged-{sid}-refused.png")
+        window.click("outbox-retry")
+    window.wait(lambda f: len(submits()) >= 2 and not tab(f, sid)["refreshing"], "a message was lost")
+    require(not refuse.exists(), "the chat was never refused")
     time.sleep(1.5)  # long enough for a repeat to show
     calls, frame = submits(), window.read()
-    require(len(calls) == 1, f"the message was sent {len(calls)} times: {calls}")
-    require(bool(calls[0]["queued"]) == (sid == "connect-running"), f"wrong kind of send: {calls}")
-    require(frame["state"]["draft"] == "Second", "the second message left the composer")
-    shown = [text for role, text in frame["state"]["messages"] if role == "user" and text == sent]
-    require(len(shown) == 1, f"the message shows {len(shown)} times")
+    require(len(calls) == 2 and len({c["input_id"] for c in calls}) == 2, f"two messages went as {calls}")
+    if sid == "connect-running":  # the synthetic gateway takes queued messages but never runs them
+        require(all(c["queued"] for c in calls), f"a message cut a running reply short: {calls}")
+    else:
+        shown = [text for role, text in frame["state"]["messages"] if role == "user" and text in sent]
+        require(shown == sent, f"the chat shows {shown}")
     window.png(out / f"paged-{sid}-sent.png")
-    window.click("draft")
-    window.ids.key("a", "Control_L")
-    window.ids.key("BackSpace")
-    window.state(draft="")
 
 
 def journey(window, out, log):

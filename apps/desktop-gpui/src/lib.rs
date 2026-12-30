@@ -82,5 +82,6 @@ pub mod avatar_choice;
 pub mod context_usage;
 pub mod credentials;
 pub mod daily_results;
+pub mod fleet;
 pub mod next_prompt;
 pub mod recovery;

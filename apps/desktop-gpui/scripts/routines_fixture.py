@@ -7,6 +7,7 @@ once as a ``routines.needs_you`` event, as the gateway's watcher pushes a routin
 """
 import json
 import os
+import time
 from pathlib import Path
 
 
@@ -56,9 +57,41 @@ ROUTINE_ACTIONS = {
 }
 
 
+def fleet_sample(paused, waiting):
+    """``compute.fleet`` as the gateway answers it: one computer open, one in use, one down, one never heard from."""
+    now = time.time()
+
+    def host(name, state, why, load=None, agents=(0, 4), **more):
+        said = {"name": name, "label": name.title(), "state": state, "why": why, "load": load, "hours": "always",
+                "reported_at": now - 5 if load else None, "agents": {"running": agents[0], "limit": agents[1]},
+                "open_until": None, "opens_at": None, "override": None, "paused": None, "hold": None, "work": [], **more}
+        if name in paused:
+            said.update(state="paused", why="Paused by the user", paused={"who": "the user", "at": now})
+        return said
+
+    chart = {"id": "chart", "kind": "lane", "title": "Build the tide chart app", "owner": "synthetic-096",
+             "state": "running", "started": now - 1500}
+    guide = {"id": "guide", "kind": "agent", "title": "Write the harbour guide", "owner": None,
+             "state": "paused", "started": now - 4200}
+    film = {"id": "film", "kind": "agent", "title": "Render the lighthouse film", "owner": "synthetic-096",
+            "why": "every computer is taken", "since": now - 600,
+            "hosts": {"archie": "it has 1 of 1 agents", "sonnet": "The user is on this computer",
+                      "haiku": "the computer is off, asleep or unreachable", "noah": "it has no GPU for this"}}
+    return {"at": now, "waiting": [film] if waiting else [], "hosts": [
+        host("archie", "open", "Open to agents until 4:00 PM", agents=(1, 4), work=[chart], hours="Sun-Fri 02:00-16:00",
+             load={"cpu": .35, "ram": .4, "disk_free_gb": 310, "gpu_busy": False}, open_until=now + 7200),
+        host("sonnet", "in_use", "The user is on this computer", agents=(1, 2), work=[guide],
+             load={"cpu": .2, "ram": .55, "disk_free_gb": 120, "gpu_busy": None}),
+        host("haiku", "down", "the computer is off, asleep or unreachable", agents=(0, 2), reported_at=now - 5400,
+             load={"cpu": .1, "ram": .3, "disk_free_gb": 64, "gpu_busy": None}),
+        host("noah", "open", "Always open to agents", agents=(0, 2)),
+    ]}
+
+
 class RoutinesLane:
     def __init__(self, fixture):
         self.fixture = fixture
+        self.paused = set()
 
     def file(self):
         path = self.fixture.quota_log_path
@@ -95,7 +128,9 @@ class RoutinesLane:
         return snapshot
 
     def request(self, method, p):
-        """``routines.*`` and ``client.presence`` on the routines journey; None otherwise."""
+        """``compute.*``, and ``routines.*`` and ``client.presence`` on the routines journey; None otherwise."""
+        if method.startswith("compute."):
+            return self.fleet(method, p)
         if not routines_enabled():
             return None
         if method == "routines.snapshot":
@@ -111,6 +146,21 @@ class RoutinesLane:
         if method == "client.presence":
             return {"foreground": p["foreground"]}
         return None
+
+    def fleet(self, method, p):
+        """The word in ``fleet.txt`` (the pages journey writes it): ``empty``, ``fail`` or ``refuse``."""
+        if os.environ.get("PARITY_PAGES_ONLY") != "1":  # Every other journey has a gateway without a fleet.
+            error = ValueError("unknown_method")
+            error.rpc_error = {"code": -32601, "message": f"unknown method: {method}", "data": {"reason": "unknown_method"}}
+            raise error
+        path = self.fixture.quota_log_path
+        file = path.with_name("fleet.txt") if path else None
+        word = file.read_text(encoding="utf-8") if file and file.exists() else ""
+        if word == "fail" or (word == "refuse" and method == "compute.control"):
+            raise ValueError("The fleet is unavailable")
+        if method == "compute.control":
+            (self.paused.add if p["do"] == "pause" else self.paused.discard)(p["host"])
+        return fleet_sample(self.paused, word != "empty")
 
     def chat(self, job):
         """The job's one chat, as gateway/session_job_chat.py binds it."""

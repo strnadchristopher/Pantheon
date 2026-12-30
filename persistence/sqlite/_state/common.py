@@ -18,6 +18,7 @@ from session_rules.turns import SKILL_EXCERPT_JOINT, describe_skill_invocation
 # Persisted title provenance: automatic display labels are not user-selected identities.
 TITLE_SOURCE_DERIVED = "derived"
 TITLE_SOURCE_LLM = "llm"
+TITLE_SOURCE_AGENT = "agent"  # typed by an agent: a person's title outranks it
 TITLE_SOURCE_USER = "user"
 
 
