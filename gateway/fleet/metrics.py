@@ -18,7 +18,7 @@ IN_USE_SECONDS = 600         # the same rule as the scheduler's ``watcher.in_use
 GATE_SECONDS = 30
 GPU_MIN_VRAM = 4 * 1024 ** 3  # a laptop's built-in graphics are not a GPU to schedule
 MAC = sys.platform == 'darwin'
-_GATE = Path.home() / '.config' / 'compute-scheduler' / 'gpu-free'
+_GATE = '~/.config/compute-scheduler/gpu-free'
 _GRAPHICS = '/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices'
 _TOOLS = ('cargo', 'gamescope', 'node', 'pnpm', 'uv', 'docker', 'podman', 'ffmpeg')
 
@@ -140,12 +140,13 @@ class Monitor:
 
     def _gate(self):
         """Exit 0 of the host's gate means a job may have the GPU. No gate: nobody holds it."""
-        if not os.access(_GATE, os.X_OK):
+        gate = os.path.expanduser(_GATE)
+        if not os.access(gate, os.X_OK):
             return False
         if self._gate_at is None or time.monotonic() - self._gate_at >= GATE_SECONDS:
             self._gate_at = time.monotonic()
             try:
-                self._held = subprocess.run([str(_GATE)], stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
+                self._held = subprocess.run([gate], stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
                                             check=False).returncode != 0
             except (OSError, subprocess.TimeoutExpired):
                 self._held = True

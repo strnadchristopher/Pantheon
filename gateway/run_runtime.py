@@ -71,6 +71,8 @@ async def _build_profile_authority(runner, name, home, *, register):
             raise
         authority.store_reference = reference
     registry.replace(home, authority)
+    from gateway.fleet import hub as fleet_hub
+    authority.fleet_hub = await asyncio.to_thread(fleet_hub.start, home)
     return authority
 
 
@@ -487,7 +489,7 @@ async def _retire_profile_authority(authority, timeout=None):
         task.cancel()
     if rest:
         await asyncio.gather(*rest, return_exceptions=True)
-    fleet_hub = getattr(authority, '_fleet_hub', None)
+    fleet_hub = getattr(authority, 'fleet_hub', None)
     if fleet_hub is not None:  # remote jobs run on; their machines find the next hub
         await asyncio.to_thread(fleet_hub.stop)
     unbind_owner(authority)

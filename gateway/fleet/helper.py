@@ -176,7 +176,7 @@ class Link:
         self.sent = {(job, stream): offset for job, sizes in have.items() for stream, offset in sizes.items()}
         self.acked = dict(self.sent)
         self.told = {}
-        self.nudge = asyncio.Event()
+        self.nudge, self.look = asyncio.Event(), asyncio.Event()
 
     async def say(self, **frame):
         await self.ws.send(json.dumps(frame))
@@ -202,33 +202,41 @@ class Link:
         last, at = None, 0
         while True:
             now = await self.sample()
-            key = ((now['person'] or {}).get('active'), now['accepting'], now['xcode_build'])
+            key = ((now['person'] or {}).get('active'), now['refusing'], now['xcode_build'])
             if key != last or time.monotonic() - at >= wire.HEARTBEAT_SECONDS - 0.5:
                 await self.say(type='heartbeat', metrics=now)
                 last, at = key, time.monotonic()
-            await asyncio.sleep(wire.HEARTBEAT_SECONDS / 2)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.look.wait(), wire.HEARTBEAT_SECONDS / 2)
+            self.look.clear()
 
     async def listen(self):
+        orders = {'ack': self._ack, 'start': self._start, 'pause': self._want, 'resume': self._want, 'cancel': self._want,
+                  'forget': lambda frame: self.jobs.forget(frame['job']), 'drain': self._drain}
         async for text in self.ws:
             frame = json.loads(text)
-            kind, job = frame.get('type'), frame.get('job')
-            if kind == 'ack':
-                key = (job, frame['stream'])
-                self.acked[key] = max(frame['offset'], self.acked.get(key, 0))
-                self.sent.setdefault(key, frame['offset'])
-            elif kind == 'start':
-                self.jobs.start(frame)
-                for stream in wire.STREAMS:
-                    self.sent.setdefault((job, stream), 0)
-                    self.acked.setdefault((job, stream), 0)
-            elif kind in ('pause', 'resume', 'cancel'):
-                self.jobs.want(job, 'run' if kind == 'resume' else kind)
-            elif kind == 'forget':
-                self.jobs.forget(job)
-            elif kind == 'drain':
-                self.jobs.drain(frame['on'])
-                await self.say(type='heartbeat', metrics=await self.sample())
+            order = orders.get(frame.get('type'))
+            if order is not None:  # an unknown order comes from a newer hub
+                order(frame)
             self.nudge.set()
+
+    def _ack(self, frame):
+        key = (frame['job'], frame['stream'])
+        self.acked[key] = max(frame['offset'], self.acked.get(key, 0))
+        self.sent.setdefault(key, frame['offset'])
+
+    def _start(self, frame):
+        self.jobs.start(frame)
+        for stream in wire.STREAMS:
+            self.sent.setdefault((frame['job'], stream), 0)
+            self.acked.setdefault((frame['job'], stream), 0)
+
+    def _want(self, frame):
+        self.jobs.want(frame['job'], 'run' if frame['type'] == 'resume' else frame['type'])
+
+    def _drain(self, frame):
+        self.jobs.drain(frame['on'])
+        self.look.set()
 
     async def _pump(self, status):
         """One chunk of each stream, so a loud job does not silence the others. True when there was something to send."""

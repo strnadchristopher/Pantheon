@@ -212,7 +212,7 @@ def supervise(run):
         reason = _over_limit(run, spec, ran)
         if want == 'cancel' or reason:
             end_all(job, child.pid, child.poll)
-            child.wait()
+            child.wait(timeout=30)
             return finish(run, spec, 'limit' if reason and want != 'cancel' else 'cancelled',
                           reason if want != 'cancel' else None)
         if (want == 'pause') != paused:

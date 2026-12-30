@@ -1968,8 +1968,6 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await usage_hold.start(authority)  # holds gate their queues before any FIFO is scheduled
     from gateway import compute_watch, one_off_archive, project_board_sessions, session_agent_message, session_restart_resume
     await compute_watch.start(authority)  # before anything reads a card
-    from gateway.fleet import hub as fleet_hub
-    authority._fleet_hub = await asyncio.to_thread(fleet_hub.start, persistence.scope.profile_dir)
     await asyncio.to_thread(project_board_sessions.recover_routing, authority)
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
