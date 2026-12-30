@@ -50,14 +50,15 @@ pub(super) struct Pending {
 }
 impl Workspace {
     pub(super) fn bind_native(&mut self, cx: &mut Context<Self>) {
-        let Some(identity) = &self.identity else {
+        let (Some(identity), Some(source)) = (&self.identity, self.prompt_scope()) else {
             return;
         };
-        let kept = self.native.host.bind(plugins::Scope {
+        let scope = plugins::Scope {
             connection: identity.instance_id.clone(),
             profile: identity.profile_id.clone(),
             epoch: self.connection,
-        });
+        };
+        let kept = self.native.host.bind(scope, source);
         let native = std::mem::take(&mut self.native);
         self.native = if kept {
             // The same gateway again: open surfaces stay as they are, and each is read anew.

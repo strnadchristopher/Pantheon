@@ -9,7 +9,7 @@ fn scope() -> Scope {
 }
 fn host() -> Host {
     let mut h = Host::default();
-    h.bind(scope());
+    h.bind(scope(), "local".into());
     h.inventory(serde_json::from_value(json!({"plugins":registry().iter().map(|p|json!({"name":p.id(),"status":"enabled"})).collect::<Vec<_>>()})).unwrap());
     h
 }
@@ -60,7 +60,7 @@ fn old_scope_and_disabled_request_cannot_commit() {
     assert!(h.admits(&request));
     let mut next = scope();
     next.epoch += 1;
-    h.bind(next);
+    h.bind(next, "local".into());
     assert!(!h.admits(&request));
     h.finish(&key, &scope(), "data", Ok(json!({"providers":{}})));
     assert!(h.views[&key].view.data.is_null());
@@ -411,7 +411,7 @@ fn response_revision_preserves_newer_refresh_intent() {
 #[test]
 fn desktop_only_local_enable_cannot_override_gateway_disable() {
     let mut h = Host::default();
-    h.bind(scope());
+    h.bind(scope(), "local".into());
     h.inventory(Inventory::default());
     h.storage
         .entry("better-session-appearance".into())
@@ -744,7 +744,7 @@ fn live_row(name: &str, key: &str, dir: &str, status: &str) -> Value {
 #[test]
 fn inventory_joins_a_port_by_install_folder_like_electron() {
     let mut h = Host::default();
-    h.bind(scope());
+    h.bind(scope(), "local".into());
     // A hand-installed package whose manifest name differs from its folder.
     h.inventory(
         serde_json::from_value(json!({"plugins":[
@@ -1040,7 +1040,7 @@ fn python_plugin_disable_scope_fence_and_bad_effect_do_not_touch_other_plugins()
     assert!(!h.views.contains_key(&key));
     let mut next = scope();
     next.profile = "/other-home".into();
-    h.bind(next);
+    h.bind(next, "/other-home".into());
     assert!(h.storage.is_empty());
 }
 #[test]
@@ -1092,7 +1092,7 @@ fn python_optimistic_increments_use_current_state_before_any_network_reply() {
 #[test]
 fn known_genui_directive_names_missing_and_disabled_backends_without_a_retry() {
     let mut waiting = Host::default();
-    waiting.bind(scope());
+    waiting.bind(scope(), "local".into());
     assert!(
         waiting
             .unavailable_directive("blocks")
@@ -1606,7 +1606,7 @@ fn a_board_whose_saved_state_failed_recovers_without_a_manual_retry() {
 }
 
 #[test]
-fn a_reconnect_keeps_loaded_boards_only_for_the_same_gateway_and_profile() {
+fn a_gateway_restart_keeps_loaded_boards_and_another_machine_or_profile_does_not() {
     let mut h = host();
     let key = board(&mut h);
     let content = json!({"blocks":[{"type":"text","text":"Plan"}],"version":1});
@@ -1616,19 +1616,18 @@ fn a_reconnect_keeps_loaded_boards_only_for_the_same_gateway_and_profile() {
     h.disconnect();
     assert_eq!(drawn(&h, &key), before, "offline");
     assert!(h.handle("hermes-genui").is_err());
+    // A gateway takes a new instance id every time it starts.
     let next = Scope {
+        connection: "restarted".into(),
         epoch: 2,
         ..scope()
     };
-    h.bind(next.clone());
+    assert!(h.bind(next.clone(), "local".into()));
     assert_eq!(drawn(&h, &key), before, "reconnected");
     // A reply from before the drop no longer counts.
     h.finish(&key, &scope(), "data", Ok(json!({"blocks":[]})));
     assert_eq!(drawn(&h, &key), before);
     h.disconnect();
-    h.bind(Scope {
-        profile: "/other/home".into(),
-        ..next
-    });
+    assert!(!h.bind(next, "https://elsewhere\n/home".into()));
     assert!(h.views.is_empty());
 }

@@ -156,8 +156,8 @@ pub struct Surface {
 #[derive(Default)]
 pub struct Host {
     scope: Option<Scope>,
-    /// The gateway and profile everything below was read from.
-    source: Option<(String, String)>,
+    /// The machine and profile everything below was read from.
+    source: Option<String>,
     python: BTreeMap<String, &'static python::PythonPlugin>,
     enabled: BTreeSet<String>,
     inventory_rows: BTreeSet<String>,
@@ -168,12 +168,12 @@ pub struct Host {
     pub storage: BTreeMap<String, BTreeMap<String, Value>>,
 }
 impl Host {
-    /// A reconnect to the same gateway and profile keeps what was loaded, so boards stay on
-    /// screen until their next read lands. Any other scope starts empty.
+    /// A reconnect to the same `source`, the machine and profile, keeps what was loaded, so
+    /// boards stay on screen until their next read lands. Any other source starts empty.
+    /// `scope.connection` cannot tell: a gateway takes a new instance id every time it starts.
     /// Returns whether it kept anything.
-    pub fn bind(&mut self, scope: Scope) -> bool {
+    pub fn bind(&mut self, scope: Scope, source: String) -> bool {
         self.disconnect();
-        let source = (scope.connection.clone(), scope.profile.clone());
         let same = self.source.as_ref() == Some(&source);
         if !same {
             *self = Self {
