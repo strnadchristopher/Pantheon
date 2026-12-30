@@ -258,7 +258,7 @@ def test_switch_when_idle_waits_for_live_turns(sb: Sandbox, busy: bool) -> None:
     sb.set(**{"heal-on-restart": "1"})
     home = _install(sb)
     out = subprocess.run(["bash", str(home / "pantheon-switch-when-idle"), GOOD], capture_output=True, text=True,
-                         env=sb.env(PANTHEON_SWITCH=str(home / "pantheon-switch"), PANTHEON_IDLE_CAP_S="1",
+                         env=sb.env(PANTHEON_SWITCH=str(home / "pantheon-switch"), PANTHEON_IDLE_CAP_S="1" if busy else "30",
                                     PANTHEON_IDLE_POLL_S="1"), timeout=60, check=False)
     body = _status(sb)
     if busy:
