@@ -35,6 +35,8 @@ _MACHINE_GONE_EXIT = 125
 MACHINE_GONE = "[This machine stopped responding"
 STOPPED_FOR_MOVE = "\n[The command was stopped: its machine is needed for something else. It may have run in part.]\n"
 
+LEFT_BEHIND = "\n[This process was stopped: the work left its machine. `pwd` says where you are now.]\n"
+
 
 @dataclass(frozen=True)
 class FleetRoute:
@@ -111,6 +113,23 @@ def forget(client: Any, job: str) -> None:
         client.forget(job)
     except Exception as exc:  # health: allow BLE001 -- only disk space is at stake
         logger.debug("fleet job %s: forget failed: %s", job, exc)
+
+
+def end_background(label: str, run: Callable[[str], str] | None) -> None:
+    """The work leaves the machine it had under *label*. A background process is no job of the helper, so it would go
+    on there unseen. *run* is bash on that machine, None when it is gone."""
+    from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- it imports the backends
+    left = process_registry.running_where_env(
+        lambda env: isinstance(env, FleetEnvironment) and env.route.label == label)
+    groups = " ".join(f"-{session.pid}" for session in left if session.pid)
+    try:
+        if groups and run is not None:
+            run(f"kill -TERM -- {groups} 2>/dev/null; for _ in 1 2 3 4 5 6 7 8 9 10; do "
+                f"kill -0 -- {groups} 2>/dev/null || exit 0; sleep 0.3; done; kill -KILL -- {groups} 2>/dev/null; true")
+    except Exception as exc:  # health: allow BLE001 -- the work must come along whatever became of these
+        logger.warning("fleet run %s: ending its background processes failed: %s", label, exc)
+    for session in left:
+        process_registry.settle_left_behind(session, LEFT_BEHIND)
 
 
 class _Job:
@@ -240,6 +259,7 @@ class FleetEnvironment(BaseEnvironment):
     is_local = False
     uses_host_filesystem = False
     cleanup_stops_processes = False
+    persistent_kernels = False  # the helper ends what a job leaves in its group, and a kernel could not move along
     _snapshot_timeout = 60
 
     def __init__(self, route: FleetRoute, cwd: str, timeout: int):

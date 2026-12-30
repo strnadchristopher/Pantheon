@@ -16,7 +16,7 @@ from typing import Any
 import uuid
 
 from agent.subagents import remote_worktree
-from terminal_backends.fleet import FleetRoute, ask_hub, bind, forget, unbind
+from terminal_backends.fleet import FleetRoute, ask_hub, bind, end_background, forget, unbind
 
 logger = logging.getLogger(__name__)
 
@@ -119,9 +119,13 @@ class RemoteStay:
 
     def _recover(self) -> tuple[FleetRoute, str]:
         """Another machine, from the last snapshot. Returns its route and what the subagent must know."""
+        if self._over.is_set():  # a late command must not take a place nobody would give back
+            raise PlacementCancelled("this subagent has ended")
         place = self._elsewhere(self._wait_for_place())
         if self._leaving:
             self._pack_up()
+        else:
+            end_background(self._place.run, None)
         self._place = place
         return self._go_on()
 
@@ -170,6 +174,7 @@ class RemoteStay:
         """Take the work from the machine it leaves. The placement has moved on already, so the scheduler no longer
         pauses what runs here under the old label, nor looks after it."""
         with self._snapshotting:
+            end_background(self._place.run, self._run)
             try:
                 for job in ask_hub(self._client.jobs, open_only=True):
                     if job["label"] == self._place.run:
@@ -202,7 +207,8 @@ class RemoteStay:
         return (f"\n\n[WORKSPACE] You work in {route.cwd}, a git worktree on another machine, on your own branch "
                 f"{self.tree.branch}. It was made from commit {self.tree.base[:12]}; uncommitted changes in the original "
                 "checkout are not in it, and paths of that checkout do not exist here. Commit your work: the branch is "
-                "brought back when you finish. There are no logins on this machine, so do not push or use private services.")
+                "brought back when you finish. There are no logins on this machine, so do not push or use private services. "
+                "Each execute_code call starts fresh here.")
 
     # ── work ──
 
@@ -246,7 +252,10 @@ class RemoteStay:
         if self._place is None:
             return None
         try:
-            if self._place.ssh is None or self.tree is None:
+            if self._place.ssh is None:
+                return None
+            end_background(self._place.run, self._run)
+            if self.tree is None:
                 return None
             with self._snapshotting:  # a snapshot under way reads the tree this is about to remove
                 try:

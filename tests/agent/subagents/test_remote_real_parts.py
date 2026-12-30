@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 
+import psutil
 import pytest
 
 from agent.subagents import remote, remote_worktree
@@ -211,3 +212,45 @@ def test_a_command_cut_off_by_anothers_move_says_so(fleet, stay):
     worker.join(60)
     assert 'was stopped' in said['out'] and stay_path(fleet, stay._place.host) in said['out']
     assert shell('cat new.txt').strip() == 'kept'
+
+
+def background(fleet):
+    """A process started with ``background=true``: its pid, once it runs."""
+    from tools.terminal_tool import terminal_tool
+    said = fleet.root / 'pid'
+    begun = json.loads(terminal_tool(command=f'echo $$ > {said}.new; mv {said}.new {said}; exec sleep 240',
+                                     task_id='sa-real', background=True))
+    wait_until(said.exists, timeout=60)
+    return begun['session_id'], int(said.read_text(encoding='utf-8'))
+
+
+def test_a_background_process_does_not_stay_on_the_machine_that_is_left(fleet, stay):
+    from terminal_backends.process_registry import process_registry
+    session, pid = background(fleet)
+    assert psutil.pid_exists(pid)
+    fleet.close(stay._place.host)
+    shell('true')
+    wait_until(lambda: not psutil.pid_exists(pid), timeout=20)
+    assert process_registry.get(session).exited
+
+
+def test_an_ended_subagent_leaves_no_process_and_takes_no_new_place(fleet, stay):
+    from terminal_backends.process_registry import process_registry
+    session, pid = background(fleet)
+    late = process_registry.get(session).env_ref
+    stay.end()
+    wait_until(lambda: not psutil.pid_exists(pid), timeout=20)
+    assert process_registry.get(session).exited
+    assert late.execute('true')['returncode'] != 0
+    assert placement.status('sa-real').state == 'ended'
+
+
+def test_execute_code_does_not_try_for_a_kernel_the_helper_would_end(fleet, stay, monkeypatch):
+    from tools import code_kernel_remote
+    from tools.code_execution_tool import execute_code
+    tried = []
+    monkeypatch.setattr(code_kernel_remote, '_acquire_remote_kernel',
+                        lambda *_, **__: tried.append(1) or (None, False, False, False))
+    said = json.loads(execute_code('print(6 * 7)', task_id='sa-real'))
+    assert said['status'] == 'success' and said['output'].strip() == '42'
+    assert not tried
