@@ -5,7 +5,7 @@
    "undecided": 373
   },
   "rpc": {
-   "authority": 179,
+   "authority": 180,
    "keep-host-wide": 1,
    "undecided": 171
   },
@@ -682,6 +682,7 @@
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "session.poll_activity", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "session.prune", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "session.read", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "session.reasoning", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "session.redirect", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "session.resume", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "session.save", "kind": "rpc", "ref": ""},
