@@ -130,6 +130,7 @@ def journey(window, out, log):
         hold.unlink(missing_ok=True)
     window.state(effortSaving=False, draft="Send after the model is saved")
     window.ids.key("Return")
+    window.state(draft="")
     settled()
     require(sum(call["method"] == "prompt.submit" for call in calls()) == submits + 1, "the kept draft did not send once")
     window.click("model-pill")
