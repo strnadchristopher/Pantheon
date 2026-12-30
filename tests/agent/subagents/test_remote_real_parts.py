@@ -151,3 +151,63 @@ def test_a_dead_machine_is_replaced_by_the_scheduler(fleet, stay, monkeypatch):
     wait_until(given_up, timeout=60)
     assert 'was not run' in shell('true')
     assert 'kept' in shell('cat new.txt') and stay._place.host != first
+
+
+def test_a_running_command_is_stopped_only_when_there_is_another_machine(fleet, stay, monkeypatch):
+    monkeypatch.setattr(remote, '_FINISH_S', 0)
+    first = stay._place.host
+    second = next(name for name in NAMES if name != first)
+    fleet.close(second)
+    said = {}
+    worker = threading.Thread(target=lambda: said.update(out=shell('echo kept > new.txt; tail -f /dev/null')))
+    worker.start()
+    there = Path(stay_path(fleet, first))
+    wait_until(lambda: (there / 'new.txt').exists(), timeout=60)
+    fleet.close(first)
+    worker.join(8)
+    assert worker.is_alive(), 'with nowhere to go it is left to be paused'
+    with store.opened() as db:
+        store.end_override(db, second)
+    worker.join(60)
+    assert 'was stopped' in said['out'] and str(fleet.root / second) in said['out']
+    assert shell('cat new.txt').strip() == 'kept'
+    assert not there.exists()
+
+
+def test_work_already_paused_still_comes_along(fleet, stay, monkeypatch):
+    monkeypatch.setattr(placement, 'LEAVE_SECONDS', 0)
+    first = stay._place.host
+    shell('echo kept > new.txt')
+    fleet.close(first)
+    placement.sweep()
+    assert placement.status('sa-real').state == 'paused'
+    assert 'was not run' in shell('true')
+    assert shell('cat new.txt').strip() == 'kept' and stay._place.host != first
+
+
+def test_commands_sent_side_by_side_make_one_move(fleet, stay):
+    shell('echo kept > new.txt')
+    fleet.close(stay._place.host)
+    said = []
+    workers = [threading.Thread(target=lambda: said.append(shell('cat new.txt'))) for _ in range(3)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    # None may run in the folder of the machine that was left, or in some parent of it.
+    here = stay_path(fleet, stay._place.host)
+    assert len(said) == 3 and all('was not run' in out and here in out for out in said), said
+    assert shell('cat new.txt; pwd -P').split() == ['kept', here]
+
+
+def test_a_command_cut_off_by_anothers_move_says_so(fleet, stay):
+    first = stay._place.host
+    said = {}
+    worker = threading.Thread(target=lambda: said.update(out=shell('echo kept > new.txt; tail -f /dev/null')))
+    worker.start()
+    wait_until(lambda: (Path(stay_path(fleet, first)) / 'new.txt').exists(), timeout=60)
+    fleet.close(first)
+    assert 'was not run' in shell('true')
+    worker.join(60)
+    assert 'was stopped' in said['out'] and stay_path(fleet, stay._place.host) in said['out']
+    assert shell('cat new.txt').strip() == 'kept'

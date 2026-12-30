@@ -33,6 +33,7 @@ _READ_BYTES = 256 * 1024
 _STDIN_PART_BYTES = 3 * 1024 * 1024  # the helper takes 4 MiB with a job
 _MACHINE_GONE_EXIT = 125
 MACHINE_GONE = "[This machine stopped responding"
+STOPPED_FOR_MOVE = "\n[The command was stopped: its machine is needed for something else. It may have run in part.]\n"
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,8 @@ class FleetRoute:
     """Where a placed subagent works. *client* is a ``FleetClient``; *down* says the scheduler gave the machine up.
 
     *recover* finds another machine and says what the subagent must know about it; *step_aside* does so before a command
-    when this machine is wanted for something else, else None; *ran* hears of every command."""
+    when this machine is wanted for something else, else None; *must_stop* ends a running one for that; *ran* hears of
+    every command."""
 
     client: Any
     host: str
@@ -49,6 +51,7 @@ class FleetRoute:
     down: Callable[[], bool] = lambda: False
     recover: Callable[[], tuple[FleetRoute, str]] | None = None
     step_aside: Callable[[], tuple[FleetRoute, str] | None] = lambda: None
+    must_stop: Callable[[], bool] = lambda: False
     ran: Callable[[], None] = lambda: None
 
 
@@ -202,6 +205,9 @@ class _Job:
             if job["final"] and seen >= job["out"]:
                 forget(client, self.id)
                 return self._ended(job)
+            if job["host_connected"] and self._route.must_stop():
+                self._say(STOPPED_FOR_MOVE)
+                return _MACHINE_GONE_EXIT
             if not job["host_connected"] and self._route.down():
                 client.abandon(self.id)  # if the machine returns, it must not go on changing files nobody follows
                 self._say(f"\n{MACHINE_GONE} while the command ran. It may have run in part.]\n")
@@ -212,7 +218,10 @@ class _Job:
         if state == "exited":
             return job["code"] if job["code"] is not None else 128 + int(job["signal"] or 0)
         if state == "cancelled":
-            return 130
+            if self._cancelled.is_set():
+                return 130
+            self._say(STOPPED_FOR_MOVE)
+            return _MACHINE_GONE_EXIT
         if state == "limit" and reason == "timeout":
             self._say(f"\n[Command timed out after {self._timeout:g}s]")
             return 124
@@ -235,6 +244,7 @@ class FleetEnvironment(BaseEnvironment):
 
     def __init__(self, route: FleetRoute, cwd: str, timeout: int):
         self.route = route
+        self._moving = threading.Lock()
         super().__init__(cwd=cwd or route.cwd, timeout=timeout)
         self.init_session()
 
@@ -247,23 +257,29 @@ class FleetEnvironment(BaseEnvironment):
         """The command's own timeout is kept by its machine, which does not stop counting when the connection
         drops; here it is waited for longer, so a drop never ends work that is still going on."""
         own = int(timeout or self.timeout)
-        if self.route.recover is not None and self.route.down():  # it died between two commands: nothing was cut off
-            return self._not_run(self._move(self.route.recover))
-        note = self._move(self.route.step_aside)
+        meant_for = self.route
+        with self._moving:
+            note = self._move_if_gone() or self._move(self.route.step_aside) or self._moved_since(meant_for)
         if note:
-            return self._not_run(note)
+            return {"output": f"{note}\n[The command was not run. Run it again if it still applies.]",
+                    "returncode": _MACHINE_GONE_EXIT}
         result = super().execute(fill_timeout_token(command, own), cwd, timeout=own + _AWAY_GRACE_S, **given)
         if result.get("returncode") == 124 and f"[Command timed out after {own}s]" in result.get("output", ""):
             result["hermes_timed_out"] = True
-        if result.get("returncode") == _MACHINE_GONE_EXIT and self.route.recover is not None and self.route.down():
-            result["output"] = f"{result.get('output', '')}\n{self._move(self.route.recover)}"
+        if result.get("returncode") == _MACHINE_GONE_EXIT:
+            with self._moving:
+                note = self._move_if_gone() or self._moved_since(meant_for)
+                result["output"] = f"{result.get('output', '')}\n{note}"
         else:
             self.route.ran()
         return result
 
-    @staticmethod
-    def _not_run(note: str) -> dict:
-        return {"output": f"{note}\n[The command was not run. Run it again if it still applies.]", "returncode": _MACHINE_GONE_EXIT}
+    def _moved_since(self, route: FleetRoute) -> str:
+        """For a command sent side by side with the one that made the move: its folder is on the machine that was left."""
+        return "" if self.route is route else f"[You now work on another machine, in {self.route.cwd}.]"
+
+    def _move_if_gone(self) -> str:
+        return self._move(self.route.recover) if self.route.recover is not None and self.route.down() else ""
 
     def _move(self, find: Callable[[], tuple[FleetRoute, str] | None]) -> str:
         """Go on from another machine. The cut-off command is not repeated: only the subagent knows if it may be."""

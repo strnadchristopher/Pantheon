@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 _POLL_S = 2.0
 _SNAPSHOT_EVERY_S = 60.0
 _CHECK_IN_EVERY_S = 60.0  # the scheduler takes a place back after 15 minutes without a word
+_FINISH_S = 30.0  # the scheduler pauses this machine's jobs 60 s after it wants it back
 _SCRIPT_TIMEOUT_S = 300
 _PLACED = ("reserved", "running", "paused")
 
@@ -50,6 +51,9 @@ class RemoteStay:
         self._snapshotting = threading.Lock()
         self._resumed = resumed
         self._over = threading.Event()
+        self._leaving = False  # the placement is on another machine, the work still on this one
+        self._wanted_since: float | None = None
+        self._deciding = threading.Lock()
 
     # ── placement ──
 
@@ -106,7 +110,7 @@ class RemoteStay:
                 self._kept = remote_worktree.last_home(self.tree)
             cwd = remote_worktree.prepare(self.tree, self._run, start=self._kept)
         return FleetRoute(self._client, place.host, cwd, label=place.run, down=self._down, recover=self._recover,
-                          step_aside=self._step_aside, ran=self._ran)
+                          step_aside=self._step_aside, must_stop=self._must_stop, ran=self._ran)
 
     def _down(self) -> bool:
         """The scheduler gave this run up. A machine that is only away keeps its run, and the call keeps waiting."""
@@ -115,7 +119,10 @@ class RemoteStay:
 
     def _recover(self) -> tuple[FleetRoute, str]:
         """Another machine, from the last snapshot. Returns its route and what the subagent must know."""
-        self._place = self._elsewhere(self._wait_for_place())
+        place = self._elsewhere(self._wait_for_place())
+        if self._leaving:
+            self._pack_up()
+        self._place = place
         return self._go_on()
 
     def _elsewhere(self, place: Any) -> Any:
@@ -125,9 +132,15 @@ class RemoteStay:
             if self._cancelled():
                 raise PlacementCancelled("stopped while waiting for another machine")
             time.sleep(_POLL_S)
-            place = self._scheduler.move(self.id)
+            place = self._ask_to_move()
         if not self._scheduler.started(self.id):
             raise RuntimeError("the machine was taken back before work began there")
+        return place
+
+    def _ask_to_move(self) -> Any:
+        place = self._scheduler.move(self.id)
+        if place.host is not None and place.run != self._place.run:
+            self._leaving = True
         return place
 
     def _step_aside(self) -> tuple[FleetRoute, str] | None:
@@ -135,29 +148,40 @@ class RemoteStay:
         here until there is one or this one is free again."""
         if not self._scheduler.status(self.id).leave:
             return None
-        old = self._place
-        if self.tree is not None:
-            with self._snapshotting:
-                taken_at = time.time()
-                self._kept, self._kept_at = remote_worktree.snapshot(self.tree, self._run), taken_at
-        place = self._elsewhere(self._scheduler.move(self.id))
-        if place.run == old.run:
-            return None
-        with self._snapshotting:  # upkeep of the machine it leaves still runs under the old placement
-            self._clear_out(old)
-            self._place = place
-        return self._go_on()
+        self._elsewhere(self._ask_to_move())
+        return self._recover() if self._leaving else None
 
-    def _clear_out(self, old: Any) -> None:
-        """The scheduler no longer looks after what the old run left behind. All of its work is in the snapshot."""
-        try:
-            for job in ask_hub(self._client.jobs, open_only=True):
-                if job["label"] == old.run:
-                    ask_hub(self._client.cancel, job["id"])
-            if self.tree is not None:
-                remote_worktree.remove(self.tree, self._run)
-        except Exception as exc:  # health: allow BLE001 -- only disk space there is at stake
-            logger.warning("subagent %s: clearing its old machine failed: %s", self.id, exc)
+    def _must_stop(self) -> bool:
+        """Asked while a command runs. It gets half of the scheduler's grace to finish, and is only stopped once there
+        is another machine: without one it is paused and goes on later."""
+        with self._deciding:
+            if self._leaving:
+                return True
+            if not self._scheduler.status(self.id).leave:
+                self._wanted_since = None
+                return False
+            self._wanted_since = self._wanted_since or time.monotonic()
+            if time.monotonic() - self._wanted_since < _FINISH_S:
+                return False
+            place = self._ask_to_move()
+            return self._leaving and self._scheduler.started(self.id) and place.run != self._place.run
+
+    def _pack_up(self) -> None:
+        """Take the work from the machine it leaves. The placement has moved on already, so the scheduler no longer
+        pauses what runs here under the old label, nor looks after it."""
+        with self._snapshotting:
+            try:
+                for job in ask_hub(self._client.jobs, open_only=True):
+                    if job["label"] == self._place.run:
+                        ask_hub(self._client.cancel, job["id"])
+                        ask_hub(self._client.wait, job["id"], 10)
+                if self.tree is not None:
+                    taken_at = time.time()
+                    self._kept, self._kept_at = remote_worktree.snapshot(self.tree, self._run), taken_at
+                    remote_worktree.remove(self.tree, self._run)
+            except Exception as exc:  # health: allow BLE001 -- the subagent is told how old its files are
+                logger.warning("subagent %s: leaving its machine failed: %s", self.id, exc)
+        self._leaving, self._wanted_since = False, None
 
     def _go_on(self) -> tuple[FleetRoute, str]:
         route = self._settle_in()
