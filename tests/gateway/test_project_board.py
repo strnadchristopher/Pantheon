@@ -570,7 +570,11 @@ def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
         # Leave a durable claim and its user row as a hard kill would.
         lost = ledger.claim(epoch=previous.epoch, session_id=sid)
         assert lost.admission_id == first['admission_id']
-        seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'})
+        # A command with no recorded result is not safe to run again, so recovery leaves it for review.
+        seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'},
+                      {'role': 'assistant', 'content': '', 'tool_calls': [
+                          {'id': 'push', 'type': 'function',
+                           'function': {'name': 'terminal', 'arguments': '{"command": "git push"}'}}]})
         await env['owner'].close()
         # A cold owner reopens the same durable data with a fresh adapter registry.
         restarted = _runner(env['store'])
