@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-link, store, tool, ui, watcher, windows = (
-    import_module(f'plugins.compute-scheduler.{name}') for name in ('link', 'store', 'tool', 'ui', 'watcher', 'windows'))
+link, opening, store, tool, ui, watcher, windows = (
+    import_module(f'plugins.compute-scheduler.{name}') for name in ('link', 'opening', 'store', 'tool', 'ui', 'watcher', 'windows'))
 TZ = 'America/Chicago'
 HOURS = 'Sun-Fri 02:00-16:00'
 
@@ -257,7 +257,7 @@ def test_a_timed_opening_outranks_the_weekly_hours_then_expires(db, far):
     watcher.tick(db, until + 1, far)
     assert store.override(db, 'archie', until + 1) is None
     assert state(db, fits)[0] == 'queued' and far.runs[f'{fits}-1']['reason'] == 'stopped'
-    assert watcher.availability(db, host, until + 1) == 'Closed to agents until Tue Dec 29, 2:00 AM'
+    assert opening.availability(db, host, until + 1) == 'Closed to agents until Tue Dec 29, 2:00 AM'
 
 
 def test_an_opening_that_meets_the_weekly_hours_is_one_span(db):
@@ -272,7 +272,7 @@ def test_open_until_further_notice_holds_across_reopening_until_it_is_ended(db, 
         host = store.host(again, 'archie')
         later = at(28, 19) + 30 * 86400
         assert store.free(again, host, later)[0].start <= later
-        assert watcher.availability(again, host, later) == 'Open to agents until further notice'
+        assert opening.availability(again, host, later) == 'Open to agents until further notice'
         store.end_override(again, 'archie')
         assert store.free(again, host, at(28, 19))[0].start == at(29, 2)
 

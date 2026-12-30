@@ -26,6 +26,7 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 PRODUCER = 'compute'
 TICK_SECONDS = 30
+SWEEP_SECONDS = 5  # how soon placed work notices that a person sat down or a computer went away
 CLIMB_SECONDS = 20 * 60
 _LEVELS = ('owner', 'manager', 'main')
 # "Not right now": the chat is there, so the notice waits for it instead of climbing past it.
@@ -181,9 +182,9 @@ def _queue(authority):
 
 
 async def _watch(authority):
-    path = _queue(authority)
+    path, ticked = _queue(authority), time.monotonic()
     while True:
-        await asyncio.sleep(TICK_SECONDS)
+        await asyncio.sleep(SWEEP_SECONDS)
         if authority.retiring or getattr(authority, 'retired', False):
             return
         if owner_for_home(authority_persistence(authority).scope.profile_dir) is None:  # still starting
@@ -192,6 +193,10 @@ async def _watch(authority):
             continue
         try:
             async with async_owner_scope(authority):
+                await asyncio.to_thread(_plugin('placement').sweep)
+                if time.monotonic() - ticked < TICK_SECONDS:
+                    continue
+                ticked = time.monotonic()
                 await asyncio.to_thread(_tick, time.time())
                 await deliver(authority, time.time())
                 await asyncio.to_thread(refresh, authority)
