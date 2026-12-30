@@ -83,6 +83,12 @@ async def test_agent_traffic_and_the_persons_chat_read_as_two_views_of_one_sessi
         # An older client reads everything, as before.
         every = await rpc(env.viewer, 'session.transcript', session_id=home)
         assert len(said(every['rows'])) == 6
+        # Either view may leave reasoning out; a row reads back by its id alone.
+        seed_messages(env.store, home, {'role': 'assistant', 'content': 'Noted', 'reasoning': 'Agents only'})
+        lazy = (await view(env, home, 'conclave', reasoning='omit'))['rows'][-1]
+        assert lazy['has_reasoning'] and 'reasoning' not in lazy
+        read = await rpc(env.viewer, 'session.reasoning', session_id=home, row_id=lazy['row_id'])
+        assert read['reasoning'] == 'Agents only'
 
 
 @pytest.mark.asyncio

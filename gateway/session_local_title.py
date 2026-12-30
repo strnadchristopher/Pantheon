@@ -6,6 +6,7 @@ applies the classic CLI rule (``hermes_cli.main._resolve_session_by_name_or_id``
 """
 from __future__ import annotations
 
+from persistence.conversation.sessions import TitleSource
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -86,11 +87,16 @@ def validate_title(title):
     return cleaned
 
 
-def title_new_session(authority, ref, title):
-    """User-provenance title on a just-created local session (auto-titling never overwrites it).
+def title_new_session(authority, ref, title, *, by_agent=False):
+    """Title a just-created local session: the user's own, or (``by_agent``) one an agent typed, which only
+    the user's outranks. Auto-titling overwrites neither.
     A concurrent creator that won the unique title is a conflict, not a silent orphan."""
     from gateway.session_persistence import authority_persistence
     try:
-        authority_persistence(authority).sessions.set_title(ref.session_id, title)
+        sessions = authority_persistence(authority).sessions
+        if by_agent:
+            sessions.set_auto_title(ref.session_id, title, source=TitleSource.AGENT)
+        else:
+            sessions.set_title(ref.session_id, title)
     except ValueError:
         raise AuthorityRefusal('admission_conflict') from None

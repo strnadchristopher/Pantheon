@@ -33,7 +33,7 @@ _SETTLE_WAIT = 2
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
     'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
-    'complete': {'needs_you'},
+    'complete': {'needs_you', 'running'},
 }
 
 
@@ -268,8 +268,8 @@ async def _act(connection, request):
                 raise AuthorityRefusal('session_busy')
             return await asyncio.to_thread(_merge, authority, row, request)
     if action == 'complete':
-        # Mark done: the person read the result and there is nothing left to do. It holds until
-        # they send this chat something new.
+        # Mark done: the person, or the manager for them, read the result and there is nothing left to do.
+        # It holds until this chat is sent something new. Idle work nobody called complete is In Progress.
         if ref and authority._handle(ref).execution_state == 'running':
             raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
         seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
