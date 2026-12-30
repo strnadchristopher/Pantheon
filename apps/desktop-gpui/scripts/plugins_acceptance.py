@@ -71,7 +71,7 @@ def plugins_journey(window, out, log):
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
     quiet_board(window, log, "blocks")
-    # Keep the 320px tile floor while exercising three side-by-side tiles.
+    # Keep the 320px tile floor while exercising side-by-side tiles.
     window.runner.contract["viewports"]["plugins-three"] = [1600, 900]
     window.resize("plugins-three")
     window.ids.key("Return", "Control_L", "Alt_L")
@@ -83,9 +83,7 @@ def plugins_journey(window, out, log):
     window.wait(lambda f: f["state"]["session"] == "fixture-seed", "fixture tile did not regain focus")
     window.click("layout-grid")
     window.wait(lambda f: f["state"]["layout"] == "grid", "grid layout did not restore")
-    window.ids.key("Tab", "Control_L", "Shift_L")
-    window.state(session=None)
-    window.ids.key("w", "Control_L", "Alt_L")
+    # Opening the stored chat replaced the lone empty tile, so it is the only one left.
     window.state(session="fixture-seed", tabs=1)
     window.resize("wide")
 
