@@ -33,6 +33,7 @@ What is not resumed, by design:
 * a person's Stop (it interrupts with a different cause, and is recorded durably in case the
   process dies before the stop settles), and any session whose queue a Stop held;
 * unattended work (cron, webhooks, automations): nobody asked for a continuation;
+* a hosted room's dispatch: the room driver owns its recovery;
 * a continuation that was itself restart-interrupted ``MAX_ATTEMPTS`` times (a crash loop), and an intent
   older than the auto-continue freshness window.
 
@@ -115,6 +116,10 @@ def is_chat_wake(row) -> bool:
 
 def _continues(row, forced) -> bool:
     from gateway.session_unattended_unknown import is_unattended
+    # A hosted room's dispatch is recovered by its room driver (Retry / Discard). A continuation here
+    # would run unseen by the room, beside the driver's own attempt.
+    if str(row.get('request_id') or '').startswith('hosted:'):
+        return False
     return not is_unattended(row) or (forced and is_chat_wake(row))
 
 
