@@ -16,13 +16,13 @@ from typing import Any
 import uuid
 
 from agent.subagents import remote_worktree
-from terminal_backends.fleet import FleetRoute, ask_hub, bind, end_background, forget, unbind
+from terminal_backends.fleet import FleetRoute, ask_hub, background_groups, bind, end_background, forget, unbind
 
 logger = logging.getLogger(__name__)
 
 _POLL_S = 2.0
 _SNAPSHOT_EVERY_S = 60.0
-_CHECK_IN_EVERY_S = 60.0  # the scheduler takes a place back after 15 minutes without a word
+_CHECK_IN_EVERY_S = 5.0  # often enough to freeze background processes before the scheduler's 60 s are over
 _FINISH_S = 30.0  # the scheduler pauses this machine's jobs 60 s after it wants it back
 _SCRIPT_TIMEOUT_S = 300
 _PLACED = ("reserved", "running", "paused")
@@ -51,9 +51,13 @@ class RemoteStay:
         self._snapshotting = threading.Lock()
         self._resumed = resumed
         self._over = threading.Event()
+        self._ending = threading.Event()  # no move begins any more
+        self._arriving = threading.Lock()  # held while the work goes from one machine to the next
         self._leaving = False  # the placement is on another machine, the work still on this one
         self._wanted_since: float | None = None
         self._deciding = threading.Lock()
+        self._frozen: set[int] = set()  # background process groups stopped while this machine is wanted
+        self._freezing = threading.Lock()
 
     # ── placement ──
 
@@ -78,17 +82,43 @@ class RemoteStay:
                          daemon=True).start()
 
     def _check_in(self) -> None:
-        """A subagent can think for longer than the scheduler waits for a sign of its owner."""
+        """A subagent can think for longer than the scheduler waits for a sign of its owner, or while its machine is
+        wanted for something else."""
+        wanted_since = None
         while not self._over.wait(_CHECK_IN_EVERY_S):
             try:
-                self._scheduler.status(self.id)
+                wanted = self._scheduler.status(self.id).leave or self._leaving
+                wanted_since = (wanted_since or time.monotonic()) if wanted else None
+                self._freeze_background(wanted_since is not None and time.monotonic() - wanted_since >= _FINISH_S)
             except Exception as exc:  # health: allow BLE001 -- one missed check-in is harmless; the next one follows
                 logger.warning("subagent %s: checking in with the scheduler failed: %s", self.id, exc)
+
+    def _freeze_background(self, wanted: bool) -> None:
+        """The scheduler pauses the helper's jobs only, and a background process is none. Stop them while this machine
+        is *wanted*, those that began since the last look too, and let them go on afterwards."""
+        with self._freezing:
+            if self._place.ssh is None or self._over.is_set():
+                return
+            groups = background_groups(self._place.run)
+            self._frozen &= groups
+            change = groups - self._frozen if wanted else self._frozen
+            if not change:
+                return
+            listed = " ".join(f"-{group}" for group in sorted(change))
+            # Without a label: the scheduler must not pause the very job that stops the others.
+            self._run(f"kill -{'STOP' if wanted else 'CONT'} -- {listed} 2>/dev/null; true", label="")
+            self._frozen = groups if wanted else set()
+
+    def _end_background(self, run: Callable[[str], str] | None) -> None:
+        with self._freezing:
+            end_background(self._place.run, run)
+            self._frozen = set()
 
     def _wait_for_place(self) -> Any:
         place = self._scheduler.request({
             "id": self.id, "kind": "agent", "title": self._title[:120], "owner": self._owner, "repeat_safe": True})
         while True:
+            self._refuse_when_ending()
             if self._cancelled():
                 self._scheduler.release(self.id, "stopped")
                 raise PlacementCancelled("stopped while waiting for a machine")
@@ -117,22 +147,29 @@ class RemoteStay:
         now = self._scheduler.status(self.id)
         return now.state not in _PLACED or now.run != self._place.run
 
+    def _refuse_when_ending(self) -> None:
+        """A late command, or the poller of a background process, must not take a place nobody would give back."""
+        if self._ending.is_set():
+            raise PlacementCancelled("this subagent has ended")
+
     def _recover(self) -> tuple[FleetRoute, str]:
         """Another machine, from the last snapshot. Returns its route and what the subagent must know."""
-        if self._over.is_set():  # a late command must not take a place nobody would give back
-            raise PlacementCancelled("this subagent has ended")
+        self._refuse_when_ending()  # asking alone would place it anew
         place = self._elsewhere(self._wait_for_place())
-        if self._leaving:
-            self._pack_up()
-        else:
-            end_background(self._place.run, None)
-        self._place = place
-        return self._go_on()
+        with self._arriving:
+            self._refuse_when_ending()
+            if self._leaving:
+                self._pack_up()
+            else:
+                self._end_background(None)
+            self._place = place
+            return self._go_on()
 
     def _elsewhere(self, place: Any) -> Any:
         """Wait until the placement is on a machine it may stay on. This host cannot take over: the tools are bound to
         another one."""
         while place.state not in _PLACED or place.leave or place.ssh is None:
+            self._refuse_when_ending()
             if self._cancelled():
                 raise PlacementCancelled("stopped while waiting for another machine")
             time.sleep(_POLL_S)
@@ -174,7 +211,7 @@ class RemoteStay:
         """Take the work from the machine it leaves. The placement has moved on already, so the scheduler no longer
         pauses what runs here under the old label, nor looks after it."""
         with self._snapshotting:
-            end_background(self._place.run, self._run)
+            self._end_background(self._run)
             try:
                 for job in ask_hub(self._client.jobs, open_only=True):
                     if job["label"] == self._place.run:
@@ -212,11 +249,11 @@ class RemoteStay:
 
     # ── work ──
 
-    def _run(self, script: str) -> str:
+    def _run(self, script: str, label: str | None = None) -> str:
         """Bash on the machine, for the worktree's own upkeep."""
         job = uuid.uuid4().hex
         ask_hub(self._client.start, self._place.host, ["bash", "-c", script], job=job, timeout=_SCRIPT_TIMEOUT_S,
-                label=self._place.run)
+                label=self._place.run if label is None else label)
         deadline = time.monotonic() + _SCRIPT_TIMEOUT_S + 60
         while not (now := ask_hub(self._client.wait, job, 5))["final"]:
             if time.monotonic() > deadline or (not now["host_connected"] and self._down()):
@@ -251,10 +288,13 @@ class RemoteStay:
         """Bring the work home and give the place back. Returns what the asking agent is told about its branch."""
         if self._place is None:
             return None
+        self._ending.set()
+        with self._arriving:
+            pass  # a move under way is finished first: only then is it known which machine has the work
         try:
             if self._place.ssh is None:
                 return None
-            end_background(self._place.run, self._run)
+            self._end_background(self._run)
             if self.tree is None:
                 return None
             with self._snapshotting:  # a snapshot under way reads the tree this is about to remove

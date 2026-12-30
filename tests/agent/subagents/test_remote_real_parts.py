@@ -234,6 +234,62 @@ def test_a_background_process_does_not_stay_on_the_machine_that_is_left(fleet, s
     assert process_registry.get(session).exited
 
 
+def test_a_wanted_machine_is_cleared_of_background_processes_while_the_subagent_only_thinks(fleet, stay, monkeypatch):
+    from terminal_backends.process_registry import process_registry
+    monkeypatch.setattr(remote, '_FINISH_S', 1.0)
+    session, pid = background(fleet)
+    for name in NAMES:
+        fleet.close(name)
+    wait_until(lambda: psutil.Process(pid).status() == psutil.STATUS_STOPPED, timeout=40)
+    with store.opened() as db:
+        # Only its own: with another one free, the next look at the process would move the work there.
+        store.set_override(db, stay._place.host, 0, available=True, until=None, who='test', words='open')
+    wait_until(lambda: psutil.Process(pid).status() != psutil.STATUS_STOPPED, timeout=40)
+    assert not process_registry.get(session).exited
+
+
+def test_a_frozen_background_process_ends_at_the_first_request(fleet, stay, monkeypatch):
+    from terminal_backends import fleet as backend
+    monkeypatch.setattr(remote, '_FINISH_S', 1.0)
+    _, pid = background(fleet)
+    for name in NAMES:
+        fleet.close(name)
+    wait_until(lambda: psutil.Process(pid).status() == psutil.STATUS_STOPPED, timeout=40)
+    scripts = []
+    # Its last step is taken out, so only a process that heard the request to end is gone.
+    backend.end_background(stay._place.run, lambda script: scripts.append(script) or stay._run(
+        script.replace('kill -KILL', ': kill -KILL'), label=''))
+    assert scripts
+    wait_until(lambda: not psutil.pid_exists(pid), timeout=20)
+
+
+def test_an_end_during_a_move_still_brings_the_work_home(fleet, stay, monkeypatch):
+    """The poller of a background process moves the work too, so a move can be under way when the subagent ends."""
+    from terminal_backends import fleet as backend
+    shell('echo more >> a.txt && git -c user.name=t -c user.email=t@t commit -qam work')
+    arriving, go_on = threading.Event(), threading.Event()
+    prepare = remote_worktree.prepare
+
+    def slowly(*args, **given):
+        arriving.set()
+        go_on.wait(60)
+        return prepare(*args, **given)
+    monkeypatch.setattr(remote_worktree, 'prepare', slowly)
+    fleet.close(stay._place.host)
+    said = {}
+    mover = threading.Thread(target=shell, args=('true',))
+    ender = threading.Thread(target=lambda: said.update(home=stay.end()))
+    mover.start()
+    assert arriving.wait(60)
+    ender.start()
+    ender.join(3)
+    go_on.set()
+    mover.join(90)
+    ender.join(90)
+    assert git(stay.repo, 'show', f"{said['home']['branch']}:a.txt") == 'base\nmore'
+    assert not backend._routes
+
+
 def test_an_ended_subagent_leaves_no_process_and_takes_no_new_place(fleet, stay):
     from terminal_backends.process_registry import process_registry
     session, pid = background(fleet)
