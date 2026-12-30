@@ -3,7 +3,7 @@ import json
 from itertools import pairwise
 import time
 from parity_driver import apply_rect, require
-from transcript_acceptance import move_to, wheel, scroll_under_top
+from transcript_acceptance import move_to, open_stored, wheel, scroll_under_top
 
 
 def select(window, sid, single=True):
@@ -11,8 +11,7 @@ def select(window, sid, single=True):
         from shell_acceptance import reset_journey_chat
         reset_journey_chat(window)
     window.ids.move_in_client(window.window, 150, 400)
-    wheel(window, 100)
-    window.click('stored:' + sid)
+    open_stored(window, sid)
     window.wait(lambda f: f['state']['session'] == sid and not f['state']['refreshing'], 'transcript specimen did not hydrate')
     if single and window.read()['state']['tabs'] > 1:
         frame = window.wait(lambda f: len([k for k in f['anchors'] if k.startswith('tile-close-')]) == f['state']['tabs'], 'tile headers did not settle')

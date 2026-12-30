@@ -22,17 +22,21 @@ def wheel(window, count, up=True):
         time.sleep(.03)
 
 
-def open_polish(window):
+def open_stored(window, sid):
     """Chats made by earlier journeys can push the row under the status bar."""
-    wheel(window, 85)
+    wheel(window, 100)
     for _ in range(40):
         frame = window.read()
-        row = frame['anchors'].get('stored:transcript-polish')
+        row = frame['anchors'].get('stored:' + sid)
         if row and apply_rect(row)[3] <= window.runner.contract['viewports']['wide'][1] - 60:
             break
         wheel(window, 1, up=False)
         time.sleep(.1)
-    window.click('stored:transcript-polish')
+    window.click('stored:' + sid)
+
+
+def open_polish(window):
+    open_stored(window, 'transcript-polish')
 
 
 def scroll_under_top(window):
