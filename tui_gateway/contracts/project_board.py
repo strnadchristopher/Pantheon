@@ -36,7 +36,8 @@ class ProjectCard(Result):
     #: Who named the card's chat: ``user`` is a title the person typed, which nothing else overwrites. Null
     #: without a chat, or for a title from before titles kept their source.
     title_source: Literal['derived', 'llm', 'agent', 'user'] | None = None
-    #: The bigger goal the work serves. Cards with the same goal are listed under one heading.
+    #: The bigger goal the work serves. In Progress cards of one project with the same goal are listed
+    #: under one heading; the same text in another project is another goal.
     goal: str | None = None
     #: The agent who owns the card's thread, never part of ``title``; null on threads from before names.
     agent_name: str | None = None

@@ -251,9 +251,20 @@ pub struct Row {
     pub card: Option<CardRef>,
     #[serde(default)]
     pub waiting_on: Option<WaitKind>,
+    /// The bigger goal its card serves, shared with sibling threads.
+    #[serde(default)]
+    pub goal: Option<String>,
 }
 
 impl Row {
+    /// What the row says in the sidebar: what matters to the person, never the tool at work.
+    pub fn quiet_line(&self) -> &str {
+        match self.line_kind.as_str() {
+            "action" | "thinking" => "Working",
+            _ => &self.line,
+        }
+    }
+
     /// An agent's own ask (`ask:<id>`), not a prompt open in a chat: the main agent's chat has a card for it.
     pub fn is_person_ask(&self) -> bool {
         self.state == "needs_you"
