@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import real_pair_always_send
 import real_pair_boards
 import real_pair_conclave
 import real_pair_fleet
@@ -1308,6 +1309,11 @@ def delivery(j, check):
     if w.read()["state"]["session"] != sid:
         open_chat(w, sid)
     landed(w, sid, text, "app killed mid-send")
+
+
+@step
+def always_send(j, check):
+    real_pair_always_send.always_send(j, check, sys.modules[__name__])
 
 
 class Stillness:

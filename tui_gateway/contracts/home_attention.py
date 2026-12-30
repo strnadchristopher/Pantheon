@@ -16,6 +16,12 @@ from .base import Payload, Result
 from .common import ProfileParams, WaitingOn
 from .registry import canonical_method, event
 
+#: The feed's caps, which ``gateway/session_home_attention.py`` cuts to: one row past its cap fails the whole
+#: list. An ask, and the command it is about, is sent whole; every other line is one line.
+LINE_MAX = 240
+ASK_MAX = 4000
+CHOICE_MAX = 200
+
 
 class AttentionParams(ProfileParams):
     # The ``revision`` of the copy the client holds: an unchanged feed answers ``not_modified``.
@@ -24,7 +30,7 @@ class AttentionParams(ProfileParams):
 
 class AttentionChoice(Result):
     id: str
-    label: str = Field(max_length=120)
+    label: str = Field(max_length=CHOICE_MAX)
 
 
 class AttentionPullRequest(Result):
@@ -47,7 +53,7 @@ class AttentionAsk(Result):
     choices: list[AttentionChoice] = Field(max_length=8)
     prompt_id: str = ''
     execution_generation: int | None = None
-    command: str = Field(default='', max_length=160)
+    command: str = Field(default='', max_length=ASK_MAX)
     multi_select: bool = False
     free_text: bool = False
     pr: AttentionPullRequest | None = None
@@ -76,8 +82,9 @@ class AttentionRow(Result):
     kind: Literal['task', 'manager', 'thread', 'chat']
     state: Literal['needs_you', 'running', 'done']
     project_id: str | None
-    # Needs You: the ask; In Progress: the current step; Done: the outcome. One plain line.
-    line: str = Field(max_length=240)
+    # Needs You: the ask, whole (up to ``ASK_MAX``); In Progress: the current step; Done: the outcome, both
+    # one plain line (``LINE_MAX``).
+    line: str = Field(max_length=ASK_MAX)
     line_kind: Literal['status', 'ask', 'action', 'thinking', 'stalled', 'summary']
     # When the row entered its state (epoch seconds): elapsed time, and what a dismissal covers.
     since: float
@@ -85,6 +92,8 @@ class AttentionRow(Result):
     review: AttentionReview | None
     card: AttentionCard | None
     dismissible: bool
+    # The card's stored goal: rows that share one sit under one heading. Null for work that stands alone.
+    goal: str | None = Field(default=None, max_length=60)
     # Needs You only: what kind of wait it is; null for finished work to read or merge.
     waiting_on: WaitingOn | None = None
 

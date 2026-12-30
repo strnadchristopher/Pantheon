@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from agent.secret_scope import serves_routed_profile
 from terminal_backends.device import build_device_environment
+from terminal_backends.fleet import build_fleet_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
 from terminal_backends.local import LocalEnvironment as _LocalEnvironment
 from terminal_backends.managed_modal import ManagedModalEnvironment as _ManagedModalEnvironment
@@ -282,19 +283,24 @@ def _build_device_env(*, cwd, timeout, task_id, **_):
     return build_device_environment(cwd=cwd, timeout=timeout, task_id=task_id)
 
 
+def _build_fleet_env(*, cwd, timeout, task_id, **_):
+    return build_fleet_environment(cwd=cwd, timeout=timeout, task_id=task_id)
+
+
 # Built-in backend -> builder. Anything else is looked up in the plugin registry.
 _ENV_BUILDERS = {"local": _build_local_env, "docker": _build_docker_env, "modal": _build_modal_env,
                  "daytona": _build_daytona_env, "vercel_sandbox": _build_vercel_env,
-                 "ssh": _build_ssh_env, "device": _build_device_env}
+                 "ssh": _build_ssh_env, "device": _build_device_env,
+                 "fleet": _build_fleet_env}
 
 # Backends a task is BOUND to by its ``env_type`` override, never chosen by ``terminal.backend``:
-# ``device`` (the user's computer, ``tools.user_device``). Its task must never fall back to the
-# configured backend, which would run a command meant for the user's computer on this machine.
-_BOUND_ENV_TYPES = frozenset({"device"})
+# ``device`` (the user's computer, ``tools.user_device``) and ``fleet`` (the machine a subagent was placed
+# on). Such a task must never fall back to the configured backend, which would run its command on this machine.
+_BOUND_ENV_TYPES = frozenset({"device", "fleet"})
 
 
 def bound_env_type(overrides: dict[str, Any]) -> Optional[str]:
-    """The bound backend a task's overrides name (``device``), else None."""
+    """The bound backend a task's overrides name (``device``, ``fleet``), else None."""
     bound = overrides.get("env_type")
     return bound if bound in _BOUND_ENV_TYPES else None
 

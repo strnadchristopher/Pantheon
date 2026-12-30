@@ -1485,8 +1485,8 @@ class MessageRepository(Protocol):
         """For each display row of ``shown_ids`` (rows of the lineage ``segment_ids``), in id order, the stored rows that can hold a compaction handoff: the row itself when it can, and every earlier stored copy of its message (same ``message_uid``) that can. A row can hold one when it is a user or assistant row flagged as a summary or whose text holds a compaction marker; the caller confirms each. Rows without candidates are absent."""
         ...
 
-    def transcript_handoffs_shown_before(self, session_id: SessionId, before: int, handoffs: Sequence[tuple[Optional[str], JsonValue]]) -> tuple[TranscriptRow, ...]:
-        """The stored copies of ``handoffs`` (``(message_uid or None, content)``; a uid-less one matched by its stored content) that a row of the segment's display set at a slot below ``before`` holds, as ``transcript_handoff_rows`` finds them: the row itself or an earlier copy of its message, the row being its slot's chosen display row. In id order."""
+    def transcript_handoffs_shown_before(self, session_id: SessionId, before: int, handoffs: Sequence[tuple[Optional[str], JsonValue, float]]) -> tuple[TranscriptRow, ...]:
+        """The stored copies of ``handoffs`` (``(message_uid or None, content, timestamp)``, every copy of a message sharing its timestamp; a uid-less one matched by its stored content) that a row of the segment's display set at a slot below ``before`` holds, as ``transcript_handoff_rows`` finds them: the row itself or an earlier copy of its message, the row being its slot's chosen display row. In id order."""
         ...
 
     def transcript_tool_calls_before(self, segment_ids: Sequence[SessionId], before_id: MessageId, *, limit: int = 16) -> tuple[tuple[Optional[str], Optional[str]], ...]:

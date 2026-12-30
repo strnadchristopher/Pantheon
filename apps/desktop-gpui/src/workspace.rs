@@ -180,6 +180,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::chat_files::ReadImage;
+use hermes_desktop_gpui::drafts::ATTACHED_ONLY;
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
@@ -247,9 +248,6 @@ pub enum Theme {
     Light,
     Dark,
 }
-
-/// The text of a message that is only attachments.
-const ATTACHED_ONLY: &str = "[User attached files]";
 
 /// A clipboard image attached to the composer; uploaded with the prompt.
 pub struct PastedImage {
@@ -654,6 +652,8 @@ pub struct Workspace {
     file_viewer: file_viewer::State,
     /// Lowercase skill names `complete.slash` has offered; `/name` sends expand through them.
     pub(super) known_skills: BTreeSet<String>,
+    /// `watch_outbox` is running.
+    pub(super) outbox_watched: bool,
     /// Built-in and plugin slash commands `complete.slash` has named (not skills).
     pub(super) known_commands: BTreeSet<String>,
     /// Which registry commands the `/` list offers on desktop.
@@ -875,6 +875,7 @@ impl Workspace {
             sidebar: true,
             file_viewer: file_viewer::State::new(cx),
             known_skills: BTreeSet::new(),
+            outbox_watched: false,
             known_commands: BTreeSet::new(),
             slash_gate: slash::Gate::default(),
             overlay_surface: OverlaySurface::Hidden,
@@ -1510,7 +1511,7 @@ The quick brown fox jumps over the lazy dog.
                         send.acknowledge();
                     }
                     if !spoken {
-                        tile.in_home_view(audience, |tile| tile.images.clear());
+                        tile.in_home_view(audience, |tile| tile.clear_sent_images());
                     }
                     tile.animated_from = tile.messages.len();
                     tile.flush_transcript_activity();
@@ -2534,7 +2535,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn click_send(&mut self, cx: &mut Context<Self>) {
-        if self.can_send() {
+        if self.can_accept_tile(self.tile()) {
             self.send_tile(self.active, false, cx);
         }
         cx.notify();
@@ -2551,6 +2552,19 @@ The quick brown fox jumps over the lazy dog.
         self.can_send_tile(self.tile())
     }
 
+    /// Whether Send takes the message, now or into the outbox. A tile that cannot send yet
+    /// (attaching, creating, an unanswered send, Home still opening) holds it; it never refuses.
+    pub fn can_accept_tile(&self, tile: &Tile) -> bool {
+        self.can_send_tile(tile) || self.can_hold(tile)
+    }
+
+    /// An edit of an earlier message rewinds the chat, so it cannot wait behind other sends.
+    fn can_hold(&self, tile: &Tile) -> bool {
+        self.chat_overlay().is_none()
+            && tile.child_session.is_none()
+            && tile.editing_message.is_none()
+    }
+
     fn can_queue_offline(&self, tile: &Tile) -> bool {
         self.opened_chat
             && matches!(self.boot, Boot::Offline | Boot::Reconnecting)
@@ -2558,6 +2572,7 @@ The quick brown fox jumps over the lazy dog.
             && tile.creating.is_none()
     }
 
+    /// Whether a message can go to the gateway this moment. Send itself asks `can_accept_tile`.
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
         if tile.model_confirm.is_some()
             || tile.model_rollback.is_some()
@@ -2655,7 +2670,7 @@ The quick brown fox jumps over the lazy dog.
             }
         } else if self.run_builtin_command(self.active, window, cx) {
             // `/new`, `/model` and the gateway's own commands never become a message.
-        } else if self.can_send() {
+        } else if self.can_accept_tile(self.tile()) {
             self.send_tile(self.active, false, cx);
         }
         cx.notify();
@@ -2665,8 +2680,12 @@ The quick brown fox jumps over the lazy dog.
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
-        if self.can_queue_offline(tile) && tile.editing_message.is_none() {
-            self.enqueue_offline(key, cx);
+        if tile.editing_message.is_none()
+            && (self.can_queue_offline(tile) || !self.can_send_tile(tile))
+        {
+            if self.can_hold(tile) {
+                self.hold_message(key, cx);
+            }
             return;
         }
         let draft = tile.draft.read(cx);
@@ -2766,10 +2785,13 @@ The quick brown fox jumps over the lazy dog.
             .collect::<Vec<_>>();
         let shown_text = hermes_desktop_gpui::session_ref::append(&text, &references);
         // A retried message is back on the composer as its words and chips.
-        let on_composer = hermes_desktop_gpui::session_ref::append(
-            &tile.composer_draft(audience).read(cx).text,
-            &references,
-        ) == shown_text;
+        let waited = tile.sending_held_skill();
+        let running = tile.running;
+        let on_composer = !waited
+            && hermes_desktop_gpui::session_ref::append(
+                &tile.composer_draft(audience).read(cx).text,
+                &references,
+            ) == shown_text;
         let submitted_text = hermes_desktop_gpui::session_ref::append(
             expanded.as_deref().unwrap_or(&text),
             &references,
@@ -2812,7 +2834,8 @@ The quick brown fox jumps over the lazy dog.
                     typed_style: (typed && self.has_capability(WRITING_STYLE_CAPABILITY))
                         .then_some(true),
                     attachments,
-                    queued: None,
+                    // Behind a running turn a held message waits its turn; it never interrupts.
+                    queued: (waited && running).then_some(true),
                     enhance: self.enhance_flag(),
                     voice: None,
                 },
@@ -2821,7 +2844,9 @@ The quick brown fox jumps over the lazy dog.
         ) && let Some(tile) = self.tile_mut(key)
         {
             tile.in_home_view(audience, |tile| {
-                tile.images.clear();
+                if !waited {
+                    tile.clear_sent_images();
+                }
                 tile.draft.update(cx, |editor, cx| {
                     if on_composer && !editor.is_composing() {
                         editor.last_sent = editor.text.clone();

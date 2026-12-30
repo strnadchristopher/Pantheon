@@ -64,10 +64,19 @@ def test_finished_children_are_read_from_the_store(receipt):
     # before the rotation is part of its transcript, as session.resume shows a compressed chat.
     done = receipt['sa-1-done']
     assert done['child_session_id'] == 'done-child-2' and not done['running'], done
-    assert _texts(done) == [('user', 'done goal'), ('user', 'done summary'), ('assistant', 'done final')]
+    assert _texts(done) == [('user', 'done goal'), ('assistant', 'done early'), ('user', 'done summary'), ('assistant', 'done final')]
     nested = receipt['sa-0-nested']
     assert nested['child_session_id'] == 'nested-child', nested
     assert _texts(nested) == [('user', 'nested goal'), ('assistant', 'nested final')]
+
+
+def test_a_childs_reasoning_is_read_back_only_through_that_child(receipt):
+    assert 'Child thinking' not in json.dumps(receipt['lazy']), receipt['lazy']
+    assert [m['text'] for m in receipt['lazy']['rows'] if m.get('has_reasoning')] == ['done early']
+    read = receipt['reasoning']
+    assert read.pop('own')['reasoning'] == 'Child thinking'
+    assert {name: reply['message'] for name, reply in read.items()} == dict.fromkeys(
+        ('sibling', 'no_child', 'delegator', 'unknown'), 'not_found'), read
 
 
 def test_children_of_other_conversations_are_never_served(receipt):

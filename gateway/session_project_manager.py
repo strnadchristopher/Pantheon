@@ -82,7 +82,7 @@ def board_snapshot(cards):
         at = card.get('moved_at') or card.get('created_at')
         entry = {'card': short_line(card['id'], 160), 'title': short_line(card['title'], 80),
                  'status': card['status'], 'age': max(0, at_now - at) if at else None}
-        for key, limit in (('session_id', 160), ('agent_name', 40), ('activity', 120), ('detail', 160)):
+        for key, limit in (('session_id', 160), ('agent_name', 40), ('goal', 60), ('activity', 120), ('detail', 160)):
             if value := card.get(key):
                 entry[_SNAPSHOT_KEYS.get(key, key)] = short_line(value, limit)
         if pr := card.get('pr'):

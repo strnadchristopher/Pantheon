@@ -287,7 +287,8 @@ async def test_agents_know_their_names_and_the_manager_knows_its_agents(tmp_path
 
         env.runner._handle_message = model
         await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='launch', text='Start the work')
-        await async_wait_until(lambda: heard, what='the thread ran')
+        # The thread can run before the call that started it has returned.
+        await async_wait_until(lambda: heard and launches, what='the thread ran and its launch returned')
         launch, = launches
         sid, agent = launch['session_id'], launch['agent_name']
         assert agent and agent != boss

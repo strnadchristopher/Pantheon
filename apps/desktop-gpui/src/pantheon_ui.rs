@@ -490,7 +490,7 @@ impl Workspace {
         self.open_menu(sid, page, position, window, cx);
     }
 
-    /// The row a deleted chat leaves behind while Undo is still possible.
+    /// The row above the chat list while a deleted chat can still be brought back.
     pub(crate) fn undo_row(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.pantheon.deleting.as_ref()?;
         let focus = self.pantheon.undo_focus.clone()?;

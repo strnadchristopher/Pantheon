@@ -806,6 +806,27 @@ directory, on docker/ssh/modal backends, or if worktree creation fails, the
 setting degrades silently to today's shared-workspace behavior — never an
 error.
 
+## Remote Tools
+
+Set `delegation.remote_tools: true` to have the compute scheduler pick a machine
+for each child. The child's commands, file tools and `execute_code` then run
+there. Its model loop and every login stay on this host, and the agent never
+names a machine.
+
+- In a git repo with at least one commit, the child works in its own worktree on
+  that machine, made from the parent's `HEAD`. Uncommitted changes do not travel.
+- When it finishes, its commits come back as `hermes-subagent/subagent-<id>`.
+  The result's `worktree` field names the `branch` and `commit`, and
+  `uncommitted` names a ref holding anything it left uncommitted.
+- Outside a git repo it gets an empty directory, whose files are not brought back.
+- If the connection drops, a running command keeps going and its output catches up.
+- If the machine dies, the child moves to another one with the last snapshot of
+  its files, taken at most once a minute. A command that was cut off is reported
+  to the child, never run again on its own.
+- With no machine free, the child waits for one.
+
+If the scheduler picks this host, the child runs here as usual.
+
 ## Delegation vs execute_code
 
 | Factor | delegate_task | execute_code |

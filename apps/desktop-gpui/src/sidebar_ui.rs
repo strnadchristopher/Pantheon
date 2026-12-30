@@ -249,7 +249,9 @@ impl Workspace {
                 .child(self.routines_navigation(palette, cx))
                 .child(self.artifacts_navigation(palette, cx))
                 .children(self.fleet_navigation(palette, cx))
-                .children(self.projects_menu(palette, cx)),
+                .children(self.projects_menu(palette, cx))
+                // Above the list, not in it: scrolled chats must not carry Undo out of sight.
+                .children(self.undo_row(palette, cx)),
         )
         .child(
             column()

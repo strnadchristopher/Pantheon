@@ -937,7 +937,6 @@ impl Workspace {
                     view.title.clone(),
                 )
             }));
-            rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
             ordered.sort_by_key(|(_, view, _)| !view.pinned);

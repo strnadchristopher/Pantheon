@@ -139,6 +139,7 @@ impl Workspace {
                     delivery: OutboxDelivery::Queued,
                     audience,
                     files,
+                    skill: false,
                 });
             }
             tile.draft.update(cx, |editor, cx| {
@@ -412,6 +413,12 @@ impl Tile {
         self.images
             .iter()
             .filter(|image| !self.held_files().any(|id| id == image.id))
+    }
+
+    /// The sent message's files are done; those a held message still waits for stay.
+    pub(super) fn clear_sent_images(&mut self) {
+        let held: Vec<_> = self.held_files().collect();
+        self.images.retain(|image| held.contains(&image.id));
     }
 
     /// The files on the composer: a sent message's file comes back only when it needs the person.
