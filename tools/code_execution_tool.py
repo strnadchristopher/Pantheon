@@ -434,7 +434,7 @@ def _get_or_create_env(task_id: str):
     """``(env, env_type)`` — the environment the terminal/file tools share for *task_id*, created on
     first use (same double-checked per-task lock pattern as file_tools._get_file_ops)."""
     from terminal_backends.backends import (_container_config_from_config, _create_environment,
-                                              _local_config_from_config, _ssh_config_from_config)
+                                              _local_config_from_config, _ssh_config_from_config, task_env_type)
     from tools.terminal_tool import (
         _active_environments, _env_lock, _get_env_config, _last_activity,
         _start_cleanup_thread, _creation_locks, _creation_locks_lock, _task_env_overrides,
@@ -450,16 +450,16 @@ def _get_or_create_env(task_id: str):
         return env
     env = _cached()
     if env is not None:
-        return env, _get_env_config()["env_type"]
+        return env, task_env_type(_get_env_config(), _task_env_overrides.get(effective_task_id, {}))
     with _creation_locks_lock:
         task_lock = _creation_locks.setdefault(effective_task_id, threading.Lock())
     with task_lock:
         env = _cached()
         if env is not None:
-            return env, _get_env_config()["env_type"]
+            return env, task_env_type(_get_env_config(), _task_env_overrides.get(effective_task_id, {}))
         config = _get_env_config()
-        env_type = config["env_type"]
         overrides = _task_env_overrides.get(effective_task_id, {})
+        env_type = task_env_type(config, overrides)
         container_config = None
         if _is_container_backend(env_type):
             # Shared shaper: execute_code's own key subset dropped docker_extra_args / docker_forward_env /
@@ -790,9 +790,10 @@ def execute_code(
         from tools.code_execution_lifecycle import lifecycle_guard_rejection
         if (_rejection := lifecycle_guard_rejection(code)) is not None:
             return tool_error(_rejection)
-    from tools.terminal_tool import _get_env_config, _docker_has_host_access
+    from terminal_backends.backends import task_env_type
+    from tools.terminal_tool import _get_env_config, _docker_has_host_access, resolve_task_overrides
     _env_config = _get_env_config()
-    env_type = _env_config["env_type"]
+    env_type = task_env_type(_env_config, resolve_task_overrides(task_id))
     # Arbitrary Python never passes through terminal()/DANGEROUS_PATTERNS, so guard the whole
     # script before either dispatch path spawns it — in this (tool-executor) thread, which holds
     # the session context. A Docker sandbox with host bind mounts gets no container fast-path.
