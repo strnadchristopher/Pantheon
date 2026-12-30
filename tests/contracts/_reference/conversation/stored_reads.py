@@ -153,9 +153,9 @@ class StoredReadsMixin(MessageBase):
                 found[MessageId(shown)] = tuple(r.as_transcript_row(s) for s, r in held)
         return found
 
-    def transcript_handoffs_shown_before(self, session_id: SessionId, before: int, handoffs: Sequence[tuple[Optional[str], JsonValue]]) -> tuple[TranscriptRow, ...]:
-        uids = {uid for uid, _ in handoffs if uid}
-        contents = [content for uid, content in handoffs if not uid and isinstance(content, (str, list, dict))]
+    def transcript_handoffs_shown_before(self, session_id: SessionId, before: int, handoffs: Sequence[tuple[Optional[str], JsonValue, float]]) -> tuple[TranscriptRow, ...]:
+        uids = {uid for uid, _, _ in handoffs if uid}
+        contents = [content for uid, content, _ in handoffs if not uid and isinstance(content, (str, list, dict))]
         pairs = rows_of(self._backend, self._backend.scope, [str(session_id)])
         chosen = {pair[1].id: slot for slot, pair in display_slots(pairs)}
         out = []

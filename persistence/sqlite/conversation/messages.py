@@ -922,7 +922,7 @@ class SQLiteMessageRepository:
             found = stored_reads.transcript_handoff_rows(holder, [int(i) for i in shown_ids], [str(s) for s in segment_ids])
         return {MessageId(shown): tuple(_transcript_row(row) for row in rows) for shown, rows in found.items()}
 
-    def transcript_handoffs_shown_before(self, session_id: SessionId, before: int, handoffs: Sequence[tuple[Optional[str], JsonValue]]) -> tuple[TranscriptRow, ...]:
+    def transcript_handoffs_shown_before(self, session_id: SessionId, before: int, handoffs: Sequence[tuple[Optional[str], JsonValue, float]]) -> tuple[TranscriptRow, ...]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             rows = stored_reads.transcript_handoffs_shown_before(holder, session_id, before, handoffs)
