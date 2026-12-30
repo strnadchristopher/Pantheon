@@ -65,16 +65,6 @@ def spans(hours, tz, now):
     return [span for span in merged if span.end > now]
 
 
-def overridden(free, now, *, available, until):
-    """``free`` with the person's override laid over it: open or closed from now ``until`` then, None for no end."""
-    last = now + HORIZON_DAYS * 86400 if until is None else until
-    if not available:
-        return [] if until is None else [Span(max(span.start, last), span.end) for span in free if span.end > last]
-    joined = [span for span in free if span.start <= last]
-    opened = Span(min([now, *(span.start for span in joined)]), max([last, *(span.end for span in joined)]))
-    return [opened, *(span for span in free if span.start > last)]
-
-
 class Plan(NamedTuple):
     fits: bool           # in the current free span, or in the next one when the host is not free now
     at: float | None     # the earliest start that fits; None when no span in the horizon does
