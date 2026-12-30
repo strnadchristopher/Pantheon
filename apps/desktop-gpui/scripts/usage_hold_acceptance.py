@@ -141,7 +141,10 @@ def journey(window, out, log):
     window.wait(lambda f: submitted() == before + 1 and not f["state"]["running"], "kept messages blocked a new one")
     require(waiting() == 2, "the new message took the kept ones with it")
     window.click("outbox-send/0")
-    window.wait(lambda f: submitted() == before + 2 and not f["state"]["running"], "Send did not send the kept message")
+    # The reply moves the row that is left: press Edit once it has arrived.
+    window.wait(lambda f: ["assistant", "Fixture reply: kept message one"] in [list(m[:2]) for m in f["state"]["messages"]]
+                and not f["state"]["running"], "Send did not send the kept message")
+    require(submitted() == before + 2, "Send sent more than the kept message")
     window.click("outbox-edit/0")
     window.state(draft="kept message two")
     require(waiting() == 0 and submitted() == before + 2, "Edit did not only take the message back")
