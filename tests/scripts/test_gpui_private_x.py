@@ -15,11 +15,15 @@ MACHINE = ["bwrap", "--die-with-parent", "--dev-bind", "/", "/", "--unshare-net"
 
 
 def _bwrap_works() -> bool:
+    # private-x sandboxes inside the test's sandbox. Ubuntu's AppArmor allows the outer one and
+    # refuses the inner, so the probe has to nest too.
     return bool(shutil.which("bwrap")) and subprocess.run(
-        [*MACHINE, "true"], capture_output=True, timeout=20, check=False).returncode == 0
+        [*MACHINE, "bwrap", "--dev-bind", "/", "/", "--unshare-net", "true"],
+        capture_output=True, timeout=20, check=False).returncode == 0
 
 
-needs_bwrap = pytest.mark.skipif(not _bwrap_works(), reason="needs bubblewrap and user namespaces")
+needs_bwrap = pytest.mark.skipif(
+    not _bwrap_works(), reason="needs bubblewrap able to create nested user namespaces")
 
 # A desktop on :1 with no lock file: the state in which Gamescope took over a real one.
 DESKTOP = """

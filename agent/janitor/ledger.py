@@ -15,7 +15,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from agent.janitor.policy import Entry, Kind
@@ -60,7 +60,9 @@ class SandboxLog:
 class Snapshot:
     device: int
     inode: int
-    modified: float
+    # Age evidence only: it counts access times, so merely reading a file (as Git does while checking it)
+    # moves it. ``fingerprint`` says whether the resource changed.
+    modified: float = field(compare=False)
     bytes: int
     fingerprint: str
 
