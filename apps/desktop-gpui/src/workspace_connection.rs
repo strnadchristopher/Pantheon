@@ -23,6 +23,7 @@ impl Workspace {
         self.notices.disconnect();
         self.results.disconnect();
         self.artifacts.disconnect();
+        self.fleet.disconnect();
         self.avatars.disconnect();
         self.screen.disconnect(cx);
         self.system.disconnect();
@@ -168,6 +169,7 @@ impl Workspace {
         self.notices.disconnect();
         self.results.disconnect();
         self.artifacts.disconnect();
+        self.fleet.disconnect();
         self.avatars.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
@@ -502,6 +504,8 @@ impl Workspace {
                     | Operation::Workflow(..)
                     | Operation::Routines(_)
                     | Operation::Results
+                    | Operation::Fleet
+                    | Operation::FleetControl(_)
                     | Operation::Artifacts(_)
                     | Operation::ArtifactPicture(_)
                     | Operation::Pets(_)
@@ -682,6 +686,8 @@ impl Workspace {
                         | Operation::Routines(..)
                         | Operation::Files(..)
                         | Operation::Results
+                        | Operation::Fleet
+                        | Operation::FleetControl(_)
                         | Operation::Artifacts(_)
                         | Operation::ArtifactPicture(_)
                         | Operation::Pets(_)

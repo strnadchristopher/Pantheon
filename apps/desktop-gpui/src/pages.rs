@@ -11,11 +11,13 @@ pub enum Page {
     Artifacts,
     /// The days and what came of them, reached from Artifacts.
     Results,
+    /// The computers agents work on.
+    Fleet,
     Agents,
 }
 
 impl Page {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Capabilities,
         Self::Connections,
         Self::Machines,
@@ -23,6 +25,7 @@ impl Page {
         Self::Routines,
         Self::Artifacts,
         Self::Results,
+        Self::Fleet,
         Self::Agents,
     ];
     pub fn id(self) -> &'static str {
@@ -34,12 +37,16 @@ impl Page {
             Self::Routines => "routines",
             Self::Artifacts => "artifacts",
             Self::Results => "results",
+            Self::Fleet => "fleet",
             Self::Agents => "agents",
         }
     }
     /// Laid beside the sidebar on the sessions' own surface, instead of over the window.
     pub fn replaces_sessions(self) -> bool {
-        matches!(self, Self::Routines | Self::Artifacts | Self::Results)
+        matches!(
+            self,
+            Self::Routines | Self::Artifacts | Self::Results | Self::Fleet
+        )
     }
     pub fn index(self) -> usize {
         Self::ALL
@@ -56,6 +63,7 @@ impl Page {
             Self::Routines => "Jobs",
             Self::Artifacts => "Artifacts",
             Self::Results => "Daily recap",
+            Self::Fleet => "Fleet",
             Self::Agents => "Agents",
         }
     }
@@ -68,6 +76,7 @@ impl Page {
             Self::Routines => "clock",
             Self::Artifacts => "image",
             Self::Results => "circle-check",
+            Self::Fleet => "monitor",
             Self::Agents => "agent",
         }
     }

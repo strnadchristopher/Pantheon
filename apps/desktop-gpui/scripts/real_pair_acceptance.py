@@ -29,6 +29,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import real_pair_boards
 import real_pair_conclave
+import real_pair_fleet
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
@@ -1907,6 +1908,12 @@ def artifacts(j, check):
                                                   and "page" not in f["anchors"]) is not None,
           [w.read()["state"]["session"], threads])
     b.set_control("model.json", {})
+
+
+@step
+def fleet(j, check):
+    """The Fleet page: every state, pause and resume, what waits, and no page on a gateway without it."""
+    real_pair_fleet.fleet(j, check, sys.modules[__name__])
 
 
 def main(binary, out):

@@ -248,6 +248,7 @@ impl Workspace {
                 .children(self.home_sidebar(palette, cx))
                 .child(self.routines_navigation(palette, cx))
                 .child(self.artifacts_navigation(palette, cx))
+                .children(self.fleet_navigation(palette, cx))
                 .children(self.projects_menu(palette, cx)),
         )
         .child(

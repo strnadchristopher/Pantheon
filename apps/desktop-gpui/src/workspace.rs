@@ -55,6 +55,8 @@ pub(crate) mod credentials_ui;
 mod dictation;
 #[path = "file_viewer.rs"]
 mod file_viewer;
+#[path = "fleet_ui.rs"]
+mod fleet_ui;
 #[path = "workspace_history.rs"]
 pub(crate) mod history;
 #[path = "home.rs"]
@@ -508,6 +510,9 @@ enum Operation {
     Workflow(u64, WorkflowRead),
     Routines(routine_hub::Request),
     Results,
+    Fleet,
+    /// A pause or resume of this computer.
+    FleetControl(String),
     Artifacts(u64),
     /// The picture on this artifact's card.
     ArtifactPicture(String),
@@ -746,6 +751,7 @@ pub struct Workspace {
     routines: routine_hub::Hub,
     job_chat: routine_chat::Chat,
     results: results_ui::ResultsPage,
+    fleet: fleet_ui::FleetPage,
     artifacts: artifacts_ui::ArtifactsPage,
     pub(crate) avatars: avatar_picker_ui::AvatarPicker,
     home: home::Home,
@@ -920,6 +926,7 @@ impl Workspace {
             routines: routine_hub::Hub::new(cx),
             job_chat: routine_chat::Chat::default(),
             results: Default::default(),
+            fleet: Default::default(),
             artifacts: artifacts_ui::ArtifactsPage::new(cx),
             avatars: avatar_picker_ui::AvatarPicker::new(cx),
             home: home::Home::default(),

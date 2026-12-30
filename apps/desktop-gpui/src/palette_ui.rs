@@ -75,6 +75,9 @@ const fn page(page: Page) -> Option<Command> {
     Some(Open(Overlay::Page(page)))
 }
 
+/// Listed only while the gateway has a fleet to show.
+const FLEET: Option<Command> = page(Page::Fleet);
+
 type Row = (&'static str, Option<Command>);
 const GROUPS: &[(&str, &[Row])] = &[
     (
@@ -91,6 +94,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Artifacts", page(Page::Artifacts)),
             ("Daily recap", page(Page::Results)),
             ("Jobs", page(Page::Routines)),
+            ("Fleet", FLEET),
             ("Agents", page(Page::Agents)),
             ("Spawn tree", None),
             ("Memory Graph", None),
@@ -218,6 +222,7 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("New chat", Some(New)),
             ("Settings", Some(APPEARANCE)),
             ("Jobs", Some(Open(Overlay::Page(Page::Routines)))),
+            ("Fleet", FLEET),
             ("Inbox", Some(Open(Overlay::Tray))),
             ("Approvals", Some(ApprovalSettings)),
             ("Check for updates", Some(UpdateSettings)),
@@ -317,6 +322,10 @@ impl Workspace {
             .collect()
     }
 
+    fn palette_lists(&self, label: &str, query: &str) -> bool {
+        matches(label, query) && (label != Page::Fleet.title() || self.fleet_supported())
+    }
+
     fn palette_query(&self, cx: &App) -> String {
         self.palette.input.read(cx).text.trim().to_lowercase()
     }
@@ -356,7 +365,7 @@ impl Workspace {
         let commands = groups()
             .iter()
             .flat_map(|(_, rows)| rows.iter())
-            .filter(|(label, _)| matches(label, query))
+            .filter(|(label, _)| self.palette_lists(label, query))
             .filter_map(|(_, command)| command.map(Target::Run));
         let sessions =
             self.palette_sessions(query)
@@ -429,7 +438,7 @@ impl Workspace {
         for &(group, entries) in groups() {
             let entries: Vec<_> = entries
                 .iter()
-                .filter(|(label, _)| matches(label, &query))
+                .filter(|(label, _)| self.palette_lists(label, &query))
                 .collect();
             if entries.is_empty() {
                 continue;
