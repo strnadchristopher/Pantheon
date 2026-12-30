@@ -318,7 +318,7 @@ class Window:
         self.observe = self.private / "observed.json"
         self.gate = self.private / "release"
         self.observe.unlink(missing_ok=True)
-        env = {**os.environ, "LC_ALL": "C.UTF-8", "TZ": "UTC", "HERMES_GPUI_PARITY_FIXTURE": "1",
+        env = {**os.environ, "LC_ALL": "C.UTF-8", "TZ": "UTC", "HERMES_GPUI_PARITY_FIXTURE": "1", "RUST_BACKTRACE": "1",
                "HERMES_GPUI_STREAM_GATE": str(self.gate) if gate else ""}
         self.failure_gate = self.private / "startup-failure"
         if boot_error:

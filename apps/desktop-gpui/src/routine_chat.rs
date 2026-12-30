@@ -264,7 +264,7 @@ impl Workspace {
         if self.active == shown.key {
             self.activity_open = None;
             self.end_voice(None);
-            if self.tile_ref(shown.before).is_some() {
+            if self.has_tab(shown.before) {
                 self.active = shown.before;
             }
         }

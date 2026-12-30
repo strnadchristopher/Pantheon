@@ -1,6 +1,6 @@
 ---
 name: project-board
-description: "Coordinate threads and manage a Pantheon project board from the Project Manager or main agent."
+description: "Use when managing a project board. Coordinates its threads."
 version: 0.1.0
 author: Christopher Strnad, Pantheon
 license: MIT

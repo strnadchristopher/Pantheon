@@ -130,6 +130,7 @@ def journey(window, out, log):
         hold.unlink(missing_ok=True)
     window.state(effortSaving=False, draft="Send after the model is saved")
     window.ids.key("Return")
+    window.state(draft="")
     settled()
     require(sum(call["method"] == "prompt.submit" for call in calls()) == submits + 1, "the kept draft did not send once")
     window.click("model-pill")
@@ -241,4 +242,10 @@ def journey(window, out, log):
     window.ids.key("Escape")
     window.state(draftFocused=True)
     window.resize("wide")
+    # A double click on a close button: the second press reaches a pane that is already gone.
+    tabs = window.read()["state"]["tabs"]
+    window.click(next(name for name in window.read()["anchors"] if name.startswith("tile-close-")))
+    window.ids.button(True, 1)
+    window.ids.button(False, 1)
+    window.wait(lambda f: 1 <= f["state"]["tabs"] < tabs, "closing a tile twice lost the window")
     reset_journey_chat(window)

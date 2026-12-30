@@ -90,8 +90,10 @@ def probe(tmp_path):
                 retry = await rpc(ws, 'prompt.submit', session_id=sessions[name], input_id=name,
                                   text='RECOVER_' + name.upper())
                 assert retry['result']['status'] == 'terminal', retry
-            unknown = await rpc(ws, 'session.resume', session_id=sessions['unknown'])
-            assert [p['status'] for p in unknown['result']['pending']] == ['unknown', 'queued'], unknown
+            # The turn died mid-stream: it resumes once, then its follower runs.
+            await terminal('follower')
+            resumed = await rpc(ws, 'session.resume', session_id=sessions['unknown'])
+            assert resumed['result']['pending'] == [], resumed
             # A rewritten profile_id no longer hashes to the session id: refused as corrupt.
             for name, reason in [('tampered', 'storage_unavailable'), ('fork', 'storage_unavailable')]:
                 refusal = await rpc(ws, 'session.resume', session_id=sessions[name])
@@ -138,21 +140,28 @@ def probe(tmp_path):
             with daemon(root, home, env, barrier=False) as (proc, desc):
                 pids.append(proc.pid); epochs.append(desc['authority_epoch'])
                 asyncio.run(recovered(desc))
-                assert db_rows() == {'warm-safe': 'terminal', 'warm-reset': 'terminal', 'started': 'unknown',
-                                     'follower': 'queued', 'reset': 'terminal', 'tampered': 'queued', 'fork': 'queued', 'safe': 'terminal'}
+                settled = db_rows()
+                assert [settled.pop(k) for k in list(settled) if k.startswith('restart-resume:')] == ['terminal'], settled
+                assert settled == {'warm-safe': 'terminal', 'warm-reset': 'terminal', 'started': 'terminal',
+                                   'follower': 'terminal', 'reset': 'terminal', 'tampered': 'queued', 'fork': 'queued', 'safe': 'terminal'}, settled
         assert all(route_targets[name] == targets[name] for name in ('safe', 'reset', 'unknown')), route_targets
         assert all(targets[name] != sessions[name] for name in ('safe', 'reset', 'unknown')), targets
         raw_texts = [next((m.get('content') for m in reversed(r['messages']) if m['role'] == 'user'), '') for r in peer.requests]
         # The production restart note may precede the newly admitted text; retain it in the receipt.
         texts = [text.rsplit('\n\n', 1)[-1] for text in raw_texts]
-        assert sorted(texts) == sorted(['WARM_HISTORY', 'RESET_OLD', 'BLOCK_STARTED', 'RECOVER_SAFE', 'RECOVER_RESET']), texts
+        # The continuation's note ends with the interrupted request, so BLOCK_STARTED appears twice: once
+        # as the original turn, once (marked) as its single continuation, ahead of the follower.
+        assert sorted(texts) == sorted(['WARM_HISTORY', 'RESET_OLD', 'BLOCK_STARTED', 'BLOCK_STARTED', 'NEVER_REPLAY',
+                                        'RECOVER_SAFE', 'RECOVER_RESET']), raw_texts
+        continued = [t for t in raw_texts if t.startswith('[System note:') and t.endswith('BLOCK_STARTED')]
+        assert len(continued) == 1 and raw_texts.index(continued[0]) < texts.index('NEVER_REPLAY'), raw_texts
         for name in ('safe', 'reset'):
             request = next(r for r in peer.requests if any(isinstance(m.get('content'), str) and m['content'].endswith('RECOVER_' + name.upper()) for m in r['messages']))
             assert request['model'] == params[name]['model'] and not request.get('tools')
             assert params[name]['cwd'] in json.dumps(request['messages']), request['messages']
         return {'pids': pids, 'epochs': epochs, 'logical_ids': sessions, 'physical_targets': targets,
                 'inference_texts': texts, 'raw_inference_texts': raw_texts, 'stable_receipts': True, 'policy_cwd_history_retained': True,
-                'unknown_not_replayed': True, 'tampered_and_fork_refused': True}
+                'lost_turn_resumed_once': True, 'tampered_and_fork_refused': True}
     finally:
         peer.release.set()
         peer.shutdown()

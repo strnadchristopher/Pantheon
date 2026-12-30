@@ -983,7 +983,8 @@ def test_timed_out_git_removal_is_audited_and_rechecked(checkout, monkeypatch):
 
     def expire_removal(args, **kwargs):
         if args[:2] == ["worktree", "remove"]:
-            kwargs["timeout"] = 0
+            # A real git with a tiny timeout can finish some of the deletion before it is killed.
+            raise subprocess.TimeoutExpired(["git", *args], 0)
         return run_git(args, **kwargs)
 
     with monkeypatch.context() as patch:

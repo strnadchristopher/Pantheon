@@ -88,7 +88,8 @@ def test_recovered_receipt_settles_the_departed_firers_execution_row(tmp_path, m
     import os
     import subprocess
     import sys
-    from cron import scheduler_authority, executions
+    from cron import delivery_queue, scheduler_authority, executions
+    monkeypatch.setattr(delivery_queue, 'DELIVERY_DB', tmp_path / 'deliveries.db')
     with jobs.use_cron_store(tmp_path / 'cron'):
         job = jobs.create_job(prompt='original', schedule='every 1h', deliver='local')
         authority, db = _owner(tmp_path, monkeypatch)
@@ -120,7 +121,11 @@ def test_recovered_receipt_settles_the_departed_firers_execution_row(tmp_path, m
         finally:
             db.close()
         settled = executions.get_execution(fire)
-        assert (settled['status'], settled['delivery_outcome']) == ('completed', 'suppressed')
+        # The result is owed to Home: one queued send under this fire's identity.
+        assert (settled['status'], settled['delivery_outcome']) == ('completed', 'queued')
+        assert delivery_queue.get_status(fire)['status'] == 'pending'
+        assert delivery_queue.claim_next()['content'] == 'answer'
+        assert delivery_queue.claim_next() is None
         assert executions.recover_interrupted_executions() == 0
         assert executions.get_execution(fire)['status'] == 'completed'
 
