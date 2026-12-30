@@ -6682,6 +6682,7 @@ export interface StoredTranscriptParams {
   order?: 'oldest' | 'latest'
   inline_images?: boolean
   view?: 'main' | 'conclave' | null
+  reasoning?: 'omit' | null
 }
 export interface StoredTranscriptResult {
   session_id: string
@@ -6714,7 +6715,18 @@ export interface StoredTranscriptRow {
   row_kind: 'message' | 'compaction'
   compacted_messages?: number | null
   truncated?: boolean | null
+  has_reasoning?: boolean | null
   [key: string]: unknown
+}
+export interface StoredReasoningParams {
+  profile?: string | null
+  session_id: string
+  subagent_id?: string | null
+  row_id: number
+}
+export interface StoredReasoningResult {
+  row_id: number
+  reasoning: string
 }
 /** Open: the plugin's handler owns every other key. ``session_id`` names the session the call acts in and passes that session's authorization first. */
 export interface PluginRpcParams {
@@ -8591,6 +8603,8 @@ export interface CanonicalRpcMethods {
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   /** Mark the session read now (its lineage's shared last_read_at watermark). */
   'session.read': { params: CanonicalSessionParams; result: SessionReadResult }
+  /** The readable reasoning of one `session.transcript` row (`row_id`), for a page read with `reasoning: 'omit'` (with that page's `subagent_id`). Never attaches the caller. Refusals: invalid_params, not_found (no such displayed row in this conversation or child), permission_denied, profile_mismatch. */
+  'session.reasoning': { params: StoredReasoningParams; result: StoredReasoningResult }
   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
   /** Put the session in a project (or none) by hand; automatic detection never overrides it. */
@@ -8721,6 +8735,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.poll_activity',
   'session.prune',
   'session.read',
+  'session.reasoning',
   'session.redirect',
   'session.resume',
   'session.set_project',

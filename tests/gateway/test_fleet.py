@@ -164,6 +164,22 @@ with open({str(copy)!r}, 'wb') as copy:
     assert (found['state'], found['code'], data == copy.read_bytes()) == ('exited', 0, True)
 
 
+def test_a_job_gets_what_its_caller_sent_and_no_secret_of_the_helper(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'the-helper-has-this')
+    monkeypatch.setenv('LC_TIME', 'C')
+    fleet = Fleet(tmp_path)
+    fleet.start_hub()
+    fleet.start_helper()
+    try:
+        fleet.up()
+        job = fleet.run('import json,os; print(json.dumps(dict(os.environ)))', env={'SENT': 'yes'})
+        env = json.loads(fleet.result(job)[1])
+    finally:
+        fleet.close()
+    assert 'OPENROUTER_API_KEY' not in env
+    assert (env['SENT'], env['PATH'], env['LC_TIME'], env['PANTHEON_JOB']) == ('yes', os.environ['PATH'], 'C', job)
+
+
 def test_a_job_ends_while_its_machine_is_away(fleet):
     job = fleet.run(COUNT)
     some_output(fleet, job)

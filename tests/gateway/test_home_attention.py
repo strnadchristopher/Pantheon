@@ -140,6 +140,33 @@ async def test_attention_groups_every_kind_of_session_by_state_then_project(tmp_
 
 
 @pytest.mark.asyncio
+async def test_every_group_lists_its_rows_newest_first(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        now = project_board.now()
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db:
+            second = projects_db.create_project(db, name='Atlas')
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+            for status in ('needs_you', 'running', 'done'):
+                for pid, name in ((env.pid, 'sample'), (second, 'atlas')):
+                    # Written out of order; the two ties go by key.
+                    for age, card in ((30, 'tie-b'), (90, 'old'), (30, 'tie-a'), (10, 'new')):
+                        _card(db, env, pid, f'{status}:{name}:{card}', status, detail='Report ready.', at=now - age)
+
+        result = await rpc(env.viewer, 'home.attention')
+        for group in result['groups']:
+            shown = [(project['name'], [row['card']['id'].rsplit(':', 1)[-1] for row in project['rows']])
+                     for project in group['projects']]
+            newest_first = ['new', 'tie-a', 'tie-b', 'old']
+            assert shown == [('Atlas', newest_first), ('Sample project', newest_first)], group['key']
+
+        # Over the cap, an old ask still outlives newer work.
+        monkeypatch.setattr(attention, 'ROWS_MAX', 9)
+        counts = {group['key']: group['count'] for group in (await rpc(env.viewer, 'home.attention'))['groups']}
+        assert counts == {'needs_you': 8, 'running': 1, 'done': 0}
+
+
+@pytest.mark.asyncio
 async def test_a_long_ask_reaches_the_person_whole_beside_every_other_row(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         _owner(monkeypatch, env)

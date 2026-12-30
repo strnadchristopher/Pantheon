@@ -455,7 +455,7 @@ impl Tile {
                 if self.submission.recovery().is_some() {
                     self.take_recovery();
                 }
-                self.images.clear();
+                self.clear_sent_images();
             }
         }
         self.turn_clock = TurnClock::default();

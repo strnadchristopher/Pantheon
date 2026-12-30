@@ -843,8 +843,15 @@ impl Workspace {
             {
                 "Attachment upload failed"
             }
-            OutboxDelivery::Queued if !entry.files.is_empty() => "Uploading attachments…",
-            OutboxDelivery::Queued => "Waiting for connection",
+            OutboxDelivery::Queued => hermes_desktop_gpui::drafts::held_status(
+                self.boot == Boot::Ready,
+                !entry.files.is_empty(),
+                tile.submission.recovery().is_some()
+                    || tile
+                        .optimistic
+                        .as_ref()
+                        .is_some_and(|send| send.needs_person()),
+            ),
             OutboxDelivery::Sending => "Sending…",
             OutboxDelivery::Sent => "Sent",
             OutboxDelivery::Failed {

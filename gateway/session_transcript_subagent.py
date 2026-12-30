@@ -21,14 +21,36 @@ def unavailable(session_id, subagent_id, running):
             'subagent_id': subagent_id, 'available': False, 'running': running, 'child_session_id': None}
 
 
-async def subagent_transcript(connection, ref, params, binding, held, limit, inline_images):
+def _authorized(connection, ref, params):
+    """The live parent session of a child read, once the caller may read it."""
     authority = connection.authority
     # Cold adoption belongs to session.resume, never a child poll.
     if ref.session_id not in authority.sessions:
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:read')
-    return await asyncio.to_thread(_read, authority, authority.sessions[ref.session_id], ref, binding, held,
-                                   limit, inline_images)
+    return authority.sessions[ref.session_id]
+
+
+async def subagent_transcript(connection, ref, params, binding, held, limit, inline_images, omit):
+    live = _authorized(connection, ref, params)
+    return await asyncio.to_thread(_read, connection.authority, live, ref, binding, held, limit, inline_images, omit)
+
+
+async def subagent_message(connection, ref, params, subagent_id, row_id):
+    """One displayed row of the child's own transcript segments, or None: never a row of its delegator."""
+    live, authority = _authorized(connection, ref, params), connection.authority
+
+    def read():
+        from gateway.session_authorities import owner_scope
+        with owner_scope(authority):
+            child, _running = _child(authority, live, ref, subagent_id)
+            if child is None:
+                return None
+            store = authority_persistence(authority)
+            rows = (store.messages.read_display_message(segment, row_id, include_lineage=False)
+                    for segment in store.lineage.delegated_child_lineage_ids(child))
+            return next((row for row in rows if row is not None), None)
+    return await asyncio.to_thread(read)
 
 
 def _child(authority, live, ref, subagent_id):
@@ -57,7 +79,7 @@ def _child(authority, live, ref, subagent_id):
     return stored_child_session(store, subagent_id, _compression_lineage(store, target)), record is not None
 
 
-def _read(authority, live, ref, binding, held, limit, inline_images):
+def _read(authority, live, ref, binding, held, limit, inline_images, omit):
     from gateway.session_authorities import owner_scope
     from gateway.session_stored_reads import read_transcript
 
@@ -68,6 +90,6 @@ def _read(authority, live, ref, binding, held, limit, inline_images):
             return unavailable(ref.session_id, subagent_id, running)
         store = authority_persistence(authority)
         page = read_transcript(store, child, store.lineage.delegated_child_lineage_ids(child), binding, held, limit,
-                               profile_home=authority.profile_id, inline_images=inline_images)
+                               profile_home=authority.profile_id, inline_images=inline_images, omit=omit)
     return {'session_id': ref.session_id, **page, 'subagent_id': subagent_id, 'available': True,
             'running': running, 'child_session_id': child}

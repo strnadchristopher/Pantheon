@@ -148,11 +148,11 @@ def set_appearance(window, appearance="Dark", glass=False):
     """Use the shell-owned controls for all lanes' look checks."""
     window.click("sidebar-settings")
     window.state(overlay="appearance")
-    window.click("appearance-" + appearance.lower())
+    click_setting(window, "appearance-" + appearance.lower())
     window.wait(lambda f: f["state"]["shell"]["appearance"] == appearance, "appearance did not update")
     time.sleep(.15)  # A warning row can disappear and move the transparency control.
     if window.read()["state"]["shell"]["transparent"] != glass:
-        window.click("setting-transparent")
+        click_setting(window, "setting-transparent")
     shell_look(window, appearance=appearance, transparent=glass)
     window.ids.key("Escape")
     window.ready()
@@ -405,13 +405,17 @@ def reset_journey_chat(window):
             window.click(button)
         else:
             window.ids.key("w", "Control_L", "Alt_L")
+        return button
 
     window.ready()
     while window.read()["state"]["tabs"] > 1:
         count = window.read()["state"]["tabs"]
         close()
         window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
-    close()
+    closed = close()
+    # A blank chat already reads as reset: wait for its replacement, or the next step
+    # takes the closed tile's button from the old frame.
+    window.wait(lambda frame: closed not in frame["anchors"], "the last journey tile was not replaced")
     window.state(session=None, draft="", fullscreen=None)
 
 

@@ -980,7 +980,6 @@ impl Workspace {
                     view.title.clone(),
                 )
             }));
-            rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
             ordered.sort_by_key(|(_, view, _)| !view.pinned);
@@ -1768,6 +1767,7 @@ impl Workspace {
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
                 Some(Overlay::Page(Page::Artifacts)) => self.artifacts_loaded(),
                 Some(Overlay::Page(Page::Results)) => self.results_loaded(),
+                Some(Overlay::Page(Page::Fleet)) => self.fleet_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});

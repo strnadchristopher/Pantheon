@@ -21,6 +21,10 @@ pub struct OptimisticSend {
     /// `Failed`, but only for now: it is sent again under the same id without the person.
     #[serde(default)]
     pub held: bool,
+    /// A `/skill` that waited in the outbox: always expanded, and it carries its own files. Those on
+    /// the composer belong to the next message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_skill: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -42,6 +46,7 @@ impl OptimisticSend {
             attachment_names: Vec::new(),
             phase: Phase::Preparing,
             held: false,
+            held_skill: false,
         }
     }
     pub fn in_flight(&self) -> bool {

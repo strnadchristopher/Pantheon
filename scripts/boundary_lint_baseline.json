@@ -9,7 +9,11 @@
     "plugins/browser/browser_use/provider.py tools.tool_backend_helpers.selection_error": 1,
     "plugins/browser/browserbase/provider.py plugins.browser._common.CloudBrowserProvider": 1,
     "plugins/browser/firecrawl/provider.py plugins.browser._common.CloudBrowserProvider": 1,
+    "plugins/compute-scheduler/placement.py gateway.fleet.client.FleetClient": 1,
+    "plugins/compute-scheduler/placement.py hermes_cli.sqlite_util.write_txn": 1,
+    "plugins/compute-scheduler/store.py hermes_cli.sqlite_util.add_column_if_missing": 1,
     "plugins/compute-scheduler/store.py hermes_cli.sqlite_util.open_db": 1,
+    "plugins/compute-scheduler/store.py hermes_cli.sqlite_util.write_txn": 1,
     "plugins/compute-scheduler/tool.py gateway.compute_watch.hold": 1,
     "plugins/compute-scheduler/tool.py gateway.compute_watch.lead_name": 1,
     "plugins/compute-scheduler/tool.py gateway.compute_watch.leads": 1,
@@ -658,6 +662,8 @@
     "plugins/web/xai/provider.py tools.interrupt.is_interrupted": 1
   },
   "core_to_module": {
+    "agent/subagents/remote.py plugins.compute-scheduler.placement": 1,
+    "gateway/compute_rpc.py plugins.compute-scheduler.fleet": 1,
     "gateway/outbound/senders.py plugins.platforms.matrix.adapter": 1,
     "gateway/platforms/api_server.py plugins.cron_providers.chronos.verify": 1,
     "gateway/session_a2a.py plugins.platforms.a2a.adapter": 1,

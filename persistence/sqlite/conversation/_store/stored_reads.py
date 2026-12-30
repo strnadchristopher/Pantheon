@@ -35,11 +35,15 @@ from persistence.sqlite.conversation._store.sql_common import (
 # Read in a fixed number of indexed lookups per call, never one per shown row: the shown rows by primary
 # key, then the copies of their uids, live ones on idx_messages_session_uid, archived or removed ones on
 # idx_messages_session_active, and (a legacy nullable column read before an open healed it) NULL ones;
-# ``active`` holds nothing else. Each copy is paired with the shown rows after it in Python.
+# ``active`` holds nothing else. A copy keeps its original's timestamp (``_transcript_durable_firsts`` relies on
+# the same), so the archived read seeks (session_id, active, timestamp): without it, every archived body of a
+# long conversation is read from disk to be compared by uid, seconds on a cold cache. Each copy is paired with
+# the shown rows after it in Python.
 _HANDOFF_ROW_SQL = (" g.role IN ('user', 'assistant') AND (g._compressed_summary = 1"
                     " OR instr(g.content, '[CONTEXT COMPACTION') > 0 OR instr(g.content, '[CONTEXT SUMMARY]') > 0)")
 _SHOWN_ROWS_SQL = (
-    "SELECT g.id AS _shown_id, g.message_uid AS _shown_uid, g.session_id IN (SELECT value FROM json_each(:segments))"
+    "SELECT g.id AS _shown_id, g.message_uid AS _shown_uid, g.timestamp AS _shown_at,"
+    " g.session_id IN (SELECT value FROM json_each(:segments))"
     " AND" + _HANDOFF_ROW_SQL + " AS _holds FROM messages g WHERE g.id IN (SELECT value FROM json_each(:shown))")
 # The full rows of the shown rows that can hold a handoff themselves; every other shown row is read for its
 # id, uid and flag only, so an ordinary page never loads its bodies (images, tool results) a second time.
@@ -48,14 +52,23 @@ _HANDOFF_COPIES_SQL = " UNION ALL ".join(
     f"SELECT g.* FROM messages g{index} WHERE g.session_id IN (SELECT value FROM json_each(:segments)) AND {active}"
     " AND g.message_uid IN (SELECT value FROM json_each(:uids)) AND g.id < :below AND" + _HANDOFF_ROW_SQL
     for index, active in ((' INDEXED BY idx_messages_session_uid', 'g.active = 1'),
-                          (' INDEXED BY idx_messages_session_active', 'g.active = 0'), ('', 'g.active IS NULL')))
+                          (' INDEXED BY idx_messages_session_active',
+                           'g.active = 0 AND g.timestamp IN (SELECT value FROM json_each(:stamps))'),
+                          ('', 'g.active IS NULL')))
 
 # The handoff rows (as ``transcript_handoff_rows`` finds them) that a shown row of :sid before slot :before holds:
-# driven from the matching handoff copies (by uid on idx_messages_session_uid; a legacy uid-less one by its
-# content), each joined to the rows that hold it, kept when one is its slot's chosen display row.
+# driven from the matching handoff copies, each joined to the rows that hold it, kept when one is its slot's
+# chosen display row. By uid (``_BY_UID``), copies and holders share the original's timestamp, so both sides seek
+# idx_messages_session; only a legacy uid-less handoff, matched by content, walks the segment (``_BY_CONTENT``).
+_BY_UID = (
+    "messages g INDEXED BY idx_messages_session JOIN messages w INDEXED BY idx_messages_session"
+    " ON w.session_id = g.session_id AND w.timestamp = g.timestamp AND w.message_uid = g.message_uid AND w.id >= g.id",
+    "g.timestamp IN (SELECT value FROM json_each(:stamps)) AND g.message_uid IN (SELECT value FROM json_each(:uids))")
+_BY_CONTENT = (
+    "messages g JOIN messages w ON w.id = g.id",
+    "(g.message_uid IS NULL OR g.message_uid = '') AND g.content IN (SELECT value FROM json_each(:contents))")
 _HANDOFF_SHOWN_BEFORE_SQL = (
-    "SELECT DISTINCT g.* FROM messages g JOIN messages w ON w.session_id = g.session_id AND (w.id = g.id OR ("
-    "g.message_uid IS NOT NULL AND g.message_uid <> '' AND w.message_uid = g.message_uid AND w.id > g.id))"
+    "SELECT DISTINCT g.* FROM {source}"
     " WHERE g.session_id = :sid AND g.role IN ('user', 'assistant') AND ({match})"
     " AND (g._compressed_summary = 1 OR instr(g.content, '[CONTEXT COMPACTION') > 0"
     " OR instr(g.content, '[CONTEXT SUMMARY]') > 0)"
@@ -175,6 +188,7 @@ def transcript_handoff_rows(holder: StoreHolder, shown_ids: list[int], segment_i
         uids = {row["_shown_uid"] for row in shown if row["_shown_uid"]}
         copies = conn.execute(_HANDOFF_COPIES_SQL, {
             "segments": segments, "uids": json.dumps(sorted(uids)),
+            "stamps": json.dumps(sorted({row["_shown_at"] for row in shown if row["_shown_uid"]})),
             "below": max(row["_shown_id"] for row in shown)}).fetchall() if uids else []
         holder_ids = sorted(int(row["_shown_id"]) for row in shown if row["_holds"])
         holders = {int(row["id"]): row for row in conn.execute(
@@ -193,26 +207,28 @@ def transcript_handoff_rows(holder: StoreHolder, shown_ids: list[int], segment_i
     return found
 
 
-def transcript_handoffs_shown_before(holder: StoreHolder, segment: str, before: int, handoffs: Iterable[tuple[Any, Any]]) -> list[dict[str, Any]]:
-    """The stored copies of *handoffs* (``(message_uid or None, content)``) that a row of *segment*'s display set
-    at a ``display_order`` below *before* holds (``transcript_handoff_rows``'s rule), decoded as it decodes them."""
+def transcript_handoffs_shown_before(holder: StoreHolder, segment: str, before: int,
+                                     handoffs: Iterable[tuple[Any, Any, Any]]) -> list[dict[str, Any]]:
+    """The stored copies of *handoffs* (``(message_uid or None, content, timestamp)``) that a row of *segment*'s
+    display set at a ``display_order`` below *before* holds (``transcript_handoff_rows``'s rule), decoded as it
+    decodes them."""
     handoffs = list(handoffs)
-    uids = sorted({uid for uid, _ in handoffs if uid})
+    uids = sorted({uid for uid, _, _ in handoffs if uid})
     # Structured (content-block) carriers are matched by their stored encoding, as strings are.
-    contents = sorted({_encode_content(content) for uid, content in handoffs
+    contents = sorted({_encode_content(content) for uid, content, _ in handoffs
                        if not uid and isinstance(content, (str, list, dict))})
-    match = [*(["g.message_uid IN (SELECT value FROM json_each(:uids))"] if uids else []),
-             *(["(g.message_uid IS NULL OR g.message_uid = '') AND g.content IN (SELECT value FROM json_each(:contents))"]
-               if contents else [])]
-    if not match:
-        return []
-    sql = _HANDOFF_SHOWN_BEFORE_SQL.format(match=" OR ".join(f"({part})" for part in match), visible=DISPLAY_VISIBLE_SQL,
-                                           later=not_a_later_tool_copy_sql("candidate"),
-                                           shown_first=display_copy_order_sql("candidate"))
+    params = {"sid": segment, "before": int(before), "uids": json.dumps(uids), "contents": json.dumps(contents),
+              "stamps": json.dumps(sorted({stamp for uid, _, stamp in handoffs if uid}))}
+    found: dict[int, Any] = {}
     with holder._read_ctx() as conn:
-        rows = conn.execute(sql, {"sid": segment, "before": int(before), "uids": json.dumps(uids),
-                                  "contents": json.dumps(contents)}).fetchall()
-    return [_row_to_message_dict(holder, row, warn_context="session.transcript", summary_flag=True) for row in rows]
+        for (source, match), wanted in ((_BY_UID, uids), (_BY_CONTENT, contents)):
+            if wanted:
+                sql = _HANDOFF_SHOWN_BEFORE_SQL.format(
+                    source=source, match=match, visible=DISPLAY_VISIBLE_SQL,
+                    later=not_a_later_tool_copy_sql("candidate"), shown_first=display_copy_order_sql("candidate"))
+                found.update((int(row["id"]), row) for row in conn.execute(sql, params))
+    return [_row_to_message_dict(holder, found[row_id], warn_context="session.transcript", summary_flag=True)
+            for row_id in sorted(found)]
 
 
 def transcript_segment_page(holder: StoreHolder, segment: str, *, latest: bool, after: Optional[tuple[int, int]],

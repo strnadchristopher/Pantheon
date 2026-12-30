@@ -513,6 +513,8 @@ class AuthorityConnection:
         handlers.update(onboarding_handlers(self))
         from gateway.session_stored_reads import handlers as stored_read_handlers
         handlers.update(stored_read_handlers(self))
+        from gateway.session_reasoning import handlers as reasoning_handlers
+        handlers.update(reasoning_handlers(self))
         from gateway.session_inbox import handlers as inbox_handlers
         handlers.update(inbox_handlers(self))
         from gateway import session_assist
@@ -838,6 +840,7 @@ class AuthorityConnection:
         from gateway.session_policy import CREATE_FIELDS, SURFACES
         from gateway.conclave import CAPABILITY as CONCLAVE
         from gateway.session_home_overview import CAPABILITY as HOME_OVERVIEW
+        from gateway.session_reasoning import CAPABILITY as LAZY_REASONING
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
                 'authority_epoch': self.authority.epoch,
@@ -847,7 +850,7 @@ class AuthorityConnection:
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
                                  'steer-attachments-v1', 'durable-steer-v1', 'native-live-voice-accounts-v1',
-                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW, CONCLAVE],
+                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW, CONCLAVE, LAZY_REASONING],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.

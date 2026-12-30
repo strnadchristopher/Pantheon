@@ -27,8 +27,10 @@ from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import real_pair_always_send
 import real_pair_boards
 import real_pair_conclave
+import real_pair_fleet
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
@@ -1309,6 +1311,11 @@ def delivery(j, check):
     landed(w, sid, text, "app killed mid-send")
 
 
+@step
+def always_send(j, check):
+    real_pair_always_send.always_send(j, check, sys.modules[__name__])
+
+
 class Stillness:
     """Every painted element's place, sampled while the connection breaks and comes back. A *move* is a
     frame in which something on screen before and after it changed place or size by 1 px or more."""
@@ -1907,6 +1914,12 @@ def artifacts(j, check):
                                                   and "page" not in f["anchors"]) is not None,
           [w.read()["state"]["session"], threads])
     b.set_control("model.json", {})
+
+
+@step
+def fleet(j, check):
+    """The Fleet page: every state, pause and resume, what waits, and no page on a gateway without it."""
+    real_pair_fleet.fleet(j, check, sys.modules[__name__])
 
 
 def main(binary, out):
