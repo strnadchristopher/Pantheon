@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -227,7 +228,8 @@ case " $SSH_ANSWERS " in *" $1 "*) echo "0.50 8";; *) exit 255;; esac
 """
 
 
-def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: str,
+                        scheduler: str = "") -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run `lane <command>` with `ssh` and `rsync` replaced, so no machine is contacted; return
     the run and the machines it asked, in order."""
     fakes = tmp_path / "fakes"
@@ -240,7 +242,16 @@ def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: s
     asked.write_text("", encoding="utf-8")
     env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"),
                PATH=f"{fakes}{os.pathsep}{os.environ['PATH']}", SSH_ASKED=str(asked), SSH_ANSWERS=answers)
-    env.pop("LANE_HOST", None)
+    for name in ("LANE_HOST", "LANE_PICKER", "LANE_WAIT"):
+        env.pop(name, None)
+    # The active release the lane asks for a place: a Python that gives the scripted answer.
+    runtime = tmp_path / "runtime"
+    python = runtime / "releases" / ("a" * 40) / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True, exist_ok=True)
+    (runtime / "active").write_text("a" * 40, encoding="utf-8")
+    python.write_text(f'#!/bin/sh\necho "$@" >>"{tmp_path}/scheduler-asked"\n{scheduler}\n', encoding="utf-8")
+    python.chmod(0o755)
+    env.update(PANTHEON_RUNTIME_ROOT=str(runtime), XDG_CONFIG_HOME=str(tmp_path / "config"))
     run = subprocess.run(["bash", str(SCRIPTS / "lane"), command], env=env, capture_output=True, text=True,
                          timeout=30, check=False)
     return run, asked.read_text(encoding="utf-8").split()
@@ -268,3 +279,39 @@ def test_lane_hosts_asks_every_machine_whatever_the_last_run_found(checkout: Pat
     assert hosts.returncode == 0, hosts.stderr
     assert "ideapad" in asked and "ideapad" in hosts.stdout and "picked:" in hosts.stdout
 
+
+def test_the_scheduler_picks_the_machine_and_no_other_is_asked(checkout: Path, tmp_path: Path):
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie ideapad",
+                                     'echo "waiting archie: 10 of 10 agents"; echo "placed haiku ideapad"')
+    assert run.returncode == 0, run.stderr
+    assert set(asked) == {"ideapad"}
+    assert "10 of 10 agents" in run.stderr
+    assert "gamescope" not in (tmp_path / "scheduler-asked").read_text(encoding="utf-8")
+
+
+def test_a_journey_asks_for_a_machine_that_can_run_one(checkout: Path, tmp_path: Path):
+    _lane_with_machines(checkout, tmp_path, "accept", "archie", 'echo "placed archie archie"')
+    assert "--feature gamescope" in (tmp_path / "scheduler-asked").read_text(encoding="utf-8")
+
+
+def test_no_machine_now_stops_the_lane_and_says_why(checkout: Path, tmp_path: Path):
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", 'echo "none archie: The user is on this computer"')
+    assert run.returncode == 2 and "The user is on this computer" in run.stderr
+    assert asked == [], "a closed machine is not used behind the scheduler's back"
+
+
+def test_the_place_is_held_until_the_lane_ends(checkout: Path, tmp_path: Path):
+    holder = f'''echo "placed archie archie"; lane=$PPID
+while kill -0 $lane 2>/dev/null; do sleep 0.1; done; echo free >"{tmp_path}/released"'''
+    run, _ = _lane_with_machines(checkout, tmp_path, "check", "archie", holder)
+    assert run.returncode == 0, run.stderr
+    end = time.monotonic() + 10
+    while not (tmp_path / "released").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert (tmp_path / "released").exists()
+
+
+def test_the_lane_picks_for_itself_when_the_scheduler_sees_no_machine(checkout: Path, tmp_path: Path):
+    for scheduler in ("echo unseen", "exit 1"):
+        run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", scheduler)
+        assert run.returncode == 0 and "archie" in asked, run.stderr

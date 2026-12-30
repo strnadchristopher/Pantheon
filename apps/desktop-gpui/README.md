@@ -15,7 +15,7 @@ gh pr create --base beta
 
 `scripts/quick-check` reads the diff since the branch left `beta` and runs `cargo check` for Rust, ruff for Python and oxlint for JS/TS. A diff that touches only library modules (what `src/lib.rs` declares) checks `--no-default-features --lib`, which needs no GUI headers, so it runs on Noah. Other Rust changes check locally when the host has the toolchain and the GUI headers, and through `scripts/lane check` on a build host when it does not. It prints only failures, as `path:line`.
 
-Run `lane verify` when the user asks for it, and at promotion into `main` (`scripts/promote-check`, see [the fork README](../../scripts/desktop-fork/README.md)). Hosts without the GUI libraries (Noah) never build GPUI locally: `scripts/lane` mirrors the worktree to the least-loaded build host in `scripts/build-hosts`.
+Run `lane verify` when the user asks for it, and at promotion into `main` (`scripts/promote-check`, see [the fork README](../../scripts/desktop-fork/README.md)). Hosts without the GUI libraries (Noah) never build GPUI locally: `scripts/lane` mirrors the worktree to the machine Pantheon's scheduler picks (without a scheduler, the least-loaded one in `scripts/build-hosts`).
 
 ```sh
 apps/desktop-gpui/scripts/lane verify --plan                 # which checks this diff needs

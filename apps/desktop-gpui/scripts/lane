@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build, test and UI-accept this worktree on the least-loaded machine that can prove it.
+# Build, test and UI-accept this worktree on a machine that can prove it.
 #
 #   lane verify [--plan] [--base REV]  read the diff since the target branch, run the checks it needs
 #                                  (--plan: just list them; a file with no recorded proof fails)
@@ -17,7 +17,11 @@
 # its sources and target dir), so its first check is an incremental one. Every lane compiles
 # at the same path inside a mount namespace, which is what lets cargo reuse the clone.
 #
-# Environment: LANE_HOST=archie pins the machine, LANE_TARGET=darwin-arm64 picks the platform
+# Pantheon's scheduler (plugins/compute-scheduler) picks the machine and counts the lane there until
+# it ends. While every machine is taken or closed the lane waits LANE_WAIT seconds (default 600), then
+# stops and says why. Where no scheduler answers, the least-loaded machine in build-hosts is used.
+#
+# Environment: LANE_HOST=archie pins the machine, LANE_PICKER=load skips the scheduler, LANE_TARGET=darwin-arm64 picks the platform
 # (default linux-x86_64; a result only counts for the platform it ran on),
 # LANE_PROFILE=release makes accept rebuild the release binary whole, exactly as it ships.
 #
@@ -59,10 +63,30 @@ PROBE
 # every run the whole connect timeout (4.0 s measured, against 0.06 s for the machine that
 # answers). `lane hosts` asks every machine, and so does a run that found none it could use.
 unanswered() { [ -n "$(find "$state/unanswered-$1" -mmin -5 2>/dev/null)" ]; }
+scheduled() { # sets host from the scheduler; fails when none answers
+  local word rest system=linux features=(--feature cargo)
+  [ "${LANE_PICKER:-}" != load ] || return 1
+  case "$target" in darwin-*) system=macos ;; esac
+  case " ${steps[*]-} " in *" accept"*|*" perf"*) features+=(--feature gamescope) ;; esac
+  # The holder keeps this lane's place until this shell is gone, so nothing has to give it back.
+  exec {answers}< <(exec bash "$scripts/../../../scripts/fork-runtime/pantheon" --module plugins.compute-scheduler.hold \
+    --title "lane $cmd: $lane" --os "$system" "${features[@]}" --cpu 8 --ram-gb 4 --disk-gb 10 \
+    --wait "${LANE_WAIT:-600}" </dev/null 2>/dev/null)
+  while read -r word rest <&"$answers"; do
+    case "$word" in
+      placed) host="${rest#* }" host_note="picked by the scheduler"; return 0 ;;
+      waiting) echo "lane: waiting for a machine ($rest)" >&2 ;;
+      none) echo "lane: no machine for this now ($rest)" >&2; exit 2 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
 pick_host() {
   host="${LANE_HOST:-}"
   local h t r best="" line later=()
   [ -n "$host" ] && return 0
+  scheduled && return 0
   consider() { # host -> updates best; remembers whether the machine answered
     r="$(probe "$1")"
     if [ -z "$r" ]; then touch "$state/unanswered-$1"; return 0; fi
