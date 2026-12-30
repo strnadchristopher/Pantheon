@@ -1,12 +1,8 @@
 use super::{Boot, Operation, OutboxDelivery, OutboxPrompt, Workspace};
 use gpui::Context;
 use hermes_desktop_gpui::{
-    drafts::BusySend,
     gateway::Reply,
-    wire::{
-        Message, OUTBOX_REPLAY_CAPABILITY, OutboxSubmit, Submit, SubmitReply,
-        WRITING_STYLE_CAPABILITY,
-    },
+    wire::{OUTBOX_REPLAY_CAPABILITY, OutboxSubmit, Submit, SubmitReply, WRITING_STYLE_CAPABILITY},
 };
 use uuid::Uuid;
 
@@ -394,21 +390,6 @@ impl Workspace {
         if !send.audience.is_main() && !scoped {
             return;
         }
-        if tile.session.is_none() && tile.stored.is_some() {
-            // The chat did not open, so open it again: the message belongs there, not in a new one.
-            if send.retry() {
-                send.hold_unsent();
-                tile.notice = None;
-                tile.sync_list_tail();
-                self.resume(key, cx);
-                cx.notify();
-            }
-            return;
-        }
-        if tile.running && send.waiting() && send.unsent {
-            self.queue_unsent(key, cx);
-            return;
-        }
         // The running turn may be this message's own: the same id gets its receipt, not a second turn.
         if tile.running && !send.waiting() {
             return;
@@ -431,43 +412,6 @@ impl Workspace {
         tile.sync_list_tail();
         tile.scroll_to_bottom();
         self.settle_composer_settings(key, true, cx);
-        cx.notify();
-    }
-
-    /// The chat turned out to be mid-reply when it connected. The message goes after that reply,
-    /// under the same id, rather than cutting it short.
-    fn queue_unsent(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(tile) = self.tile_mut(key) else {
-            return;
-        };
-        let Some(send) = tile.optimistic.take() else {
-            return;
-        };
-        let files = tile
-            .composer_images(send.audience)
-            .iter()
-            .map(|image| image.id)
-            .collect();
-        let mut message = Message::plain("user", send.text.clone());
-        message.display_kind = Some("composer_sending".into());
-        tile.push_view_message(send.audience, message);
-        tile.outbox.insert(
-            0,
-            OutboxPrompt {
-                id: send.id,
-                text: send.text,
-                typed: false,
-                attachments: send.attachments,
-                busy: Some(BusySend::Queue),
-                audience: send.audience,
-                files,
-                delivery: OutboxDelivery::Queued,
-            },
-        );
-        tile.sync_list_tail();
-        tile.scroll_to_bottom();
-        self.persist_workspace(cx);
-        self.drain_outbox(key, false, cx);
         cx.notify();
     }
 

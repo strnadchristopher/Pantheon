@@ -21,9 +21,6 @@ pub struct OptimisticSend {
     /// `Failed`, but only for now: it is sent again under the same id without the person.
     #[serde(default)]
     pub held: bool,
-    /// Written while the chat was still connecting: it has never left this window.
-    #[serde(default)]
-    pub unsent: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -45,7 +42,6 @@ impl OptimisticSend {
             attachment_names: Vec::new(),
             phase: Phase::Preparing,
             held: false,
-            unsent: false,
         }
     }
     pub fn in_flight(&self) -> bool {
@@ -67,11 +63,6 @@ impl OptimisticSend {
             self.held = true;
         }
     }
-    /// The chat is on screen but not connected yet. The message goes once it is.
-    pub fn hold_unsent(&mut self) {
-        self.hold();
-        self.unsent = self.held;
-    }
     pub fn waiting(&self) -> bool {
         self.held && matches!(self.phase, Phase::Failed { .. })
     }
@@ -81,7 +72,7 @@ impl OptimisticSend {
     }
     /// A send read back from disk. Files that were never uploaded died with the process.
     pub fn restore(&mut self) {
-        if (self.phase == Phase::Preparing || self.unsent)
+        if self.phase == Phase::Preparing
             && !self.attachment_names.is_empty()
             && self.attachments.is_empty()
         {
@@ -94,7 +85,6 @@ impl OptimisticSend {
         if matches!(self.phase, Phase::Failed { .. }) {
             self.phase = Phase::Preparing;
             self.held = false;
-            self.unsent = false;
             true
         } else {
             false
@@ -118,8 +108,7 @@ impl OptimisticSend {
         &mut self,
         messages: impl Iterator<Item = (usize, &'a str, String)>,
     ) -> bool {
-        // The same words from another device are not this message.
-        if self.unsent || matches!(self.phase, Phase::Preparing) {
+        if matches!(self.phase, Phase::Preparing) {
             return false;
         }
         if messages.into_iter().any(|(index, role, text)| {
@@ -232,30 +221,5 @@ mod tests {
         restored.fail(true);
         assert!(restored.retry());
         assert_eq!(restored.id, draft.id);
-    }
-
-    #[test]
-    fn an_unsent_message_is_not_taken_for_the_same_words_from_elsewhere() {
-        let mut send = OptimisticSend::new("one".into(), "yes".into(), true, 2);
-        send.hold_unsent();
-        assert!(send.waiting());
-        let rows = || [(5, "user", "yes".to_owned())].into_iter();
-        assert!(!send.reconcile(rows()));
-        assert!(send.retry(), "it still goes once the chat is connected");
-        assert_eq!((send.id.as_str(), send.unsent), ("one", false));
-        send.phase = Phase::Sending;
-        assert!(
-            send.reconcile(rows()),
-            "a sent message is matched as before"
-        );
-    }
-
-    #[test]
-    fn an_unsent_message_whose_files_died_with_the_window_waits_for_the_person() {
-        let mut send = OptimisticSend::new("one".into(), "look".into(), true, 0);
-        send.attachment_names = vec!["photo.png".into()];
-        send.hold_unsent();
-        send.restore();
-        assert!(send.needs_person(), "never sent without its file");
     }
 }

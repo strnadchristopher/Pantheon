@@ -2546,7 +2546,7 @@ The quick brown fox jumps over the lazy dog.
         self.can_queue_offline(tile)
             || self.boot == Boot::Ready
                 && self.chat_overlay().is_none()
-                && (!tile.refreshing || tile.is_connecting())
+                && !tile.refreshing
                 && (tile.editing_message.is_none() || !tile.editing_effort)
                 && !self.chrome.saving_approval
                 && (tile.session.is_some()
@@ -2564,7 +2564,7 @@ The quick brown fox jumps over the lazy dog.
                 && tile.submission.pending().is_none()
                 && tile.submission.recovery().is_none()
                 && !tile.optimistic.as_ref().is_some_and(|send| send.visible())
-                && (tile.session.is_some() || tile.stored.is_none() || tile.is_connecting())
+                && (tile.session.is_some() || tile.stored.is_none())
     }
 
     pub fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2639,14 +2639,13 @@ The quick brown fox jumps over the lazy dog.
             self.enqueue_offline(key, cx);
             return;
         }
-        let connecting = tile.is_connecting();
         let draft = tile.draft.read(cx);
         if draft.is_composing()
             || (draft.text.trim().is_empty() && tile.own_images().next().is_none())
             || tile.files_block_send()
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
-            || (tile.refreshing && !connecting)
+            || tile.refreshing
         {
             return;
         }
@@ -2659,7 +2658,7 @@ The quick brown fox jumps over the lazy dog.
         let prompt = draft.text.clone();
         let (running, editing) = (tile.running, tile.editing_message);
         self.remember_prompt(&prompt, cx);
-        if running && !connecting {
+        if running {
             self.send_busy(key, false, cx);
             return;
         }
@@ -2669,14 +2668,6 @@ The quick brown fox jumps over the lazy dog.
             // Publish immediately. All admission paths share the same
             // settings and subscription fences, including retry.
             self.begin_optimistic_send(key, text, typed, cx);
-            if connecting {
-                // The snapshot sends it, once, under the id it has now.
-                if let Some(send) = self.tile_mut(key).and_then(|tile| tile.optimistic.as_mut()) {
-                    send.hold_unsent();
-                }
-                self.persist_workspace(cx);
-                return;
-            }
             if use_selected_model && let Some(tile) = self.tile_mut(key) {
                 // This send already has an explicit, confirmed route.
                 tile.routing = true;
