@@ -333,7 +333,7 @@ def test_old_lanes_are_cleared_only_on_a_listed_machine(checkout: Path, tmp_path
     home, fakes, machines = tmp_path / "home", tmp_path / "bin", tmp_path / "machines"
     old = _old_lane(home)
     fakes.mkdir()
-    (fakes / "ssh").write_text(f'''#!/bin/bash
+    (fakes / "ssh").write_text(f'''#!/usr/bin/env bash
 while [ "$1" != bash ]; do shift; done
 case "$*" in *__prepare*) HOME="{home}" exec "$@" ;; esac
 ''', encoding="utf-8")
