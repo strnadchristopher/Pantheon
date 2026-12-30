@@ -67,6 +67,11 @@ DEFAULT_WS_PING_STRIKES = 2
 #: ``dashboard.ws_ping_interval`` / ``ws_ping_timeout`` when the key is unset or unusable.
 DEFAULT_WS_PING_S = 20.0
 
+#: How long an idle HTTP connection is kept. uvicorn's 5 s equals the desktop's board poll, so a poll
+#: paid a new handshake or, over a slow link, was sent on a connection already being closed. Longer
+#: than the desktop's own 90 s (reqwest's pool), so the side that sends is the side that closes.
+HTTP_KEEP_ALIVE_S = 120
+
 _PING_OFF = object()
 
 

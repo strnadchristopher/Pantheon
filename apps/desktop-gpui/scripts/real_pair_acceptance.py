@@ -28,6 +28,7 @@ from types import SimpleNamespace
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import real_pair_always_send
+import real_pair_boards
 import real_pair_conclave
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
@@ -1419,6 +1420,13 @@ def calm_reconnect(j, check):
     shot(w, j.out, "calm-mid-turn")
     wait(w, lambda f: not f["state"]["running"], "the slow turn did not finish", 60)
     check("a drop mid-turn: the message is saved once", stored_count(sid, slow) == 1, stored_count(sid, slow))
+
+
+@step
+def stalled_boards(j, check):
+    """A GenUI board through failing reads: loaded blocks stay as they were and come back up to date by
+    themselves; a board that never loaded says so once, steadily, and its Retry works."""
+    real_pair_boards.stalled_boards(j, check, sys.modules[__name__])
 
 
 @step
