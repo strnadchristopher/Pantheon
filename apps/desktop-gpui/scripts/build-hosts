@@ -1,7 +1,8 @@
 # Only used where Pantheon's scheduler does not answer (see `lane help`); it picks otherwise.
 # Machines `lane` may build on: <ssh host> <target>. The least-loaded reachable one whose
 # target matches LANE_TARGET (default linux-x86_64) is picked for every run.
+# `lane` also clears lanes unused for three days on these machines, and on no other. So Haiku is not
+# listed: nothing may be deleted there.
 # A host needs cargo; `lane accept` also needs the headless Gamescope runner (archie has it).
 archie linux-x86_64
-ideapad linux-x86_64
 m1 darwin-arm64

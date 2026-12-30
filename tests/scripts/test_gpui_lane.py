@@ -242,6 +242,9 @@ def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: s
     asked.write_text("", encoding="utf-8")
     env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"),
                PATH=f"{fakes}{os.pathsep}{os.environ['PATH']}", SSH_ASKED=str(asked), SSH_ANSWERS=answers)
+    machines = tmp_path / "build-hosts"
+    machines.write_text("archie linux-x86_64\nideapad linux-x86_64\n", encoding="utf-8")
+    env["LANE_BUILD_HOSTS"] = str(machines)
     for name in ("LANE_HOST", "LANE_PICKER", "LANE_WAIT"):
         env.pop(name, None)
     # The active release the lane asks for a place: a Python that gives the scripted answer.
@@ -315,3 +318,38 @@ def test_the_lane_picks_for_itself_when_the_scheduler_sees_no_machine(checkout: 
     for scheduler in ("echo unseen", "exit 1"):
         run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", scheduler)
         assert run.returncode == 0 and "archie" in asked, run.stderr
+
+
+def _old_lane(home: Path) -> Path:
+    old = home / ".cache" / "gpui-mvp" / "lanes" / "old"
+    old.mkdir(parents=True)
+    os.utime(old, (1, 1))
+    return old
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_old_lanes_are_cleared_only_on_a_listed_machine(checkout: Path, tmp_path: Path, listed: bool):
+    """The scheduler may pick a machine where nothing may be deleted. Its half of the lane runs for real here."""
+    home, fakes, machines = tmp_path / "home", tmp_path / "bin", tmp_path / "machines"
+    old = _old_lane(home)
+    fakes.mkdir()
+    (fakes / "ssh").write_text(f'''#!/bin/bash
+while [ "$1" != bash ]; do shift; done
+case "$*" in *__prepare*) HOME="{home}" exec "$@" ;; esac
+''', encoding="utf-8")
+    (fakes / "rsync").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for fake in fakes.iterdir():
+        fake.chmod(0o755)
+    machines.write_text("haiku linux-x86_64\n" if listed else "archie linux-x86_64\n", encoding="utf-8")
+    env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"), LANE_HOST="haiku",
+               LANE_BUILD_HOSTS=str(machines), PATH=f"{fakes}{os.pathsep}{os.environ['PATH']}")
+    run = subprocess.run(["bash", str(SCRIPTS / "lane"), "check"], env=env, capture_output=True, text=True,
+                         timeout=30, check=False)
+    assert run.returncode == 0, run.stderr
+    assert (home / ".cache" / "gpui-mvp" / "lanes" / checkout.name / "src").is_dir()
+    assert old.exists() is not listed
+
+
+def test_haiku_is_not_a_listed_build_host():
+    listed = (SCRIPTS / "build-hosts").read_text(encoding="utf-8").splitlines()
+    assert not [line for line in listed if line.startswith(("haiku ", "ideapad "))]

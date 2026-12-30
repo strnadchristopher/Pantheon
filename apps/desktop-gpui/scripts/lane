@@ -33,6 +33,7 @@
 main() {
 set -euo pipefail
 scripts="$(cd "$(dirname "$0")" && pwd)"
+build_hosts="${LANE_BUILD_HOSTS:-$scripts/build-hosts}"
 here="${LANE_ROOT:-$(cd "$scripts/../../.." && pwd)}"  # LANE_ROOT: run this lane tooling against another worktree
 lane="${LANE_NAME:-$(basename "$here")}"
 cmd="${1:-help}"
@@ -100,7 +101,7 @@ pick_host() {
     [ "$t" = "$target" ] || continue
     if [ "$show" != show ] && unanswered "$h"; then later+=("$h"); continue; fi
     consider "$h"
-  done < <(grep -v '^#' "$scripts/build-hosts")
+  done < <(grep -v '^#' "$build_hosts")
   if [ -z "$best" ]; then
     for h in ${later[@]+"${later[@]}"}; do consider "$h"; done
   fi
@@ -218,7 +219,8 @@ started=$EPOCHREALTIME
 
 # ── Mirror the worktree, then run ────────────────────────────────────────────
 remote() { ssh "${ssh_opts[@]}" "$host" bash -s -- "$lane" "${MVP:-1}" "${LANE_PROFILE:-fast}" "$@" <"$scripts/lane-remote.sh"; }
-remote __prepare
+# Old lanes are cleared only on the machines build-hosts names. Anywhere else (Haiku) nothing is deleted.
+if grep -q "^$host " "$build_hosts"; then remote __prepare prune; else remote __prepare; fi
 # Content decides what cargo rebuilds: a file is rewritten (and gets a new mtime) only when
 # its bytes differ from the lane's copy, whichever worktree that copy was cloned from.
 rsync -rlpgoD --checksum --delete -e "ssh ${ssh_opts[*]}" \
