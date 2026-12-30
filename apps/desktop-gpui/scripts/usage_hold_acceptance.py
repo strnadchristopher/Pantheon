@@ -1,4 +1,4 @@
-"""The out-of-usage card in place of the text box: Wait then a changed mind, another client's choice clearing
+"""The out-of-usage card above the text box, messages sent meanwhile waiting in order until it goes: Wait then a changed mind, another client's choice clearing
 it, Dismiss, and the new chat linked when compaction failed. The unsent draft survives all of it, and the
 client never retries or continues a turn itself."""
 import json
@@ -23,8 +23,8 @@ def journey(window, out, log):
         window.wait(lambda f: f["state"]["running"] and f["state"]["draft"] == "", "the turn did not start")
         window.ids.type_ascii(DRAFT)
         window.state(draft=DRAFT)
-        window.wait(lambda f: f"{CARD}/switch:claude-1" in f["anchors"] and "draft" not in f["anchors"]
-                    and "turn-retry-yes" not in f["anchors"], "the card did not replace the text box")
+        window.wait(lambda f: f"{CARD}/switch:claude-1" in f["anchors"] and "draft" in f["anchors"]
+                    and "turn-retry-yes" not in f["anchors"], "the card did not join the text box")
 
     def cleared(why):
         return window.wait(lambda f: CARD not in f["anchors"] and "draft" in f["anchors"]
@@ -35,8 +35,34 @@ def journey(window, out, log):
         require(not [r for r in rows if r["method"] == "prompt.retry_with"], "the client retried the turn itself")
         return log.with_name("usage-hold-calls").read_text().split()
 
+    def submitted():
+        rows = [json.loads(line) for line in log.with_name("composer-calls.jsonl").read_text().splitlines()]
+        return len([r for r in rows if r["method"] == "prompt.submit"])
+
+    def waiting():
+        return sum(tab["outbox"] for tab in window.read()["state"]["navigationTabs"])
+
+    def send(text):
+        window.click("draft")
+        window.ids.key("End")
+        for _ in window.read()["state"]["draft"]:
+            window.ids.key("BackSpace")
+        window.state(draft="")
+        window.ids.type_ascii(text)
+        window.state(draft=text)
+        window.ids.key("Return")
+        window.state(draft="")
+
     run_out("run out of usage once")
     window.png(out / "usage-hold-offered-wide.png")
+    before = submitted()
+    send("held message one")
+    send("held message two")
+    time.sleep(1.5)  # longer than the outbox takes to try its head again
+    require(waiting() == 2 and submitted() == before, "a message left during the hold")
+    window.png(out / "usage-hold-messages-waiting.png")
+    window.ids.type_ascii(DRAFT)
+    window.state(draft=DRAFT)
     window.click(f"{CARD}/wait")
     window.wait(lambda f: f"{CARD}/wait" not in f["anchors"] and f"{CARD}/switch:claude-1" in f["anchors"],
                 "Wait did not quiet the card")
@@ -46,6 +72,10 @@ def journey(window, out, log):
     window.png(out / "usage-hold-switching-wide.png")
     cleared("the finished switch did not give the text box back")
     require(choices() == ["wait", "switch:claude-1"], f"choices sent: {choices()}")
+    window.wait(lambda f: not sum(tab["outbox"] for tab in f["state"]["navigationTabs"]) and not f["state"]["running"],
+                "the held messages did not leave")
+    said = [text for role, text in (m[:2] for m in window.read()["state"]["messages"]) if role == "user" and "held message" in text]
+    require(submitted() == before + 2 and said == ["held message one", "held message two"], f"held messages sent: {said}")
 
     run_out("run out again")
     log.with_name("usage-hold-other").touch()
@@ -57,8 +87,8 @@ def journey(window, out, log):
     frame = window.read()
     bar = f"subagent-bar/{frame['state']['activeKey']}"
     require(bar in frame["anchors"], "the held chat has no subagent bar")
-    require(abs(apply_rect(frame["anchors"][bar])[3] - apply_rect(frame["anchors"][CARD])[1]) <= 1.5,
-            "the bar is not on the usage card")
+    require(apply_rect(frame["anchors"][bar])[1] >= apply_rect(frame["anchors"][CARD])[3] - 1.5,
+            "the bar is not on the text box under the usage card")
     window.click(bar)
     window.wait(lambda f: "session-card/helper" in f["anchors"], "the held chat's subagent is not listed")
     time.sleep(0.3)

@@ -1,4 +1,4 @@
-//! The out-of-usage card, in place of the text box while the gateway holds the chat.
+//! The out-of-usage card, above the text box while the gateway holds the chat.
 use super::{Boot, Operation, Tile, Workspace};
 use crate::{
     probe,
@@ -12,6 +12,13 @@ use hermes_desktop_gpui::{
     usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining},
     wire::{ChooseUsageHold, ReadUsageHold},
 };
+
+impl Tile {
+    /// Out of usage: messages wait here until the gateway's hold ends.
+    pub(crate) fn waits_for_usage(&self) -> bool {
+        self.usage_hold.open().is_some()
+    }
+}
 
 impl Workspace {
     /// After a resume: send a press the last connection never answered, or read how a hold ended.
@@ -53,6 +60,7 @@ impl Workspace {
         };
         if let Some(tile) = self.held_tile(key, session_id) {
             tile.usage_hold.apply_value(&read.hold);
+            self.drain_outbox(key, false, cx);
             cx.notify();
         }
     }
@@ -129,42 +137,19 @@ impl Workspace {
                 }
             }
         }
+        self.drain_outbox(key, false, cx);
         cx.notify();
     }
 
-    /// The composer area while the chat is held; None leaves the text box. The draft is untouched.
-    pub(crate) fn held_composer(
+    /// The card above the text box while the chat is held. Messages sent meanwhile wait in the outbox.
+    pub(crate) fn usage_hold_panel(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let hold = tile.usage_hold.open()?;
-        Some(
-            column()
-                .relative()
-                .w_full()
-                .gap(px(8.))
-                .when(!self.is_home(tile), |view| {
-                    view.children(self.status_stack(tile, palette, cx))
-                })
-                .when_some(tile.notice.clone(), |view, notice| {
-                    view.child(muted(notice, palette))
-                })
-                .children(
-                    Self::queued_previews(&tile.pending, tile.transcript_view())
-                        .into_iter()
-                        .map(|preview| muted(preview, palette).px(px(8.)).truncate()),
-                )
-                .children(self.prompt_cards(tile, palette, cx))
-                .child(self.composer_dock(
-                    tile,
-                    None,
-                    self.usage_hold_card(tile, hold, palette, cx),
-                    palette,
-                    cx,
-                )),
-        )
+        Some(self.usage_hold_card(tile, hold, palette, cx))
     }
 
     fn usage_hold_card(

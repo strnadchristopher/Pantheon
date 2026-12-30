@@ -1550,9 +1550,8 @@ impl Workspace {
                                         ),
                                 )
                             })
-                            .child(if let Some(held) = self.held_composer(tile, palette, cx) {
-                                held
-                            } else if self.classic {
+                            .children(self.usage_hold_panel(tile, palette, cx))
+                            .child(if self.classic {
                                 self.classic_composer(tile, palette, cx)
                             } else {
                                 self.composer(tile, palette, false, cx)

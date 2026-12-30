@@ -1240,6 +1240,7 @@ The quick brown fox jumps over the lazy dog.
         }
         if event.kind == "usage_hold.changed" {
             tile.usage_hold.apply_value(&event.payload["hold"]);
+            self.drain_outbox(key, false, cx);
             cx.notify();
             return;
         }
@@ -2571,6 +2572,7 @@ The quick brown fox jumps over the lazy dog.
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
         if tile.model_confirm.is_some()
             || tile.model_rollback.is_some()
+            || tile.waits_for_usage()
             || tile.turn_retry.as_ref().is_some_and(|offer| offer.pending)
             || Self::media_check_pending(tile)
         {

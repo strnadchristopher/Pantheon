@@ -94,9 +94,11 @@ impl Workspace {
         self.tabs
             .iter()
             .filter(|tile| {
-                tile.outbox.first().is_some_and(|entry| {
-                    entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued
-                })
+                // The end of a usage hold drains by itself; it can be hours away.
+                !tile.waits_for_usage()
+                    && tile.outbox.first().is_some_and(|entry| {
+                        entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued
+                    })
             })
             .map(|tile| tile.key)
             .collect()
@@ -135,6 +137,10 @@ impl Workspace {
         {
             // Home's own chat is not known yet: ask for it, never create another.
             self.resume(key, cx);
+            return;
+        }
+        // A message that arrives ends the gateway's usage hold, and with it the work's own continuation.
+        if tile.waits_for_usage() {
             return;
         }
         // The dropped send is older than anything in the outbox, so it goes first.

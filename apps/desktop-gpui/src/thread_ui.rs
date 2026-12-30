@@ -835,6 +835,11 @@ impl Workspace {
             return None;
         }
         let status = match entry.delivery {
+            OutboxDelivery::Queued | OutboxDelivery::Failed { .. }
+                if tile.waits_for_usage() =>
+            {
+                "Waiting for usage"
+            }
             OutboxDelivery::Queued
                 if tile
                     .images
