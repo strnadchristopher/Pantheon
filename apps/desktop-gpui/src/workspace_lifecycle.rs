@@ -172,6 +172,7 @@ mod tests {
             busy: None,
             audience: Default::default(),
             files: Vec::new(),
+            skill: false,
             delivery: OutboxDelivery::Queued,
         };
         assert!(!app_restart_blocked(true, true, false, &[]));

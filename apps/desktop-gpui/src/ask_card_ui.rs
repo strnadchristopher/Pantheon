@@ -9,7 +9,7 @@ use crate::{editor::Editor, probe, theme::Palette, ui::row};
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     approvals::WaitKind,
-    oracle_attention::{Choice, Shown},
+    oracle_attention::{Choice, Shown, open_ask},
     project_board::Status,
     project_manager::clip,
     wire::thread_label,
@@ -41,7 +41,7 @@ impl Workspace {
     }
 
     /// The ask on show and how many wait, itself included. One just answered is not waiting,
-    /// whatever the gateway has said yet; one being written to keeps its place.
+    /// whatever the gateway has said yet.
     fn open_ask(&self, cx: &App) -> Option<(Shown, usize)> {
         let draft = &self.home.attention.answer;
         let writing = draft.ask.as_ref().filter(|_| {
@@ -50,24 +50,9 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|editor| !editor.read(cx).text.trim().is_empty())
         });
-        let elsewhere = |shown: &Shown| {
-            writing.is_some()
-                && shown
-                    .row
-                    .ask
-                    .as_ref()
-                    .and_then(|ask| ask.prompt_id.as_ref())
-                    != writing
-        };
-        let mut asks: Vec<Shown> = self.asks().filter(|shown| !shown.pending).collect();
-        asks.sort_by(|a, b| {
-            elsewhere(a)
-                .cmp(&elsewhere(b))
-                .then_with(|| a.row.since.total_cmp(&b.row.since))
-                .then_with(|| a.row.key.cmp(&b.row.key))
-        });
-        let count = asks.len();
-        asks.into_iter().next().map(|ask| (ask, count))
+        let asks: Vec<Shown> = self.asks().filter(|shown| !shown.pending).collect();
+        let open = open_ask(&asks, draft.ask.as_deref(), writing.is_some())?;
+        Some((asks[open].clone(), asks.len()))
     }
 
     /// The ask on show may have changed: words written for one never reach another.

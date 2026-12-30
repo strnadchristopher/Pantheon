@@ -35,7 +35,7 @@ if "ProjectManagerLane" not in globals():
 if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
 if "SidebarGroupsLane" not in globals():
-    from sidebar_groups_fixture import SidebarGroupsLane, sidebar_groups_enabled
+    from sidebar_groups_fixture import SidebarGroupsLane, seed_goals, sidebar_goals_enabled, sidebar_groups_enabled, tick_goals
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "OracleAttentionLane" not in globals():
@@ -301,6 +301,8 @@ class Fixture:
         self.sidebar_groups = SidebarGroupsLane(self) if sidebar_groups_enabled() else None
         self.oracle = OracleOverviewLane(self)
         self.attention = OracleAttentionLane(self, write)
+        if sidebar_goals_enabled():
+            seed_goals(self.attention)
         self.notices = NotificationsLane(self, write)
         self.approvals = ApprovalsLane(self)
         self.credentials = CredentialsLane(self.quota_log_path)
@@ -1924,6 +1926,8 @@ def main():
             elif routines_enabled():
                 fixture.routine_lane.push_needs(write)
             fixture.attention.tick()
+            if sidebar_goals_enabled():
+                tick_goals(fixture.attention)
             fixture.notices.tick()
             fixture.approvals.tick()
             fixture.usage_hold.tick()

@@ -7,8 +7,9 @@ wraps) so profile-home propagation and secret-scrubbing have a single owner.
 History: ~11 commits over 6 months each fixed one more spawn site that missed
 ``HERMES_HOME`` or secret-scrub propagation.
 
-This test greps the source tree for ``os.environ.copy()`` or a ``{**os.environ, ...}``
-spread appearing within ``PROXIMITY_LINES`` lines of a spawn call (``Popen`` / ``subprocess.run`` /
+This test greps the source tree for ``os.environ.copy()``, a ``{**os.environ, ...}``
+spread or ``dict(os.environ, ...)`` appearing within ``PROXIMITY_LINES`` lines of a spawn call
+(``Popen`` / ``subprocess.run`` /
 ``create_subprocess*`` / ``PtyProcess.spawn`` / ``execvpe``) and asserts every
 hit is in the explicit allowlist below.  If you are adding a new spawn site:
 
@@ -37,7 +38,7 @@ SPAWN_RE = re.compile(
     r"|\bexecvpe\b|\bptyprocess\.PtyProcess\b|\bspawn\("
 )
 # A spread placed after the scrub restores everything it removed (#122751 review B1).
-COPY_RE = re.compile(r"\bos\.environ\.copy\(\)|\*\*os\.environ\b")
+COPY_RE = re.compile(r"\bos\.environ\.copy\(\)|\*\*os\.environ\b|\bdict\(\s*os\.environ\b")
 
 # ---------------------------------------------------------------------------
 # ALLOWLIST — intentionally-raw sites.  Each entry is a relative posix path.
@@ -69,6 +70,22 @@ ALLOWED_RAW_SPAWN_ENV_FILES = {
     # needing their real HOME for ~/.ssh and ~/.docker. Same as inheriting (``None``) plus the
     # forwarded values; what crosses into the sandbox is the backend's forward/passthrough policy.
     "tools/environments/remote_common.py",
+    # The updater and its git: Hermes' own steps and the user's own git, whose credential helpers read the environment.
+    "hermes_cli/update_cmd.py",
+    "hermes_cli/update_completion.py",
+    "hermes_cli/update_custody.py",
+    "hermes_cli/_subprocess_compat.py",
+    "hermes_cli/git_credentials.py",
+    # Generated script source: runs `pantheon update` for /update on Windows.
+    "gateway/slash_commands.py",
+    # Hermes' own interpreter with fixed code: a SQLite version probe, and an import of the web server.
+    "hermes_cli/sqlite_runtime.py",
+    "hermes_cli/doctor_platform.py",
+    # The except-fallback when the module with the sanitized env cannot be imported.
+    "tools/computer_use/permissions.py",
+    # Sent to a stock python3 without Hermes. For a job on this machine link.py starts it with build_subprocess_env();
+    # over ssh it has the login's own environment.
+    "plugins/compute-scheduler/remote.py",
     # Needing provider keys is not a reason to be here: such a child uses
     # hermes_subprocess_env(inherit_credentials=True), which still drops bot/relay tokens.
 }

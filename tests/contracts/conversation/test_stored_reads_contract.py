@@ -163,12 +163,12 @@ def test_a_handoff_shown_before_a_slot_is_found_by_its_uid(backend, scope_a):
     slots = {paged.message.content: paged.position for paged in page.messages}
     carrier = store.messages.transcript_handoff_rows([ids[1]], [S])[ids[1]][0]
     assert carrier.message_uid
-    handoff = (carrier.message_uid, carrier.content)
+    handoff = (carrier.message_uid, carrier.content, carrier.timestamp)
     shown = store.messages.transcript_handoffs_shown_before(S, slots["q2"], [handoff])
     assert [row.id for row in shown] == [ids[1]]
     assert store.messages.transcript_handoffs_shown_before(S, slots[carrier.content], [handoff]) == ()
     # A uid-less handoff matches only uid-less stored copies by content.
-    assert store.messages.transcript_handoffs_shown_before(S, slots["q2"], [(None, carrier.content)]) == ()
+    assert store.messages.transcript_handoffs_shown_before(S, slots["q2"], [(None, carrier.content, carrier.timestamp)]) == ()
     assert store.messages.transcript_handoffs_shown_before(S, slots["a2"], []) == ()
 
 

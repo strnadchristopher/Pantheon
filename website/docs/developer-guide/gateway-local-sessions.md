@@ -217,7 +217,7 @@ listener keeps working.
     order one unpaged read would. The store can change between calls (a conversation with a new
     message moves to the front), so a later page may repeat a row an earlier page listed: key rows
     by `session_id`. The 200 row cap per call stays.
-- `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
+- `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?, reasoning?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as
   `session.resume`'s read (`SessionAuthority.authorize`, `session:read`: agent, owner or operator).
   Like `session.info` that check publishes the conversation's route entry in `authority.sessions`
@@ -241,6 +241,9 @@ listener keeps working.
   once), and at most 2 MiB of JSON, cut between tool groups (a tool result whose call sits on another
   page is still labelled from it); a single larger row keeps only its role, kind, time, ids and the
   head of its text and carries `truncated: true`. Images read `[image]` unless `inline_images: true`.
+  `reasoning: "omit"` (`session-transcript-lazy-reasoning-v1`) leaves out every
+  reasoning field and marks a row that has readable reasoning `has_reasoning: true`;
+  `session.reasoning({session_id, row_id, subagent_id?})` returns `{row_id, reasoning}` when the reader opens it.
   The cursor is opaque and bound to the session, the child and the order.
   `order: "oldest"` (the default) is also the poll: `next_cursor` is never null; read until a page is
   empty, then keep that cursor and pass it again for the rows written since. The cursor holds the

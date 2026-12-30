@@ -196,7 +196,7 @@ impl Workspace {
     pub fn classic_composer(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         let key = tile.key;
         let editor = tile.draft.read(cx);
-        let disabled = !self.can_send_tile(tile) || editor.text.trim().is_empty();
+        let disabled = !self.can_accept_tile(tile) || editor.text.trim().is_empty();
         let model = tile
             .session
             .as_ref()

@@ -1120,7 +1120,7 @@ impl Workspace {
 
     // --- delete with undo ---------------------------------------------------
 
-    /// Delete hides the row at once and offers Undo in its place; the
+    /// Delete hides the row at once and offers Undo above the list; the
     /// gateway hears of it when the undo window closes.
     pub(crate) fn delete_row(&mut self, sid: String, window: &mut Window, cx: &mut Context<Self>) {
         self.pantheon.menu = None;

@@ -119,20 +119,21 @@ def journey(window, out, log):
         shot("model-open-while-saving")
         window.ids.key("Escape")
         window.ready()
-        # The switch may still ask for confirmation, so Enter keeps the draft until it settles.
+        # The switch may still ask for confirmation, so Enter takes the message and holds it until it settles.
         submits = sum(call["method"] == "prompt.submit" for call in calls())
         draft("Send after the model is saved")
         window.ids.key("Return")
         shot("send-model-pending")
-        window.state(draft="Send after the model is saved", effortSaving=True)
+        window.wait(lambda f: f["state"]["effortSaving"] and not f["state"]["draft"]
+                    and sum(tab["outbox"] for tab in f["state"]["navigationTabs"]) == 1,
+                    "Send did not take the message while the model was saving")
         require(sum(call["method"] == "prompt.submit" for call in calls()) == submits, "a message left before its model was saved")
     finally:
         hold.unlink(missing_ok=True)
-    window.state(effortSaving=False, draft="Send after the model is saved")
-    window.ids.key("Return")
-    window.state(draft="")
+    window.wait(lambda f: not f["state"]["effortSaving"]
+                and not sum(tab["outbox"] for tab in f["state"]["navigationTabs"]), "the held message never left")
     settled()
-    require(sum(call["method"] == "prompt.submit" for call in calls()) == submits + 1, "the kept draft did not send once")
+    require(sum(call["method"] == "prompt.submit" for call in calls()) == submits + 1, "the held message did not send once")
     window.click("model-pill")
     window.click("model-option-Mock Model")
     window.state(composerModel="mock-model", effortSaving=False)

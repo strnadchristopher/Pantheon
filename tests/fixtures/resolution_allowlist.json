@@ -81,6 +81,18 @@
     "kind": "bare_which"
   },
   {
+    "path": "gateway/fleet/metrics.py",
+    "symbol": "features",
+    "kind": "bare_which",
+    "reason": "the fleet helper reports which tools its own machine has; it is installed there as five standalone files, without Pantheon, so hermes_platform does not exist, and it runs none of what it finds"
+  },
+  {
+    "path": "gateway/fleet/metrics.py",
+    "symbol": "features",
+    "kind": "known_path_table",
+    "reason": "the fleet helper reports which tools its own machine has; it is installed there as five standalone files, without Pantheon, so hermes_platform does not exist, and it runs none of what it finds"
+  },
+  {
     "path": "gateway/platforms/base.py",
     "symbol": "transcode_to_ogg_opus",
     "kind": "bare_which"
