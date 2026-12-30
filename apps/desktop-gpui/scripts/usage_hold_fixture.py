@@ -2,7 +2,8 @@
 describes it. The fixture is the gateway: it alone switches, waits and continues.
 
 A prompt starting "run out" fails a moment later and opens a hold. Choosing "Claude 1" continues the
-work here; choosing OpenAI fails to compact and continues in a new chat. A ``usage-hold-other`` file
+work here; choosing OpenAI fails to compact and continues in a new chat. ``session.info`` names the login:
+the one chosen, or what a ``usage-hold-login`` file beside the call log says. A ``usage-hold-other`` file
 beside the call log is another client pressing Claude 1. This client's presses go to ``usage-hold-calls``.
 """
 import os
@@ -21,6 +22,7 @@ class UsageHoldLane:
     STEP = 1.2
 
     def __init__(self, fixture):
+        self.logins = {}
         self.fixture, self.holds, self.failing, self.steps, self.revision = fixture, {}, None, [], 0
 
     def beside(self, name):
@@ -70,6 +72,7 @@ class UsageHoldLane:
             self.fixture.sessions[moved] = {
                 "title": "Continue the work", "running": False, "seq": 0, "generation": 0, "prompts": [], "messages": []}
             self.fixture.append_message(moved, "assistant", "Continuing from the earlier chat.")
+        self.logins[moved or sid] = option["route"]
         self.change(sid, state="resolved", phase=None, resolution={
             "outcome": "continued_in_new_chat" if moved else "continued", "resolved_by": "choice",
             "resolved_at": time.time(), "route": option["route"], "model": option["model"],
@@ -98,6 +101,10 @@ class UsageHoldLane:
         return dict(hold) if hold and hold["state"] != "resolved" else None
 
     def request(self, method, p):
+        if usage_hold_enabled() and method == "session.info" and p["session_id"] in self.fixture.sessions:
+            said = self.beside("usage-hold-login")
+            login = said.read_text() if said.exists() else self.logins.get(p["session_id"], "claude-max")
+            return {**self.fixture.snapshot_info(p["session_id"]), "provider": login}
         if not usage_hold_enabled() or not method.startswith("usage_hold."):
             return None
         sid = p["session_id"]

@@ -140,7 +140,9 @@ impl Workspace {
                     audience,
                     files,
                     held: false,
-                    kept: false,
+                    settled: false,
+                    tried: false,
+                    kept: None,
                 };
                 hermes_desktop_gpui::drafts::queue_outbox(&mut tile.outbox, entry);
             }
@@ -262,7 +264,11 @@ impl Workspace {
             && let Some(next) = entry.delivery.transition(OutboxDelivery::Sending)
         {
             entry.delivery = next;
+            let first = !std::mem::replace(&mut entry.tried, true);
             tile.sync_list_tail();
+            if first {
+                self.persist_workspace(cx);
+            }
         }
         cx.notify();
     }

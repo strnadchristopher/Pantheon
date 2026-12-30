@@ -835,7 +835,7 @@ impl Workspace {
             return None;
         }
         let status = match entry.delivery {
-            _ if entry.kept => "Not sent. This chat ran out of usage.",
+            _ if let Some(why) = entry.kept => why.status(),
             OutboxDelivery::Queued | OutboxDelivery::Failed { .. } if tile.waits_for_usage() => {
                 "Waiting for usage"
             }
@@ -895,7 +895,7 @@ impl Workspace {
                                 )
                             },
                         )
-                        .when(entry.kept, |actions| {
+                        .when(entry.kept.is_some(), |actions| {
                             actions.child(
                                 button(("outbox-send", index), "Send", palette)
                                     .relative()

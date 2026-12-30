@@ -8,10 +8,11 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     clock,
-    drafts::{OutboxPrompt, queue_outbox},
+    drafts::{Kept, OutboxDelivery, Settled, keep_first, queue_outbox, settle_held},
     gateway::Reply,
-    usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining},
-    wire::{ChooseUsageHold, ReadUsageHold},
+    model_routing::is_subscription,
+    usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining, settled},
+    wire::{ChooseUsageHold, ReadLogin, ReadUsageHold},
 };
 
 /// Marks a file id already renumbered for the chat it moves to.
@@ -50,51 +51,74 @@ impl Workspace {
                 cx,
             );
             if let Some(tile) = self.tile_mut(key) {
-                tile.usage_hold.reading = sent;
+                if sent {
+                    tile.usage_hold.reading = true;
+                } else {
+                    tile.usage_hold.unread();
+                }
             }
         }
     }
 
-    /// Messages typed during a hold go where the work continued. True while that is not known yet.
+    /// The hold is open: everything still to send waits for how it ends.
+    pub(super) fn wait_for_usage(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let mut waiting = Vec::new();
+        for entry in &mut tile.outbox {
+            if entry.held || entry.kept.is_some() || entry.delivery == OutboxDelivery::Sending {
+                continue;
+            }
+            entry.held = true;
+            entry.settled = false;
+            entry.delivery = OutboxDelivery::Queued;
+            waiting.push(entry.clone());
+            // The turn it was steering or queued behind is over.
+            entry.busy = None;
+        }
+        if waiting.is_empty() {
+            return;
+        }
+        for entry in &waiting {
+            tile.in_transcript(entry.audience, |tile| tile.drop_sending_bubble(entry));
+        }
+        tile.sync_list_tail();
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    /// The hold ended: decide what becomes of the messages that waited, and save that before any is
+    /// sent. True while how it ended is not known yet, or a login is being read.
     pub(super) fn follow_usage_hold(&mut self, key: u64, cx: &mut Context<Self>) -> bool {
         let offered = self.gateway_features.contains(FEATURE);
         let Some(tile) = self.tile_mut(key) else {
             return false;
         };
-        let follows = |entry: &OutboxPrompt| entry.held && entry.audience.is_main();
-        if !offered || !tile.outbox.iter().any(|entry| entry.held) {
-            return false;
+        if !tile.outbox.iter().any(|entry| entry.held) {
+            return tile.usage_hold.login;
         }
-        if tile.usage_hold.reading {
+        if offered && tile.usage_hold.reading {
             return true;
         }
-        if tile.usage_hold.ask() {
+        if offered && tile.usage_hold.ask() {
             self.read_usage_hold(key, cx);
-            return self
-                .tile_ref(key)
-                .is_some_and(|tile| tile.usage_hold.reading);
+            return true;
         }
-        if tile.usage_hold.hold().is_some_and(UsageHold::dismissed) {
-            hermes_desktop_gpui::drafts::keep_held(&mut tile.outbox);
+        let mut end = settled(tile.usage_hold.hold().filter(|_| offered));
+        if matches!(&end, Settled::Move(id) if tile.stored.as_ref() == Some(id)) {
+            end = Settled::Send;
+        }
+        let mut moving = settle_held(&mut tile.outbox, &end);
+        let Some(id) = (match end {
+            Settled::Move(id) if !moving.is_empty() => Some(id),
+            _ => None,
+        }) else {
             tile.sync_list_tail();
             self.persist_workspace(cx);
             cx.notify();
             return false;
-        }
-        let Some(id) = tile
-            .usage_hold
-            .hold()
-            .and_then(UsageHold::continued_in)
-            .filter(|_| tile.outbox.iter().any(follows))
-            .filter(|id| tile.stored.as_deref() != Some(*id))
-            .map(str::to_owned)
-        else {
-            return false;
         };
-        let (mut moving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut tile.outbox)
-            .into_iter()
-            .partition(follows);
-        tile.outbox = staying;
         let (mut files, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut tile.images)
             .into_iter()
             .partition(|image| moving.iter().any(|entry| entry.files.contains(&image.id)));
@@ -158,6 +182,79 @@ impl Workspace {
             }
             self.drain_outbox(key, false, cx);
             cx.notify();
+        }
+    }
+
+    /// Read which login the chat is on, right before a message that waited goes out.
+    pub(super) fn read_usage_login(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some((session_id, input_id)) = self.tile_ref(key).and_then(|tile| {
+            Some((
+                tile.session.as_ref()?.session_id.clone(),
+                tile.outbox.first()?.id.clone(),
+            ))
+        }) else {
+            return;
+        };
+        let operation = Operation::ReadLogin {
+            tile: key,
+            session_id: session_id.clone(),
+            input_id,
+        };
+        let sent = self.call(operation, ReadLogin { session_id }, cx);
+        if let Some(tile) = self.tile_mut(key) {
+            tile.usage_hold.login = sent;
+        }
+    }
+
+    /// No answer: it keeps waiting. Not a subscription: it stays for the person.
+    pub(super) fn usage_login_read(
+        &mut self,
+        key: u64,
+        session_id: &str,
+        input_id: &str,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        tile.usage_hold.login = false;
+        let current = !tile.waits_for_usage()
+            && !tile.refreshing
+            && tile.submission.pending().is_none()
+            && tile
+                .session
+                .as_ref()
+                .is_some_and(|session| session.session_id == session_id);
+        let Some(entry) = tile
+            .outbox
+            .first_mut()
+            .filter(|entry| current && entry.id == input_id && entry.settled)
+        else {
+            self.drain_outbox(key, false, cx);
+            return;
+        };
+        let login = reply
+            .decode::<ReadLogin>()
+            .ok()
+            .and_then(|info| info.provider)
+            .filter(|provider| !provider.is_empty());
+        match login {
+            Some(login) if is_subscription(&login) => self.deliver_outbox(key, true, cx),
+            Some(_) => {
+                keep_first(&mut tile.outbox, Kept::Paid);
+                tile.sync_list_tail();
+                self.persist_workspace(cx);
+                self.drain_outbox(key, false, cx);
+                cx.notify();
+            }
+            None => {
+                entry.delivery = OutboxDelivery::Failed {
+                    retry_on_attach: true,
+                };
+                tile.sync_list_tail();
+                self.retry_delivery_later(key, cx);
+            }
         }
     }
 

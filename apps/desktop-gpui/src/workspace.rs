@@ -591,6 +591,11 @@ enum Operation {
     VoiceDefault(bool),
     RetryTurn(u64, String),
     ReadUsageHold(u64, String),
+    ReadLogin {
+        tile: u64,
+        session_id: String,
+        input_id: String,
+    },
     ChooseUsageHold {
         tile: u64,
         session_id: String,
@@ -2604,7 +2609,7 @@ The quick brown fox jumps over the lazy dog.
                 && tile
                     .outbox
                     .iter()
-                    .all(|entry| entry.kept || tile.running && entry.busy.is_some())
+                    .all(|entry| entry.kept.is_some() || tile.running && entry.busy.is_some())
                 && tile.submission.pending().is_none()
                 && tile.submission.recovery().is_none()
                 && !tile.optimistic.as_ref().is_some_and(|send| send.visible())

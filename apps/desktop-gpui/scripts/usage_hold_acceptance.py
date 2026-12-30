@@ -82,6 +82,22 @@ def journey(window, out, log):
     cleared("another client's choice did not clear the card")
     require(len(choices()) == 2, "this window sent a choice of its own")
 
+    # The chat ends up on a paid login after all: nothing that waited leaves by itself.
+    run_out("run out before a paid login")
+    before = submitted()
+    log.with_name("usage-hold-login").write_text("fork-deepseek")
+    send("costs money")
+    window.ids.type_ascii(DRAFT)
+    window.state(draft=DRAFT)
+    window.click(f"{CARD}/switch:claude-1")
+    cleared("the switch before a paid login did not finish")
+    window.wait(lambda f: "outbox-send/0" in f["anchors"], "the message has no Send on a paid login")
+    require(waiting() == 1 and submitted() == before, "a waiting message left on a paid login")
+    window.png(out / "usage-hold-paid-login.png")
+    log.with_name("usage-hold-login").unlink()
+    window.click("outbox-edit/0")
+    window.wait(lambda f: "costs money" in f["state"]["draft"], "Edit did not take the message back")
+
     # A subagent still running stays reachable on the card, and on the text box once it is back.
     run_out("run out with a subagent")
     frame = window.read()

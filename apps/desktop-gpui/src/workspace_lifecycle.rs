@@ -23,7 +23,7 @@ pub fn app_restart_blocked(
             running
                 || outbox
                     .iter()
-                    .any(|entry| !entry.kept || !entry.files.is_empty())
+                    .any(|entry| entry.kept.is_none() || !entry.files.is_empty())
         }
 }
 
@@ -177,7 +177,9 @@ mod tests {
             audience: Default::default(),
             files: Vec::new(),
             held: false,
-            kept: false,
+            settled: false,
+            tried: false,
+            kept: None,
             delivery: OutboxDelivery::Queued,
         };
         assert!(!app_restart_blocked(true, true, false, &[]));

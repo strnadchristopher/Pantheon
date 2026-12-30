@@ -115,43 +115,121 @@ pub struct OutboxPrompt {
     /// Composer files (`PastedImage::id`) this message waits for; it goes once they are uploaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<u64>,
-    /// Typed during a usage hold and never tried: it goes where the work continues.
+    /// Waits for a usage hold to end; how it ends decides what becomes of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
-    /// Its usage hold was dismissed: only the person sends it. These stay behind the rest.
+    /// Its hold ended and it goes out by itself, on a subscription only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub kept: bool,
+    pub settled: bool,
+    /// The gateway may already have it, so only this chat may send it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tried: bool,
+    /// Only the person sends it. These stay behind the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
 }
 
 /// Add `entry` to what still sends by itself.
 pub fn queue_outbox(outbox: &mut Vec<OutboxPrompt>, entry: OutboxPrompt) {
     let end = outbox
         .iter()
-        .position(|entry| entry.kept)
+        .position(|entry| entry.kept.is_some())
         .unwrap_or(outbox.len());
     outbox.insert(end, entry);
 }
 
-/// A dismissed hold sends nothing: the messages that waited for it stay for the person.
-pub fn keep_held(outbox: &mut Vec<OutboxPrompt>) {
-    let (held, mut rest): (Vec<_>, Vec<_>) = std::mem::take(outbox)
-        .into_iter()
-        .partition(|entry| entry.held);
-    rest.extend(held.into_iter().map(|entry| OutboxPrompt {
-        held: false,
-        kept: true,
-        ..entry
-    }));
-    *outbox = rest;
+/// Why a message that waited for usage was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kept {
+    Spent,
+    Paid,
+    Tried,
+    Moved,
+    Unknown,
+}
+
+impl Kept {
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Spent => "Not sent. This chat is still out of usage.",
+            Self::Paid => "Not sent. This chat isn't running on a subscription now.",
+            Self::Tried => "Not sent to the new chat. This chat may already have it.",
+            Self::Moved => "Not sent. This work moved to a new chat.",
+            Self::Unknown => "Not sent. Couldn't tell whether this chat can run again.",
+        }
+    }
+}
+
+/// What the end of a usage hold means for the messages that waited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    Send,
+    Move(String),
+    Keep(Kept),
+}
+
+impl OutboxPrompt {
+    fn keep(self, why: Kept) -> Self {
+        Self {
+            held: false,
+            settled: false,
+            kept: Some(why),
+            delivery: OutboxDelivery::Queued,
+            ..self
+        }
+    }
+}
+
+/// Decide once for every message that waited. Returns the ones that go to the new chat.
+pub fn settle_held(outbox: &mut Vec<OutboxPrompt>, end: &Settled) -> Vec<OutboxPrompt> {
+    let (mut going, mut moving, mut staying) = (Vec::new(), Vec::new(), Vec::new());
+    for entry in std::mem::take(outbox) {
+        let why = match end {
+            _ if !entry.held => None,
+            Settled::Keep(why) => Some(*why),
+            Settled::Move(_) if entry.tried => Some(Kept::Tried),
+            Settled::Move(_) if !entry.audience.is_main() => Some(Kept::Moved),
+            Settled::Send | Settled::Move(_) => None,
+        };
+        if let Some(why) = why {
+            staying.push(entry.keep(why));
+        } else if !entry.held {
+            going.push(entry);
+        } else {
+            let entry = OutboxPrompt {
+                held: false,
+                settled: true,
+                ..entry
+            };
+            match end {
+                Settled::Move(_) => moving.push(entry),
+                _ => going.push(entry),
+            }
+        }
+    }
+    *outbox = going;
+    outbox.extend(staying);
+    // Stable: what still sends goes first, each part in the order typed.
+    outbox.sort_by_key(|entry| entry.kept.is_some());
+    moving
+}
+
+/// The first message stays for the person after all.
+pub fn keep_first(outbox: &mut Vec<OutboxPrompt>, why: Kept) {
+    if !outbox.is_empty() {
+        let entry = outbox.remove(0).keep(why);
+        outbox.push(entry);
+    }
 }
 
 /// The person sends a kept message after all. `held`: the chat is out of usage again.
 pub fn send_kept(outbox: &mut Vec<OutboxPrompt>, index: usize, held: bool) -> bool {
-    if !outbox.get(index).is_some_and(|entry| entry.kept) {
+    if !outbox.get(index).is_some_and(|entry| entry.kept.is_some()) {
         return false;
     }
     let entry = OutboxPrompt {
-        kept: false,
+        kept: None,
         held,
         delivery: OutboxDelivery::Queued,
         ..outbox.remove(index)
@@ -522,7 +600,9 @@ mod tests {
             audience: Default::default(),
             files,
             held: false,
-            kept: false,
+            settled: false,
+            tried: false,
+            kept: None,
             delivery: OutboxDelivery::Queued,
         };
         let mut draft = TileDraft {
@@ -556,17 +636,19 @@ mod tests {
             audience: Default::default(),
             files: Vec::new(),
             held,
-            kept: false,
+            settled: false,
+            tried: false,
+            kept: None,
             delivery: OutboxDelivery::Queued,
         };
         let ids = |outbox: &[OutboxPrompt]| -> Vec<(String, bool)> {
             outbox
                 .iter()
-                .map(|entry| (entry.id.clone(), entry.kept))
+                .map(|entry| (entry.id.clone(), entry.kept.is_some()))
                 .collect()
         };
         let mut outbox = vec![entry("one", true), entry("two", true)];
-        keep_held(&mut outbox);
+        assert!(settle_held(&mut outbox, &Settled::Keep(Kept::Spent)).is_empty());
         // Still kept after the app restarts.
         let mut outbox: Vec<OutboxPrompt> =
             serde_json::from_str(&serde_json::to_string(&outbox).unwrap()).unwrap();
@@ -592,6 +674,49 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_that_ends_decides_once_for_each_waiting_message() {
+        let entry = |id: &str| OutboxPrompt {
+            id: id.into(),
+            text: id.into(),
+            typed: true,
+            attachments: Vec::new(),
+            busy: None,
+            audience: Default::default(),
+            files: Vec::new(),
+            held: true,
+            settled: false,
+            tried: false,
+            kept: None,
+            delivery: OutboxDelivery::Queued,
+        };
+        let waiting = vec![
+            entry("one"),
+            OutboxPrompt {
+                tried: true,
+                ..entry("tried")
+            },
+            entry("two"),
+        ];
+        let mut outbox = waiting.clone();
+        assert!(settle_held(&mut outbox, &Settled::Send).is_empty());
+        assert!(outbox.iter().all(|entry| entry.settled && !entry.held));
+        // Decided: a second look at the same end changes nothing.
+        let decided = outbox.clone();
+        settle_held(&mut outbox, &Settled::Keep(Kept::Unknown));
+        assert_eq!(outbox, decided);
+        keep_first(&mut outbox, Kept::Paid);
+        assert_eq!(outbox[2].id, "one");
+        assert_eq!(outbox[2].kept, Some(Kept::Paid));
+
+        let mut outbox = waiting;
+        let moving = settle_held(&mut outbox, &Settled::Move("new".into()));
+        let ids: Vec<_> = moving.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, ["one", "two"]);
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].kept, Some(Kept::Tried));
+    }
+
+    #[test]
     fn a_held_message_says_what_it_waits_for() {
         assert_eq!(held_status(true, false, false), "Queued");
         assert_eq!(held_status(true, true, false), "Uploading attachments…");
@@ -613,7 +738,9 @@ mod tests {
             audience: Default::default(),
             files: Vec::new(),
             held: true,
-            kept: false,
+            settled: false,
+            tried: false,
+            kept: None,
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),

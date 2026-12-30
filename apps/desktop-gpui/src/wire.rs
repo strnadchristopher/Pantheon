@@ -63,6 +63,16 @@ pub struct UsageHoldChoice {
     pub hold: Value,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LoginRead {
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+method!(ReadLogin, "session.info", LoginRead, {
+    pub session_id: String,
+});
+
 method!(ReadUsageHold, "usage_hold.get", UsageHoldRead, {
     pub session_id: String,
 });

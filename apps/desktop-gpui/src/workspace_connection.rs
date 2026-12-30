@@ -559,6 +559,7 @@ impl Workspace {
                     | Operation::VoiceDefault(_)
                     | Operation::RetryTurn(..)
                     | Operation::ReadUsageHold(..)
+                    | Operation::ReadLogin { .. }
                     | Operation::ChooseUsageHold { .. }
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
@@ -706,6 +707,7 @@ impl Workspace {
                         | Operation::VoiceDefault(_)
                         | Operation::RetryTurn(..)
                         | Operation::ReadUsageHold(..)
+                        | Operation::ReadLogin { .. }
                         | Operation::ChooseUsageHold { .. }
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
