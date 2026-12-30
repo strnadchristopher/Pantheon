@@ -126,7 +126,8 @@ def hyprland():
 
 def probe():
     """What the user is doing with this computer. Window titles and program names never leave it."""
-    found = {'locked': bool(output('pgrep', '-x', 'hyprlock')), 'gpu_busy': False, **hyprland()}
+    found = {'locked': bool(output('pgrep', '-x', 'hyprlock')), 'gpu_busy': False, **hyprland(),
+             'disk_free': shutil.disk_usage(Path.home()).free}
     for card in Path('/sys/class/drm').glob('card[0-9]/device/gpu_busy_percent'):
         try:
             found['gpu_busy'] = found['gpu_busy'] or int(card.read_text(encoding='utf-8-sig')) >= 40

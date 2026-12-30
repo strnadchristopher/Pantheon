@@ -108,9 +108,11 @@ def test_many_first_opens_at_once_and_an_older_queue_file(tmp_path, monkeypatch)
         db.execute('ALTER TABLE jobs DROP COLUMN draining')
         db.execute('DROP TABLE placements')
         db.execute("DELETE FROM hosts WHERE name='noah'")
+        db.execute("UPDATE hosts SET ssh='ideapad' WHERE name='haiku'")
         db.execute('PRAGMA user_version=0')
     assert hosts(0) == 4
     with store.opened() as db:
+        assert store.host(db, 'haiku')['ssh'] == 'haiku'
         assert store.job(db, store.add(db, 0, title='Old', host='archie', command='true', resources='[]', seconds=60,
                                        fallback='wait'))['draining'] == 0
 
@@ -152,6 +154,12 @@ def test_a_full_disk_takes_no_new_work_and_keeps_what_runs(hub):
     with store.opened() as db:
         state = machines.state(db, store.host(db, 'archie'), hub.now)
     assert state.name == 'full' and 'disk is nearly full' in state.why
+
+
+def test_a_build_is_not_placed_on_a_nearly_full_haiku(hub):
+    hub.off, hub.metrics['haiku']['disk_free'] = {'archie', 'sonnet'}, 2 * GB
+    placed = ask(hub, 'build', kind='lane', needs={'os': 'linux', 'features': ['cargo'], 'disk_gb': 10})
+    assert placed.host is None and 'nearly full' in placed.refusals['haiku']
 
 
 def test_he_sits_down_work_pauses_and_goes_on_when_he_leaves(hub):
