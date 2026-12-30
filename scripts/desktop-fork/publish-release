@@ -56,11 +56,15 @@ if jq -e --arg c "$sha" --arg s "-${sha:0:12}" 'any(.[]; (.beta | not) and (.com
   echo "A stable fork release already exists for $sha."
 else
   install_base="https://github.com/$repo/releases/latest/download"
-  title="Pantheon $build_id"
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$script_dir/../../apps/desktop-gpui/Cargo.toml" | head -1)
+  title="Pantheon $version"
   newest=$(jq -r 'max // ""' <<< "$mine")
   if [[ $tag < $newest ]]; then flags=(--latest=false); else flags=(--latest=true); fi
-  cat > notes.md <<EOF
-Pantheon stable build for $sha.
+  # What changed for people, when this version has notes; the install steps always follow.
+  version_notes="$script_dir/release-notes/$version.md"
+  if [[ -s $version_notes ]]; then { cat -- "$version_notes"; echo; } > notes.md; else : > notes.md; fi
+  cat >> notes.md <<EOF
+Pantheon $version stable, build $build_id, commit $sha.
 
 Install on Linux x64 (verifies SHA-256, installs to ~/.local/share/pantheon-gpui):
 \`\`\`sh
