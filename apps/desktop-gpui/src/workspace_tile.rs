@@ -101,6 +101,15 @@ impl Tile {
             || !self.outbox.is_empty()
     }
 
+    /// The chat's text is on screen, but its resume has not answered yet.
+    pub(super) fn is_connecting(&self) -> bool {
+        self.refreshing
+            && self.session.is_none()
+            && self.stored.is_some()
+            && !self.messages.is_empty()
+            && self.editing_message.is_none()
+    }
+
     /// A message this window still has to get to the gateway without the person's help.
     pub(super) fn has_undelivered(&self) -> bool {
         !self.outbox.is_empty()
@@ -449,6 +458,11 @@ impl Tile {
         if self.shows_submission()
             && let Some(send) = &mut self.optimistic
         {
+            if send.unsent {
+                // It is about to be sent, so every row here is older than it.
+                send.message_floor = self.messages.len();
+                send.after_row = self.messages.iter().rev().find_map(|row| row.row_id);
+            }
             if send.reconcile(
                 self.messages
                     .iter()

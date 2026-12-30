@@ -1,8 +1,18 @@
 """Round-three transcript specimens, all assistant-authored synthetic content."""
 import json
+import os
+import time
 
 LONG_CHAT = "scroll-long"
 LONG_CHAT_ROWS = 240
+PAGED_CHAT_ROWS = 700
+CONNECT_CHATS = ("connect-idle", "connect-running", "connect-refused")
+
+
+def paged_capabilities():
+    """Paged-chats journey: a gateway that hands out long chats a page at a time."""
+    paged = os.environ.get("PARITY_PAGED_CHATS_ONLY") == "1"
+    return ["session-transcript-v1", "session-transcript-lazy-reasoning-v1"] if paged else []
 
 
 def long_rows(first, count):
@@ -13,8 +23,42 @@ def long_rows(first, count):
 
 
 def seed_long_chat(fixture):
-    fixture.sessions[LONG_CHAT] = {"title": "A long chat", "messages": long_rows(960000, LONG_CHAT_ROWS),
+    paged = bool(paged_capabilities())
+    rows = PAGED_CHAT_ROWS if paged else LONG_CHAT_ROWS
+    fixture.sessions[LONG_CHAT] = {"title": "A long chat", "messages": long_rows(960000, rows),
                                    "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0}
+    for i, sid in enumerate(("scroll-home", *CONNECT_CHATS) if paged else ()):
+        fixture.sessions[sid] = {"title": f"Paged chat {sid}", "messages": long_rows(970000 + i * 1000, rows),
+                                 "running": sid == "connect-running", "seq": 0,
+                                 "generation": int(sid == "connect-running"), "prompts": [], "revision": 0}
+
+
+def paged_request(fixture, method, p):
+    """A chat's page, or its resume without the rows; None for anything else."""
+    sid = p.get("session_id")
+    if not paged_capabilities() or sid not in fixture.sessions:
+        return None
+    rows = fixture.sessions[sid]["messages"]
+    directory = fixture.quota_log_path.parent
+    if method == "session.resume" and p.get("omit_messages"):
+        hold = directory / "paged-resume.hold"
+        deadline = time.monotonic() + 20
+        while hold.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        refuse = directory / "paged-resume.fail"
+        if refuse.exists():
+            refuse.unlink()
+            raise ValueError("Synthetic resume refusal")
+        return {**fixture.snapshot(sid), "messages": [], "display_messages": []}
+    if method != "session.transcript" or "subagent_id" in p:
+        return None
+    end = int(p["cursor"]) if p.get("cursor") else len(rows)
+    start = max(0, end - p["limit"])
+    with (directory / "paged-requests.jsonl").open("a") as out:
+        out.write(json.dumps({"sid": sid, "cursor": p.get("cursor"), "rows": end - start}) + "\n")
+    if p.get("cursor") and sid == LONG_CHAT:
+        time.sleep(1.5)  # the journey looks at the rows before the page lands
+    return {"session_id": sid, "available": True, "rows": rows[start:end], "next_cursor": str(start) if start else None}
 
 
 TOOL_CALLS = "tool-calls"

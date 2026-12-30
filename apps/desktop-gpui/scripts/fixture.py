@@ -20,7 +20,7 @@ if "seed_transcript_details" not in globals():
     from transcript_fixture import (
         seed_transcript_details, seed_long_chat, seed_transcript_paragraphs, stream_transcript_thinking, release_transcript_thinking,
         seed_home, home_request, home_page_request, submit_home_task,
-        HOME, FORMER_HOME, HOME_ATTENTION,
+        HOME, FORMER_HOME, HOME_ATTENTION, paged_capabilities, paged_request,
     )
 if "activity_tick" not in globals():
     from activity_fixture import ACTIVITY_METHODS, activity_request, activity_tick, guard_child_resume, submit_activity
@@ -235,7 +235,7 @@ class Fixture:
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
-            if os.environ.get("PARITY_SCROLLBAR_ONLY") == "1":
+            if paged_capabilities() or os.environ.get("PARITY_SCROLLBAR_ONLY") == "1":
                 seed_long_chat(self)
             if os.environ.get("PARITY_PARAGRAPHS_ONLY") == "1":
                 seed_transcript_paragraphs(self)
@@ -1225,7 +1225,7 @@ class Fixture:
         ]}
 
     def home_request(self, method, p):
-        return home_request(self, method, p)
+        return paged_request(self, method, p) or home_request(self, method, p)
 
     def hold_navigation_resume(self, sid):
         """Empty-tab journey: keep one chat's resume pending while its gate file exists."""
@@ -1280,6 +1280,7 @@ class Fixture:
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
                     + (self.pm.capabilities() if self.board_on else [])
                     + (["session-transcript-v1"] if self.home_dispatch_fixture else [])
+                    + paged_capabilities()
                     + self.oracle.capabilities()
                     + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
