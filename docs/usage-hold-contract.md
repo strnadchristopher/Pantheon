@@ -1,18 +1,23 @@
 # Usage hold contract: a chat stopped by a spent subscription
 
 When a chat stops because its subscription ran out of usage, the gateway opens a **usage hold** on that
-chat. Clients (GPUI, iOS) draw the hold in place of the text box and send the person's choice. Everything
-else runs in the gateway: finding the options, switching, compacting, the fallback chat, waiting for the
-reset and continuing the work.
+chat. Clients (GPUI, iOS) draw the hold as a card beside the text box and send the person's choice. The
+text box stays and stays usable: a person can always type and send. Everything else runs in the gateway:
+finding the options, switching, compacting, the fallback chat, waiting for the reset and continuing the work.
 
 Status: contract settled 2026-12-26 (v1). The gateway and GPUI parts are being built against it on
 `feat/usage-hold`. After this, v1 only gains optional fields.
+
+Amended 2026-12-29: the card no longer replaces the text box. Messages typed during a hold are kept and sent
+after it (section 3). No wire field changed.
 
 **Client rules in short**
 
 1. Draw what the hold says. Run no timer that acts, never retry, never send a "continue" message.
 2. Replace the local hold with any hold for the same chat that has a higher `revision`.
 3. Ignore fields, options, phases and states you do not know.
+4. Keep the text box in every state. A message sent during a hold is kept on the device and marked as
+   waiting. Do not send it into the held chat while the hold is open.
 
 ## 1. Feature check
 
@@ -96,16 +101,35 @@ offered ──wait──▶ waiting ──switch──▶ switching ──▶ re
 
 | State | Client shows |
 |---|---|
-| `offered` | The card with its options, in place of the text box. The unsent draft is kept. |
-| `waiting` | The same area, reduced to "Waiting for Claude Max to reset" and the time. The `switch` options are still listed, so the person can change their mind. |
-| `switching` | A progress line: `Switching to Claude 1`. No buttons. |
-| `resolved` | The text box again, with the draft. For `continued_in_new_chat`, a link to `continued_session_id`. |
+| `offered` | The card with its options, beside the text box. The text box keeps its draft and accepts messages. |
+| `waiting` | The card reduced to "Waiting for Claude Max to reset" and the time, beside the text box. The `switch` options are still listed, so the person can change their mind. |
+| `switching` | The card as a progress line: `Switching to Claude 1`. No buttons. The text box still accepts messages. |
+| `resolved` | No card. The waiting messages are sent, in the order they were typed. For `continued_in_new_chat`, a link to `continued_session_id`. |
 
 - `offered` continues by itself at the reset, exactly like `waiting`. Choosing Wait records the choice and quiets the card.
 - With no known reset time, the gateway watches the subscription's usage reading and continues when it shows usage again.
 - Holds are stored. They survive a closed app and a gateway restart, including one in the middle of `switching`.
 - Messages already queued behind the stopped turn wait, and run after the continuation.
 - A new message sent into a held chat (an older app, an outbox replay) or a model picked by hand ends the hold as `superseded`. The gateway then does not continue by itself.
+
+### Messages typed during a hold
+
+The gateway ends a hold when a message arrives in its chat (the rule above). So a client that follows this
+contract never sends one while the hold is open:
+
+- The message is accepted at once, shown in the chat marked as waiting, and kept on the device. It survives
+  a closed app. The person can still edit or remove it.
+- It is not a choice. It does not end the hold, and the hold must never resolve as `superseded` because of it.
+- When the hold becomes `resolved`, whatever the outcome, the client sends the waiting messages in the order
+  they were typed, each with its own `request_id`, reused on retry. They run after the continuation and after
+  anything the gateway had already queued behind the stopped turn.
+- For `continued_in_new_chat` they go to `continued_session_id`, where the work continued.
+- An outbox replay follows the same rule: read `usage_hold` from `session.resume` first, and keep the outbox
+  waiting while a hold is open.
+- If a sent message stops on the limit again, that is a new hold. The messages behind it wait again.
+
+In v1 the waiting messages live only on the device that typed them. A hold that resolves while that app is
+closed sends them when the app next opens.
 
 ## 4. Event: `usage_hold.changed`
 
@@ -144,7 +168,7 @@ Neither depends on having seen the event.
 | `expected_state` | `offered` \| `waiting` | The state on screen when the person tapped. |
 | `request_id` | string | One UUID per tap. Reuse it for every retry of that tap. |
 
-`dismiss` ends the hold without continuing and gives the text box back. It is accepted in `offered` and `waiting`.
+`dismiss` ends the hold without continuing and removes the card. Waiting messages are then sent like any others. It is accepted in `offered` and `waiting`.
 
 The result is `{outcome, hold}`, and `hold` is always the hold as it is now. Draw it, whatever the outcome.
 
@@ -181,7 +205,7 @@ If the continued work hits a limit again, that is a new hold with a new `hold_id
 |---|---|
 | New app, gateway without `usage_hold` | No event, no `usage_hold` field. Keep today's failed-turn card and `prompt.retry_with`. Do not call `usage_hold.*` and do not imitate the hold on the client. |
 | Older app, new gateway | It ignores the event and shows today's card. Its `prompt.retry_with` counts as a choice on the open hold. If the hold is already claimed, it is refused with `stale_generation` and nothing runs twice. |
-| The gateway changes under a connected app | `gateway.ready` is read again on every connection. If `usage_hold` is gone, drop the card and show the text box. |
+| The gateway changes under a connected app | `gateway.ready` is read again on every connection. If `usage_hold` is gone, drop the card and send the waiting messages as normal messages. |
 
 ## 9. When a hold opens
 

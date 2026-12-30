@@ -108,7 +108,15 @@ impl Plugin for GenUi {
             board_id(&view.resource)?;
             format!("/blocks/{}", view.resource)
         };
-        Ok(vec![request("data", rpc.get::<Board>(&path)?)])
+        let mut effects = vec![request("data", rpc.get::<Board>(&path)?)];
+        // The saved ticks and answers did not load with the board: ask for them again too.
+        if view.surface != "today" && view.local.get("state-unavailable") == Some(&json!(true)) {
+            effects.push(request(
+                "saved",
+                rpc.get::<BoardState>(&format!("{path}/state"))?,
+            ));
+        }
+        Ok(effects)
     }
     fn render(&self, view: &View) -> Node {
         let blocks = view

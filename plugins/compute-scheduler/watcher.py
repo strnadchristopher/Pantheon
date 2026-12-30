@@ -57,6 +57,12 @@ def _unreachable(seen):
     return None if seen.get('up') else 'the computer is off, asleep or unreachable'
 
 
+def _full(db, host, seen):
+    """Even a job the user asked for does not start on a nearly full disk: it would fail, and could fill the rest."""
+    gb = seen.get('disk_free', float('inf')) / machines.GB
+    return f'the disk of {host} is nearly full ({gb:.0f} GB free)' if gb < machines.limits(db, host)['min_disk_gb'] else None
+
+
 def _taken(db, row):
     """The other work on this computer that this job cannot run beside, whether it was queued or placed."""
     needs, host = set(json.loads(row['resources'])), row['host']
@@ -246,7 +252,7 @@ def _place(db, row, seen, now, call):
     shared = _taken(db, row)
     # Work already there finishes first and nothing new joins it, so a job that wants the computer alone gets its turn.
     store.change(db, row['id'], draining=int(bool(row['exclusive'] and shared)))
-    if why := _unreachable(seen) or shared or _blocked(row, seen, now):
+    if why := _unreachable(seen) or _full(db, host['name'], seen) or shared or _blocked(row, seen, now):
         since = row['blocked_since'] or now
         if row['other_host'] and now - since >= BLOCKED_SECONDS:
             return _requeue(db, row, now, f'{why}; moved to {row["other_host"]}', host=row['other_host'], other_host=None)
