@@ -27,9 +27,11 @@ class Owner:
         from gateway.session_controls import AuthorityConnection
         from persistence_assembly import open_persistence, profile_scope
         from tests.fixtures.storage_seed import seed_session
+        from tui_gateway.transport import FanoutTransport
         self.loop, self.events, self.running = asyncio.get_running_loop(), asyncio.Queue(), threading.Event()
         self.pause, self.gaps, self.turns, self.ref = pause, [], [], SessionRef("owned", "s")
         self.running.set()
+        self.post = FanoutTransport(self).write  # like a real socket: a posted frame never waits for the reader
         self.store = open_persistence(profile_scope(home=db_path.parent))
         seed_session(self.store, "s", "test")
         self.epoch = self.store.runtime.begin_epoch(instance_id="owner")

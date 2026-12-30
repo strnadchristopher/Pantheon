@@ -43,6 +43,12 @@ def prompt_cap_reached(agent, tokens):
     return type(cap) is int and 0 < cap <= tokens
 
 
+def cap_overrides_deferral(agent, engine, tokens):
+    """The cap beats "wait for real usage", except right after a compaction or a restored native checkpoint:
+    that estimate can be opaque ciphertext, so the provider prices one request first."""
+    return getattr(engine, "awaiting_real_usage_after_compression", False) is not True and prompt_cap_reached(agent, tokens)
+
+
 def should_compact(agent, engine, tokens, *, ignore_cooldown=False):
     """``ignore_cooldown`` (provider-proven overflow) keeps the gate open through a summary cooldown or
     rapid-refill pause, for engines whose ``should_compress`` accepts it."""
