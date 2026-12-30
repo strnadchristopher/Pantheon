@@ -601,7 +601,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     import uvicorn
     from hermes_cli.config import load_config
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES, _LOOPBACK_HOST_VALUES
-    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
+    from hermes_cli.web_server_keepalive import HTTP_KEEP_ALIVE_S, listener_ws_ping, listener_ws_protocol
 
     try:
         dash_cfg = load_config().get("dashboard") or {}
@@ -632,6 +632,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         ws=listener_ws_protocol(ws_ping),
         ws_ping_interval=ws_ping[0],
         ws_ping_timeout=ws_ping[1],
+        timeout_keep_alive=HTTP_KEEP_ALIVE_S,
         ws_per_message_deflate=per_message_deflate,
         ws_max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
         # Desktop sends a single SIGTERM and escalates to SIGKILL ~5s later;

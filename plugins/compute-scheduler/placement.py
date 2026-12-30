@@ -16,6 +16,7 @@ from hermes_constants import get_hermes_home
 from . import machines, store
 
 UNSTARTED_SECONDS = 120
+LEAVE_SECONDS = 60      # an agent that can move gets this long to finish its step before it is paused
 UNOWNED_SECONDS = 900   # nobody asked about it, and nothing of it runs
 _LABEL = re.compile(r'(.+)/(\d+)')
 
@@ -33,7 +34,8 @@ class Request(BaseModel, extra='forbid'):
 class Placement(NamedTuple):
     """``state``: waiting, reserved, running, paused, lost or ended. ``run`` labels everything it starts on ``host``.
 
-    ``leave``: finish the step at hand and call ``move``; this computer is wanted for something else."""
+    ``leave``: finish the step at hand and call ``move``; this computer is wanted for something else. When the user
+    wants it, a ``repeat_safe`` agent has LEAVE_SECONDS for that and all other work is paused at once."""
     id: str
     state: str
     host: str | None
@@ -96,7 +98,7 @@ def _set(db, row, **fields):
 
 
 def _wait(db, row, why):
-    _set(db, row, state='waiting', host=None, placed_at=None, started=None, hold_end=None, paused=0, note=why)
+    _set(db, row, state='waiting', host=None, placed_at=None, started=None, hold_end=None, paused=0, leaving_since=None, note=why)
 
 
 def _answer(db, row, now):
@@ -134,7 +136,8 @@ def _reserve(db, row, host, now):
     drained = row['exclusive_seconds'] is None or _empty(db, host, row)
     if not drained:
         return _set(db, row, state='draining', host=host, note=f'waiting for {host} to empty')
-    return _set(db, row, state='reserved', host=host, runs=row['runs'] + 1, placed_at=now, paused=0, refusals='{}', note='')
+    return _set(db, row, state='reserved', host=host, runs=row['runs'] + 1, placed_at=now, paused=0, leaving_since=None,
+                refusals='{}', note='')
 
 
 def _fill(db, now):
@@ -279,6 +282,11 @@ def _yield_to_him(db, now):
         if there in ('down', 'paused') or json.loads(row['needs'])['desktop']:
             continue
         stop = there in ('closed', 'in_use')
+        since = (row['leaving_since'] or now) if stop else None
+        if since != row['leaving_since']:
+            _set(db, row, leaving_since=since)
+        if stop and row['kind'] == 'agent' and row['repeat_safe'] and not row['paused'] and now - since < LEAVE_SECONDS:
+            continue  # its caller sees ``leave``, and pausing it now would freeze the step it has to finish
         if stop or row['paused']:
             wanted[run_label(row)] = 'pause' if stop else 'resume'
             _set(db, row, paused=int(stop))
