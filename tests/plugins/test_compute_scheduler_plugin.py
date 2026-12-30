@@ -112,6 +112,21 @@ def test_work_that_never_fits_is_handed_back_not_kept_forever(db, far):
     assert state(db, job)[0] == state(db, late)[0] == 'unplaced' and len(notices(db)) == 2
 
 
+def test_no_job_starts_on_a_nearly_full_disk_even_when_he_asked(db, far):
+    now, far.probe['disk_free'] = at(28, 3), 2 * 1024 ** 3
+    jobs = [add(db, now, host='haiku'), add(db, now, host='haiku', asked='run it now')]
+    watcher.tick(db, now, far)
+    assert not far.runs
+    assert all('nearly full (2 GB free)' in store.job(db, job)['note'] for job in jobs)
+    far.probe['disk_free'] = 60 * 1024 ** 3
+    watcher.tick(db, now + 60, far)
+    assert {run['ssh'] for run in far.runs.values()} == {'haiku'} and len(far.runs) == 2
+
+
+def test_the_probe_reports_free_disk():
+    assert import_module('plugins.compute-scheduler.remote').probe()['disk_free'] > 0
+
+
 def test_a_failure_is_retried_on_the_other_host_then_reported_once(db, far):
     job, now = add(db, at(28, 3), other_host='sonnet'), at(28, 3)
     watcher.tick(db, now, far)

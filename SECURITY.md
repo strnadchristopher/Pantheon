@@ -191,6 +191,14 @@ authorization model, but the rules below apply uniformly.
   process.
 - **The TUI gateway (`tui_gateway/`).** JSON-RPC backend for the
   Ink terminal UI, reached over local IPC.
+- **The fleet (`gateway/fleet/`).** Runs commands on the operator's other
+  machines. The hub starts only when a machine has been registered, and
+  binds loopback or a tailnet address only. Hub and helper each prove a
+  secret that exists for that one machine before anything else is
+  exchanged; the secret itself never crosses the wire. The boundary is
+  the network, and the registered machines are the allowlist. Helpers
+  listen on nothing. Local callers use a socket only the operator's
+  user account can open. No other credential is sent to a machine.
 
 **Uniform rules:**
 
