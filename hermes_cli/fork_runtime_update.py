@@ -29,6 +29,7 @@ from hermes_cli import backend_update_status as update_status
 from hermes_cli import fork_runtime_release as release
 from hermes_cli._subprocess_compat import popen_detached, reap_in_background
 from hermes_platform.resolver import locate_command
+from terminal_backends.local import build_subprocess_env
 
 JOB = "update-job.json"
 LOG = "update-job.log"
@@ -391,7 +392,7 @@ def _spawn(root, action, name, build, run_id):
     with log.open("ab") as output:
         # detached-spawn: ok — finish staging across dashboard exit
         process = popen_detached(argv, cwd=project_root_str(), stdin=subprocess.DEVNULL, stdout=output,
-                                 stderr=subprocess.STDOUT, env={**os.environ, "HERMES_HOME": str(get_hermes_home())})
+                                 stderr=subprocess.STDOUT, env=build_subprocess_env(scrub_secrets=False, extra={"HERMES_HOME": str(get_hermes_home())}))
     reap_in_background(process)
 
 
