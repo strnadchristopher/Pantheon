@@ -572,5 +572,17 @@
     "symbol": "_installed_git",
     "kind": "bare_which",
     "reason": "only asks whether the caller's bare git is on PATH; when it is not (Desktop on a Windows install whose only git is install.ps1's PM-staged copy) it defers to update_pause_record._git_executable, the updater's own resolution"
+  },
+  {
+    "path": "tools/bot_desktop/browser_screen.py",
+    "symbol": "missing_binary",
+    "kind": "bare_which",
+    "reason": "only reports whether the host's own x11vnc package is installed, so the viewer can name what is missing; not a Hermes-managed binary"
+  },
+  {
+    "path": "tools/computer_use/wayland_backend.py",
+    "symbol": "is_supported",
+    "kind": "bare_which",
+    "reason": "asks whether the host's Hyprland session tools (grim, hyprctl) exist; they belong to the user's compositor, not to Hermes"
   }
 ]

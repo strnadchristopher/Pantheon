@@ -532,7 +532,6 @@ class TestTerminalToolGatewayLifecycleGuard:
         "systemctl restart hermes-gateway",
         "systemctl --user restart hermes-gateway",
         "systemctl stop hermes-gateway.service",
-        "hermes gateway restart",
         "hermes gateway uninstall",
         "launchctl kickstart gui/501/ai.hermes.gateway",
         "launchctl bootout gui/501/ai.hermes.gateway",
@@ -550,6 +549,23 @@ class TestTerminalToolGatewayLifecycleGuard:
 
         assert result["exit_code"] == 1
         assert "Blocked" in result["error"]
+
+    def test_restart_without_a_chat_is_refused_before_any_shell(self, monkeypatch):
+        """The plain restart goes to gateway.agent_restart; with no chat to continue it must refuse."""
+        import tools.terminal_tool as tt
+        from gateway import agent_restart
+
+        def must_not_ask():
+            raise AssertionError("a refused restart reached the gateway")
+
+        self._patch_env(monkeypatch, self._make_fake_env(), inside_gateway=True)
+        monkeypatch.setattr(agent_restart, "_ask_gateway", must_not_ask)
+
+        result = json.loads(tt.terminal_tool(command="hermes gateway restart"))
+
+        assert result["exit_code"] == 1
+        assert result["status"] == "blocked"
+        assert "Only a chat can restart the gateway" in result["error"]
 
     def test_force_true_cannot_bypass_block(self, monkeypatch):
         import tools.terminal_tool as tt
