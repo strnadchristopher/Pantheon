@@ -2,6 +2,7 @@
 from datetime import datetime
 from importlib import import_module
 import json
+import sys
 import time
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -383,3 +384,15 @@ def test_the_real_supervisor_runs_stops_and_keeps_to_its_time(tmp_path, monkeypa
     assert start('stopped', 'sleep 60')['state'] == 'running'  # a repeated start is the same run
     assert link.call(None, {'do': 'stop', 'run': 'stopped'})['reason'] == 'stopped'
     assert link.call(None, {'do': 'status', 'run': 'never'}) == {'state': 'none'}
+
+
+def test_a_job_started_here_gets_a_scrubbed_environment(tmp_path, monkeypatch):
+    kept = {'HOME': str(tmp_path), 'SSH_AUTH_SOCK': '/run/agent', 'GH_CONFIG_DIR': '/gh', 'LANE_TARGET': 'x', 'PARITY_FOCUS': '1'}
+    for name, value in {**kept, 'OPENROUTER_API_KEY': 'a-secret'}.items():
+        monkeypatch.setenv(name, value)
+    show = f"{sys.executable} -c 'import json,os; print(json.dumps(dict(os.environ)))' > {tmp_path}/env"
+    link.call(None, {'do': 'start', 'run': 'env', 'spec': {'job': 'env', 'command': show, 'stop_at': time.time() + 60}})
+    assert _until('env', 'ended')['code'] == 0
+    env = json.loads((tmp_path / 'env').read_text(encoding='utf-8'))
+    assert 'OPENROUTER_API_KEY' not in env
+    assert {name: env.get(name) for name in kept} == kept and env['PATH'] and env['COMPUTE_JOB'] == 'env'
