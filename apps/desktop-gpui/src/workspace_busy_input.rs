@@ -139,6 +139,7 @@ impl Workspace {
                     delivery: OutboxDelivery::Queued,
                     audience,
                     files,
+                    skill: false,
                 });
             }
             tile.draft.update(cx, |editor, cx| {

@@ -26,11 +26,16 @@ impl Workspace {
             return;
         }
         let words = editor.text.clone();
+        let typed = editor.has_typed_provenance() && tile.own_images().next().is_none();
         if !hermes_desktop_gpui::drafts::outbox_has_room(queued, words.len()) {
             tile.notice = Some("Too much is waiting to be sent. The message is still here.".into());
             cx.notify();
             return;
         }
+        let skill = super::slash::skill_invocation(&words, &self.known_skills).is_some();
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
         let entry = OutboxPrompt {
             id: Uuid::new_v4().to_string(),
             text: if words.trim().is_empty() {
@@ -38,11 +43,12 @@ impl Workspace {
             } else {
                 words.clone()
             },
-            typed: editor.has_typed_provenance() && tile.own_images().next().is_none(),
+            typed,
             attachments: Vec::new(),
             busy: None,
             audience: tile.transcript_view().unwrap_or_default(),
             files: tile.own_images().map(|image| image.id).collect(),
+            skill,
             delivery: OutboxDelivery::Queued,
         };
         tile.outbox.push(entry);
@@ -278,14 +284,8 @@ impl Workspace {
             }
             return;
         };
-        if entry.files.is_empty()
-            && entry.attachments.is_empty()
-            && tile.own_images().next().is_none()
-            && super::slash::skill_invocation(&entry.text, &self.known_skills).is_some()
-        {
-            self.deliver_held_skill(key, cx);
-            return;
-        }
+        let skill = entry.skill
+            || super::slash::skill_invocation(&entry.text, &self.known_skills).is_some();
         let images = || {
             tile.images
                 .iter()
@@ -317,13 +317,23 @@ impl Workspace {
         } else {
             staged
         };
+        let mut uploaded = false;
         if let Some(tile) = self.tile_mut(key) {
             if let Some(entry) = tile.outbox.first_mut() {
                 entry.text = text.clone();
                 entry.attachments = attachments.clone();
                 let files = std::mem::take(&mut entry.files);
                 tile.images.retain(|image| !files.contains(&image.id));
+                uploaded = !files.is_empty();
             }
+        }
+        if skill {
+            self.deliver_held_skill(key, cx);
+            return;
+        }
+        if uploaded {
+            // On disk before it is sent: a crash must repeat this id, not hand the message back.
+            self.persist_workspace(cx);
         }
         let session_id = self
             .tabs
@@ -376,6 +386,8 @@ impl Workspace {
             tile.messages.len(),
         );
         send.audience = entry.audience;
+        send.attachments = entry.attachments;
+        send.held_skill = true;
         send.after_row = tile.messages.iter().rev().find_map(|row| row.row_id);
         tile.optimistic = Some(send);
         tile.sync_list_tail();

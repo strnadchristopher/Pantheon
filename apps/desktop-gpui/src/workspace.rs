@@ -178,6 +178,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::chat_files::ReadImage;
+use hermes_desktop_gpui::drafts::ATTACHED_ONLY;
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
@@ -245,9 +246,6 @@ pub enum Theme {
     Light,
     Dark,
 }
-
-/// The text of a message that is only attachments.
-const ATTACHED_ONLY: &str = "[User attached files]";
 
 /// A clipboard image attached to the composer; uploaded with the prompt.
 pub struct PastedImage {
@@ -2780,10 +2778,13 @@ The quick brown fox jumps over the lazy dog.
             .collect::<Vec<_>>();
         let shown_text = hermes_desktop_gpui::session_ref::append(&text, &references);
         // A retried message is back on the composer as its words and chips.
-        let on_composer = hermes_desktop_gpui::session_ref::append(
-            &tile.composer_draft(audience).read(cx).text,
-            &references,
-        ) == shown_text;
+        let waited = tile.sending_held_skill();
+        let running = tile.running;
+        let on_composer = !waited
+            && hermes_desktop_gpui::session_ref::append(
+                &tile.composer_draft(audience).read(cx).text,
+                &references,
+            ) == shown_text;
         let submitted_text = hermes_desktop_gpui::session_ref::append(
             expanded.as_deref().unwrap_or(&text),
             &references,
@@ -2826,7 +2827,8 @@ The quick brown fox jumps over the lazy dog.
                     typed_style: (typed && self.has_capability(WRITING_STYLE_CAPABILITY))
                         .then_some(true),
                     attachments,
-                    queued: None,
+                    // Behind a running turn a held message waits its turn; it never interrupts.
+                    queued: (waited && running).then_some(true),
                     enhance: self.enhance_flag(),
                     voice: None,
                 },
@@ -2835,7 +2837,9 @@ The quick brown fox jumps over the lazy dog.
         ) && let Some(tile) = self.tile_mut(key)
         {
             tile.in_home_view(audience, |tile| {
-                tile.clear_sent_images();
+                if !waited {
+                    tile.clear_sent_images();
+                }
                 tile.draft.update(cx, |editor, cx| {
                     if on_composer && !editor.is_composing() {
                         editor.last_sent = editor.text.clone();

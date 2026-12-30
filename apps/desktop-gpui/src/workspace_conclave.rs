@@ -358,6 +358,9 @@ impl Tile {
 
     /// Without the files of held messages, which are not part of the one being sent.
     pub(super) fn composer_images(&self, view: View) -> Vec<&PastedImage> {
+        if self.sending_held_skill() {
+            return Vec::new();
+        }
         let images = match &self.conclave {
             Some(state) if state.enabled && state.view != view => &state.images,
             _ => &self.images,
@@ -366,6 +369,19 @@ impl Tile {
             .iter()
             .filter(|image| !self.held_files().any(|id| id == image.id))
             .collect()
+    }
+
+    /// The files just restored belong to the Conclave composer, which is not the one on screen.
+    pub(super) fn park_conclave_images(&mut self, cx: &mut Context<Workspace>) {
+        let images = std::mem::take(&mut self.images);
+        self.home_views(cx).images = images;
+    }
+
+    /// The message being sent waited in the outbox, so nothing on the composer is part of it.
+    pub(super) fn sending_held_skill(&self) -> bool {
+        self.optimistic
+            .as_ref()
+            .is_some_and(|send| send.held_skill && send.visible())
     }
 
     pub(super) fn submit_view(&self) -> View {
