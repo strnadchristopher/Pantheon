@@ -15,7 +15,7 @@ from tests.terminal_backends.test_fleet_environment import Machine
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == 'win32', reason='helpers run on Linux and macOS')
-Place = namedtuple('Place', 'id state host ssh run why')
+Place = namedtuple('Place', 'id state host ssh run why leave', defaults=(False,))
 
 
 class Hosts(Machine):

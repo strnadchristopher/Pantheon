@@ -39,7 +39,8 @@ MACHINE_GONE = "[This machine stopped responding"
 class FleetRoute:
     """Where a placed subagent works. *client* is a ``FleetClient``; *down* says the scheduler gave the machine up.
 
-    *recover* finds another machine and says what the subagent must know about it; *ran* hears of every command."""
+    *recover* finds another machine and says what the subagent must know about it; *step_aside* does so before a command
+    when this machine is wanted for something else, else None; *ran* hears of every command."""
 
     client: Any
     host: str
@@ -47,6 +48,7 @@ class FleetRoute:
     label: str = ""
     down: Callable[[], bool] = lambda: False
     recover: Callable[[], tuple[FleetRoute, str]] | None = None
+    step_aside: Callable[[], tuple[FleetRoute, str] | None] = lambda: None
     ran: Callable[[], None] = lambda: None
 
 
@@ -246,21 +248,30 @@ class FleetEnvironment(BaseEnvironment):
         drops; here it is waited for longer, so a drop never ends work that is still going on."""
         own = int(timeout or self.timeout)
         if self.route.recover is not None and self.route.down():  # it died between two commands: nothing was cut off
-            return {"output": f"{self._move()}\n[The command was not run. Run it again if it still applies.]",
-                    "returncode": _MACHINE_GONE_EXIT}
+            return self._not_run(self._move(self.route.recover))
+        note = self._move(self.route.step_aside)
+        if note:
+            return self._not_run(note)
         result = super().execute(fill_timeout_token(command, own), cwd, timeout=own + _AWAY_GRACE_S, **given)
         if result.get("returncode") == 124 and f"[Command timed out after {own}s]" in result.get("output", ""):
             result["hermes_timed_out"] = True
         if result.get("returncode") == _MACHINE_GONE_EXIT and self.route.recover is not None and self.route.down():
-            result["output"] = f"{result.get('output', '')}\n{self._move()}"
+            result["output"] = f"{result.get('output', '')}\n{self._move(self.route.recover)}"
         else:
             self.route.ran()
         return result
 
-    def _move(self) -> str:
+    @staticmethod
+    def _not_run(note: str) -> dict:
+        return {"output": f"{note}\n[The command was not run. Run it again if it still applies.]", "returncode": _MACHINE_GONE_EXIT}
+
+    def _move(self, find: Callable[[], tuple[FleetRoute, str] | None]) -> str:
         """Go on from another machine. The cut-off command is not repeated: only the subagent knows if it may be."""
         try:
-            self.route, note = self.route.recover()
+            found = find()
+            if found is None:
+                return ""
+            self.route, note = found
         except Exception as exc:  # health: allow BLE001 -- the subagent is told, and its next command tries again
             return f"[No other machine could take over yet: {exc}]"
         self.cwd = self.route.cwd

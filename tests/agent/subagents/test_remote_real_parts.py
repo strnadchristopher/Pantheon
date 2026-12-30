@@ -1,0 +1,153 @@
+"""A subagent's stay with nothing of the fleet replaced: the real scheduler, hub and helper processes, one per machine.
+Each machine is a home directory of this one, and git reaches it by path instead of SSH."""
+import contextlib
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from agent.subagents import remote, remote_worktree
+from gateway.fleet import hub, install, wire
+from gateway.fleet.client import FleetClient, FleetError
+from hermes_constants import get_hermes_home
+from tests.agent.test_subagent_remote_worktree import Tree, git, make_repo
+from tests.gateway.test_fleet import free_port
+from tests.waiting import wait_until
+
+pytestmark = pytest.mark.skipif(sys.platform == 'win32', reason='helpers run on Linux and macOS')
+REPO = Path(__file__).resolve().parents[3]
+machines, placement, store = (import_module(f'plugins.compute-scheduler.{name}') for name in ('machines', 'placement', 'store'))
+NAMES = ('sonnet', 'haiku')  # always open
+
+
+class Machines:
+    def __init__(self, root):
+        self.root, self.helpers, port = root, {}, free_port()
+        self.client = FleetClient(get_hermes_home())
+        for name in NAMES:
+            (root / name).mkdir()
+            config = install.register(get_hermes_home(), name, '127.0.0.1', port)
+            config.update(hub=f'ws://127.0.0.1:{port}{wire.PATH}', disk_min=0, max_jobs=8)
+            (root / name / 'helper.json').write_text(json.dumps(config), encoding='utf-8')
+        with store.opened() as db:
+            for name in NAMES:
+                db.execute('UPDATE hosts SET ssh=? WHERE name=?', (str(root / name), name))
+            db.execute('UPDATE limits SET load_per_core=9999, min_ram_gb=0, min_disk_gb=0')  # they share this machine's load
+            db.execute("UPDATE limits SET agents=0 WHERE host='noah'")
+        self.hub = hub.start(get_hermes_home())
+        for name in NAMES:
+            self.helpers[name] = subprocess.Popen(
+                [sys.executable, '-m', 'gateway.fleet.helper', str(root / name)], cwd=REPO, stderr=subprocess.DEVNULL,
+                env={**os.environ, 'PYTHONPATH': str(REPO), 'HOME': str(root / name)})
+
+    def up(self):
+        with contextlib.suppress(FleetError):
+            return all(host['connected'] for host in self.client.hosts())
+        return False
+
+    def close(self, name):
+        with store.opened() as db:
+            store.set_override(db, name, 0, available=False, until=None, who='test', words='closed')
+
+    def stop(self):
+        with contextlib.suppress(FleetError):
+            for job in self.client.jobs(open_only=True):
+                self.client.cancel(job['id'])
+        for helper in self.helpers.values():
+            helper.kill()
+            helper.wait()
+        self.hub.stop()
+
+
+@pytest.fixture
+def fleet(tmp_path, monkeypatch):
+    planned = remote_worktree.plan
+
+    def plan(*args):
+        made = planned(*args)
+        return made and Tree(made.repo_root, made.ssh, made.name, made.base)
+    monkeypatch.setattr(remote_worktree, 'plan', plan)
+    monkeypatch.setattr(remote, '_POLL_S', 0.1)
+    # Whether someone sits at the computer this test runs on is not the test's business.
+    monkeypatch.setattr(machines, 'person_active', lambda said: False)
+    found = Machines(tmp_path)
+    try:
+        wait_until(found.up, timeout=60)
+        yield found
+    finally:
+        found.stop()
+
+
+@pytest.fixture
+def stay(fleet, tmp_path):
+    repo = make_repo(tmp_path)
+    run = remote.RemoteStay('sa-real', 'sa-real', 'a task', str(repo))
+    run.begin()
+    run.repo = repo
+    yield run
+    if not run._over.is_set():
+        run.end()
+
+
+def shell(command):
+    from tools.terminal_tool import terminal_tool
+    return json.loads(terminal_tool(command=command, task_id='sa-real'))['output']
+
+
+def test_work_runs_on_a_machine_and_its_branch_comes_home(fleet, stay):
+    host = stay._place.host
+    assert str(fleet.root / host) in shell('echo more >> a.txt && git -c user.name=t -c user.email=t@t commit -qam work; pwd -P')
+    home = stay.end()
+    assert git(stay.repo, 'show', f"{home['branch']}:a.txt") == 'base\nmore'
+    assert placement.status('sa-real').state == 'ended'
+    assert not list((fleet.root / host / '.pantheon-fleet' / 'work').iterdir())
+
+
+def test_a_machine_that_is_wanted_is_left_with_everything_done_so_far(fleet, stay):
+    first = stay._place.host
+    second = next(name for name in NAMES if name != first)
+    shell('echo kept > new.txt; (sleep 300 >/dev/null 2>&1 &)')
+    fleet.close(first)
+    said = shell('echo never > never.txt')
+    assert 'was not run' in said and str(fleet.root / second) in said
+    assert shell('cat new.txt; ls').split() == ['kept', 'a.txt', 'new.txt']
+    assert not list((fleet.root / first / '.pantheon-fleet' / 'work').iterdir())
+
+
+def test_with_nowhere_to_go_a_command_waits_until_the_machine_is_free_again(fleet, stay):
+    first = stay._place.host
+    for name in NAMES:
+        fleet.close(name)
+    said = {}
+    worker = threading.Thread(target=lambda: said.update(out=shell('echo ran; pwd -P')))
+    worker.start()
+    worker.join(3)
+    assert worker.is_alive()
+    with store.opened() as db:
+        store.end_override(db, first)
+    worker.join(60)
+    assert said['out'].split() == ['ran', stay_path(fleet, first)]
+
+
+def stay_path(fleet, host):
+    return str((fleet.root / host / '.pantheon-fleet' / 'work' / 'subagent-sa-real').resolve())
+
+
+def test_a_dead_machine_is_replaced_by_the_scheduler(fleet, stay, monkeypatch):
+    first = stay._place.host
+    shell('echo kept > new.txt')
+    wait_until(lambda: stay._kept is not None, timeout=60)
+    monkeypatch.setattr(machines, 'DEAD_SECONDS', 2)
+    fleet.helpers[first].kill()
+
+    def given_up():
+        placement.sweep()
+        return placement.status('sa-real').host not in (None, first)
+    wait_until(given_up, timeout=60)
+    assert 'was not run' in shell('true')
+    assert 'kept' in shell('cat new.txt') and stay._place.host != first
