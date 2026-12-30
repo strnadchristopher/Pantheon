@@ -494,7 +494,7 @@ fn typed_space_after(previous: &str, current: &str, caret: usize, trigger: &Trig
 }
 
 /// `/name rest` → (name, rest) when the first token names a known skill.
-fn skill_invocation<'a>(
+pub(super) fn skill_invocation<'a>(
     text: &'a str,
     known: &std::collections::BTreeSet<String>,
 ) -> Option<(&'a str, &'a str)> {

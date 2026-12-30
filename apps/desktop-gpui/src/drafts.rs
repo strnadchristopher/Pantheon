@@ -135,6 +135,24 @@ pub enum OutboxDelivery {
     },
 }
 
+/// Held text shares the drafts file (`MAX_FILE`) with every draft, and JSON escapes can double it.
+const MAX_OUTBOX_TEXT: usize = 1024 * 1024;
+
+/// Whether a message of `more` bytes fits beside the `held` bytes already waiting.
+pub fn outbox_has_room(held: usize, more: usize) -> bool {
+    held.saturating_add(more) <= MAX_OUTBOX_TEXT
+}
+
+/// What a message that has not left yet waits for.
+pub fn held_status(online: bool, uploading: bool, behind_failed: bool) -> &'static str {
+    match (online, uploading, behind_failed) {
+        (false, ..) => "Waiting for connection",
+        (_, _, true) => "Waiting for the message above",
+        (_, true, _) => "Uploading attachments…",
+        _ => "Queued",
+    }
+}
+
 impl OutboxDelivery {
     pub fn transition(self, next: Self) -> Option<Self> {
         use OutboxDelivery::*;
@@ -472,6 +490,25 @@ mod tests {
         assert_eq!(draft.outbox, [entry("plain", Vec::new())]);
         assert!(!draft.reclaim_unuploaded());
         assert_eq!(draft.text, "with file\n\nnext");
+    }
+
+    #[test]
+    fn many_messages_can_wait_until_the_drafts_file_would_not_hold_them() {
+        assert!(outbox_has_room(17 * 1024, 100));
+        assert!(outbox_has_room(0, 65 * 1024));
+        assert!(!outbox_has_room(MAX_OUTBOX_TEXT, 1));
+        assert!(2 * MAX_OUTBOX_TEXT as u64 <= MAX_FILE / 2);
+    }
+
+    #[test]
+    fn a_held_message_says_what_it_waits_for() {
+        assert_eq!(held_status(true, false, false), "Queued");
+        assert_eq!(held_status(true, true, false), "Uploading attachments…");
+        assert_eq!(
+            held_status(true, true, true),
+            "Waiting for the message above"
+        );
+        assert_eq!(held_status(false, true, true), "Waiting for connection");
     }
 
     #[test]

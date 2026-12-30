@@ -636,6 +636,16 @@ impl Workspace {
                     tile.drop_preview();
                     tile.refreshing = false;
                     tile.creating = None;
+                    // It waits for the next attach or Retry, not for the outbox watch.
+                    if let Some(entry) = tile
+                        .outbox
+                        .first_mut()
+                        .filter(|entry| entry.delivery == OutboxDelivery::Queued)
+                    {
+                        entry.delivery = OutboxDelivery::Failed {
+                            retry_on_attach: true,
+                        };
+                    }
                     if retry && tile.has_undelivered() {
                         if let Some(send) = &mut tile.optimistic {
                             send.hold();
@@ -897,7 +907,7 @@ impl Workspace {
                         tile.send_accepted = Some(Instant::now());
                         tile.approvals.moved_on();
                     }
-                    tile.in_home_view(audience, |tile| tile.images.clear());
+                    tile.in_home_view(audience, |tile| tile.clear_sent_images());
                     tile.send_attempts = 0;
                 }
                 if !completed && !already_reconciled {

@@ -7,44 +7,99 @@ use hermes_desktop_gpui::{
 use uuid::Uuid;
 
 impl Workspace {
-    pub(super) fn enqueue_offline(&mut self, key: u64, cx: &mut Context<Self>) {
+    /// Take the composer's message into the outbox: on disk now, delivered in order when it can be.
+    pub(super) fn hold_message(&mut self, key: u64, cx: &mut Context<Self>) {
+        let queued = self
+            .tabs
+            .iter()
+            .flat_map(|tile| &tile.outbox)
+            .map(|entry| entry.text.len())
+            .sum();
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
         let editor = tile.draft.read(cx);
         if editor.is_composing()
+            || tile.files_block_send()
             || (editor.text.trim().is_empty() && tile.own_images().next().is_none())
         {
             return;
         }
-        if tile.outbox.len() >= 16 || editor.text.len() > 64 * 1024 {
-            tile.notice = Some("The offline queue is full or the message is too large".into());
+        let words = editor.text.clone();
+        if !hermes_desktop_gpui::drafts::outbox_has_room(queued, words.len()) {
+            tile.notice = Some("Too much is waiting to be sent. The message is still here.".into());
+            cx.notify();
             return;
         }
-        tile.outbox.push(OutboxPrompt {
+        let entry = OutboxPrompt {
             id: Uuid::new_v4().to_string(),
-            text: if editor.text.trim().is_empty() {
+            text: if words.trim().is_empty() {
                 super::ATTACHED_ONLY.into()
             } else {
-                editor.text.clone()
+                words.clone()
             },
             typed: editor.has_typed_provenance() && tile.own_images().next().is_none(),
             attachments: Vec::new(),
             busy: None,
             audience: tile.transcript_view().unwrap_or_default(),
-            files: if tile.transcript_view().is_some() {
-                tile.own_images().map(|image| image.id).collect()
-            } else {
-                Vec::new()
-            },
+            files: tile.own_images().map(|image| image.id).collect(),
             delivery: OutboxDelivery::Queued,
+        };
+        tile.outbox.push(entry);
+        tile.draft.update(cx, |editor, cx| {
+            editor.last_sent = editor.text.clone();
+            editor.set_text(String::new(), cx);
         });
-        tile.draft
-            .update(cx, |editor, cx| editor.set_text(String::new(), cx));
         tile.sync_list_tail();
         tile.scroll_to_bottom();
+        self.remember_prompt(&words, cx);
+        // On disk before it is sent, so a crash cannot lose it.
         self.persist_workspace(cx);
+        self.drain_outbox(key, false, cx);
         cx.notify();
+    }
+
+    /// What held a message back can end without a reply of its own (a dialog, a saved setting), so
+    /// the head of each outbox is tried again until it leaves. Failed sends keep their own delay.
+    fn watch_outbox(&mut self, cx: &mut Context<Self>) {
+        if self.outbox_watched {
+            return;
+        }
+        self.outbox_watched = true;
+        cx.spawn(async move |app, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let watching = app.update(cx, |app, cx| {
+                    let held = app.held_heads();
+                    app.outbox_watched = !held.is_empty();
+                    for key in held {
+                        app.drain_outbox(key, false, cx);
+                    }
+                    app.outbox_watched
+                });
+                if !matches!(watching, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn held_heads(&self) -> Vec<u64> {
+        if self.boot != Boot::Ready {
+            return Vec::new();
+        }
+        self.tabs
+            .iter()
+            .filter(|tile| {
+                tile.outbox.first().is_some_and(|entry| {
+                    entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued
+                })
+            })
+            .map(|tile| tile.key)
+            .collect()
     }
 
     pub(crate) fn drain_outbox(&mut self, key: u64, manual: bool, cx: &mut Context<Self>) {
@@ -54,12 +109,31 @@ impl Workspace {
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
-        if tile.refreshing {
+        if tile
+            .outbox
+            .first()
+            .is_some_and(|entry| entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued)
+        {
+            self.watch_outbox(cx);
+        }
+        let Some(tile) = self.tile_ref(key) else {
+            return;
+        };
+        if tile.refreshing || tile.creating.is_some() {
             return;
         }
         let waiting = tile.optimistic.as_ref().is_some_and(|send| send.waiting());
         if tile.session.is_none() && tile.stored.is_some() && (waiting || !tile.outbox.is_empty()) {
             // The attach itself was refused. A good snapshot drains again.
+            self.resume(key, cx);
+            return;
+        }
+        if !tile.outbox.is_empty()
+            && self.home_enabled()
+            && self.home.saved.key == Some(key)
+            && !self.home.resolved
+        {
+            // Home's own chat is not known yet: ask for it, never create another.
             self.resume(key, cx);
             return;
         }
@@ -85,7 +159,7 @@ impl Workspace {
             || tile
                 .optimistic
                 .as_ref()
-                .is_some_and(|send| send.in_flight())
+                .is_some_and(|send| send.in_flight() || entry.busy.is_none() && send.visible())
         {
             return;
         }
@@ -93,11 +167,29 @@ impl Workspace {
             self.deliver_busy(key, cx);
             return;
         }
-        if tile.running {
+        if tile.routing
+            || tile.editing_effort
+            || tile.busy_input
+            || tile.staging
+            || tile.model_confirm.is_some()
+            || tile.model_rollback.is_some()
+            || tile.turn_retry.as_ref().is_some_and(|offer| offer.pending)
+            || self.chrome.saving_approval
+            || Self::media_check_pending(tile)
+        {
             return;
         }
-
-        if tile.routing || tile.editing_effort {
+        if tile
+            .images
+            .iter()
+            .any(|image| entry.files.contains(&image.id) && image.error.is_some())
+        {
+            self.held_upload_failed(key, manual, cx);
+            return;
+        }
+        // The gateway queues it behind the running turn under the same id, on that turn's route.
+        if tile.running {
+            self.deliver_outbox(key, cx);
             return;
         }
         let id = entry.id.clone();
@@ -107,6 +199,36 @@ impl Workspace {
         }
         self.tile_mut(key).unwrap().routing_outbox = None;
         self.deliver_outbox(key, cx);
+    }
+
+    /// A held message's file was refused: say so on the message, and upload it again on Retry.
+    fn held_upload_failed(&mut self, key: u64, manual: bool, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(entry) = tile.outbox.first_mut() else {
+            return;
+        };
+        entry.delivery = if manual {
+            OutboxDelivery::Queued
+        } else {
+            OutboxDelivery::Failed {
+                retry_on_attach: false,
+            }
+        };
+        if manual {
+            for image in &mut tile.images {
+                if entry.files.contains(&image.id) {
+                    image.error = None;
+                }
+            }
+        }
+        tile.sync_list_tail();
+        self.persist_workspace(cx);
+        if manual {
+            self.drain_outbox(key, false, cx);
+        }
+        cx.notify();
     }
 
     /// Send the waiting message again after the contract's delay. A dropped connection cancels this:
@@ -156,11 +278,18 @@ impl Workspace {
             }
             return;
         };
-        let split = tile.transcript_view().is_some();
+        if entry.files.is_empty()
+            && entry.attachments.is_empty()
+            && tile.own_images().next().is_none()
+            && super::slash::skill_invocation(&entry.text, &self.known_skills).is_some()
+        {
+            self.deliver_held_skill(key, cx);
+            return;
+        }
         let images = || {
             tile.images
                 .iter()
-                .filter(|image| !split || entry.files.contains(&image.id))
+                .filter(|image| entry.files.contains(&image.id))
         };
         if images().any(|image| image.staged.is_none() && image.reference.is_none()) {
             self.stage_attachment(key, None, cx);
@@ -173,6 +302,7 @@ impl Workspace {
             .filter_map(|image| image.staged.clone())
             .collect::<Vec<_>>();
         let audience = entry.audience;
+        let running = tile.running;
         let id = entry.id.clone();
         let typed = entry.typed && self.has_capability(WRITING_STYLE_CAPABILITY);
         let mut text = entry.text.clone();
@@ -191,12 +321,8 @@ impl Workspace {
             if let Some(entry) = tile.outbox.first_mut() {
                 entry.text = text.clone();
                 entry.attachments = attachments.clone();
-                if split {
-                    let files = std::mem::take(&mut entry.files);
-                    tile.images.retain(|image| !files.contains(&image.id));
-                } else {
-                    tile.images.clear();
-                }
+                let files = std::mem::take(&mut entry.files);
+                tile.images.retain(|image| !files.contains(&image.id));
             }
         }
         let session_id = self
@@ -211,7 +337,8 @@ impl Workspace {
             input_id: id.clone(),
             text,
             typed_style: (typed && attachments.is_empty()).then_some(true),
-            queued: None,
+            // Behind a running turn it waits its turn there; it never interrupts.
+            queued: running.then_some(true),
             attachments,
             enhance: self.enhance_flag(),
             voice: None,
@@ -234,6 +361,27 @@ impl Workspace {
             entry.delivery = next;
             cx.notify();
         }
+    }
+
+    /// A held `/skill` is expanded first, which only an optimistic send can carry. It keeps its id.
+    fn deliver_held_skill(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let entry = tile.outbox.remove(0);
+        let mut send = hermes_desktop_gpui::optimistic_send::OptimisticSend::new(
+            entry.id,
+            entry.text.clone(),
+            entry.typed,
+            tile.messages.len(),
+        );
+        send.audience = entry.audience;
+        send.after_row = tile.messages.iter().rev().find_map(|row| row.row_id);
+        tile.optimistic = Some(send);
+        tile.sync_list_tail();
+        self.persist_workspace(cx);
+        self.submit_text(key, entry.text, entry.typed, cx);
+        cx.notify();
     }
 
     pub(super) fn outbox_reply(
@@ -339,11 +487,11 @@ impl Workspace {
                 tile.messages.len(),
             ));
             let audience = tile.transcript_view().unwrap_or_default();
+            let names = tile.own_images().map(|image| image.name.clone()).collect();
             if let Some(send) = &mut tile.optimistic {
                 send.audience = audience;
                 send.after_row = tile.messages.iter().rev().find_map(|row| row.row_id);
-                send.attachment_names =
-                    tile.images.iter().map(|image| image.name.clone()).collect();
+                send.attachment_names = names;
             }
             tile.draft.update(cx, |editor, cx| {
                 editor.last_sent = editor.text.clone();

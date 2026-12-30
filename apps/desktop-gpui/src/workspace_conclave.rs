@@ -356,11 +356,16 @@ impl Tile {
         }
     }
 
-    pub(super) fn composer_images(&self, view: View) -> &[PastedImage] {
-        match &self.conclave {
+    /// Without the files of held messages, which are not part of the one being sent.
+    pub(super) fn composer_images(&self, view: View) -> Vec<&PastedImage> {
+        let images = match &self.conclave {
             Some(state) if state.enabled && state.view != view => &state.images,
             _ => &self.images,
-        }
+        };
+        images
+            .iter()
+            .filter(|image| !self.held_files().any(|id| id == image.id))
+            .collect()
     }
 
     pub(super) fn submit_view(&self) -> View {

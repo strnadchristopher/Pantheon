@@ -1140,13 +1140,13 @@ def reconnect(runner):
             for marker in ("dropped", "dial-held"):
                 eventually((directory / marker).exists, bool, f"WebSocket fixture did not report {marker}")
             waiting = w.wait(lambda f: f["state"]["boot"] == "reconnecting"
-                             and f["anchors"].get("send", {}).get("ax", {}).get("disabled") is True,
-                             "reconnecting did not keep the composer with Send disabled")
+                             and f["anchors"].get("send", {}).get("ax", {}).get("disabled") is False,
+                             "reconnecting did not keep the composer with Send enabled")
             require("statusWorkspace" in waiting["anchors"], "reconnecting lost the workspace label")
             w.capture("reconnecting", {"socketDropped": (directory / "dropped").exists(),
                                        "dialHeld": not (directory / "connected-2").exists(),
                                        "draftPreserved": waiting["state"]["draft"] == draft,
-                                       "sendDisabled": waiting["anchors"]["send"]["ax"]["disabled"]})
+                                       "sendEnabled": not waiting["anchors"]["send"]["ax"]["disabled"]})
             (directory / "release").touch()
             settled = w.wait(lambda f: f["state"]["boot"] == "ready" and len(w.replies(f)) == 1
                              and observed_button(f, "send", "Send"),
