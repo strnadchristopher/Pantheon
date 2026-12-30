@@ -34,7 +34,8 @@ lane="${LANE_NAME:-$(basename "$here")}"
 cmd="${1:-help}"
 shift || true
 target="${LANE_TARGET:-linux-x86_64}"
-ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600 -o ConnectTimeout=4 -o BatchMode=yes)
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=4 -o BatchMode=yes)
 state="${XDG_CACHE_HOME:-$HOME/.cache}/pantheon-lane"
 mkdir -p "$state"
 

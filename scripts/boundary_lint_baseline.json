@@ -11,6 +11,7 @@
     "plugins/browser/firecrawl/provider.py plugins.browser._common.CloudBrowserProvider": 1,
     "plugins/compute-scheduler/store.py hermes_cli.sqlite_util.open_db": 1,
     "plugins/compute-scheduler/tool.py gateway.compute_watch.hold": 1,
+    "plugins/compute-scheduler/tool.py gateway.compute_watch.lead_name": 1,
     "plugins/compute-scheduler/tool.py gateway.compute_watch.leads": 1,
     "plugins/compute-scheduler/tool.py gateway.compute_watch.person_said": 1,
     "plugins/compute-scheduler/tool.py gateway.local_desktop_ui.project_turn": 1,

@@ -61,7 +61,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
 | `image_gen/xai` | image backend | xAI `grok-2-image` backend |
 | `hermes-achievements` | dashboard tab | Steam-style collectible badges generated from your real Hermes session history |
-| `compute-scheduler` | tool + native pane | Agents queue work for your computers with `compute_queue`; it runs in the hours you set in the Compute pane, and a watcher retries, reroutes or reports what goes wrong. On by default |
+| `compute-scheduler` | tool + native pane | Agents queue work for your computers with `compute_queue`; it runs in the hours you set in the Compute pane, or for as long as you tell your main agent a computer is available or not, and a watcher retries, reroutes or reports what goes wrong. On by default |
 | `kanban/dashboard` | dashboard tab | Kanban board UI for the multi-agent dispatcher — tasks, comments, fan-out, board switching. See [Kanban Multi-Agent](./kanban.md). |
 
 Memory providers (`plugins/memory/*`) and context engines (`plugins/context_engine/*`) are listed separately on [Memory Providers](./memory-providers.md) — they're managed through `pantheon memory` and `pantheon plugins` respectively. The full per-plugin detail for the two long-running hooks-based plugins follows.
