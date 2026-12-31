@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 
 from . import link, machines, store, windows
-from .opening import clock, is_open
+from .opening import clock, is_open, why_closed
 
 IN_USE_SECONDS = 600    # the pointer moved this recently
 LOST_SECONDS = 900      # a running job's host has not answered for this long
@@ -143,8 +143,7 @@ def _check(db, row, seen, now, call):
     if row['cancel']:
         why = 'cancelled'
     elif not row['asked'] and not is_open(db, host, now):
-        said = store.override(db, host['name'], now)
-        why = f'the user closed {host["name"]}' if said and not said['available'] else 'the free hours ended'
+        why = why_closed(db, host, now)
     elif 'desktop' in needs and seen.get('locked'):
         why = 'the screen was locked'
     # A desktop job moves the pointer itself, so there only a fullscreen program of his counts for the others.
@@ -272,8 +271,9 @@ def _missed(db, row, host, now):
     """The hours a waiting job was held for closed without it: its owner hears that once."""
     if row['blocked_since'] and not row['missed_told'] and not row['asked'] and not is_open(db, host, now):
         store.change(db, row['id'], missed_told=1)
-        store.record(db, row['id'], now, 'the free hours ended before it could start')
-        store.notify(db, row, now, f'The free hours ended before it could start ({row["note"]}). It stays queued.')
+        why = why_closed(db, host, now)
+        store.record(db, row['id'], now, f'{why} before it could start')
+        store.notify(db, row, now, f'{why[0].upper()}{why[1:]} before it could start ({row["note"]}). It stays queued.')
 
 
 def tick(db, now, call=link.call):

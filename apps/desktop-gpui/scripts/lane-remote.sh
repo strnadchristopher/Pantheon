@@ -1,6 +1,6 @@
 # The build-machine half of `lane`. Never run by hand: `lane` pipes it to `bash -s` on the
 # chosen host (so the host's login shell, fish on Archie, never parses a command).
-#   args: <lane> <mvp> <profile> __prepare | <step> [<step> ...]
+#   args: <lane> <mvp> <profile> __prepare [prune] | <step> [<step> ...]
 #   step: "check" | "test [filter ...]" | "build" | "fullshell" | "pytest <paths>"
 #         | "accept [PARITY_*=v ...]" | "perf [PARITY_*=v ...]"
 #   any cargo step also takes --features=NAME
@@ -26,8 +26,10 @@ if [ "${1:-}" = __prepare ]; then
   mkdir -p "$lanes" "$build"
   # A lane nobody has run for three days is a finished branch: its disk goes back, except the
   # newest warm one, which seeds the next worktree.
-  keep="$(ls -t "$lanes"/*/.warm 2>/dev/null | head -1)"; keep="${keep%/.warm}"
-  find "$lanes" -mindepth 1 -maxdepth 1 -type d -mtime +3 ! -path "$keep" ! -path "$dir" -exec rm -rf {} + 2>/dev/null
+  if [ "${2:-}" = prune ]; then
+    keep="$(ls -t "$lanes"/*/.warm 2>/dev/null | head -1)"; keep="${keep%/.warm}"
+    find "$lanes" -mindepth 1 -maxdepth 1 -type d -mtime +3 ! -path "$keep" ! -path "$dir" -exec rm -rf {} + 2>/dev/null
+  fi
   if [ -d "$dir/src" ]; then touch "$dir"; exit 0; fi
   seed="$(ls -t "$lanes"/*/.warm 2>/dev/null | head -1)"
   if [ -n "$seed" ]; then
@@ -49,7 +51,7 @@ fi
 
 : >>"$dir/.lock"
 exec 9<"$dir/.lock"
-flock 9
+if command -v flock >/dev/null 2>&1; then flock 9; else lockf -s 9; fi  # macOS has lockf only
 
 in_build() { # run a command with this lane mounted at the shared build path
   if command -v bwrap >/dev/null 2>&1; then
@@ -64,6 +66,9 @@ warm() { touch "$dir/.warm"; }
 # The lane's build: the app's own code unoptimized, so an edit rebuilds in seconds; what it depends
 # on optimized once, so the UI journeys drive it at close to release speed.
 quick=(--config 'profile.dev.package."*".opt-level=3')
+# macOS aborts a process that asks for the keyboard layout from two threads, as parallel GPUI tests do.
+# One at a time, the two editor tests that need the main thread fail by name and the rest still run.
+[ "$(uname -s)" != Darwin ] || export RUST_TEST_THREADS=1
 # The binary a journey drives is the optimized one (journeys are timed against it; an unoptimized
 # app loses the text a journey types). Only its rebuild is made incremental, so an edit costs
 # seconds, not a full optimized compile of the app.
@@ -151,7 +156,7 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
 
 step() {
   local cmd="$1" label="$1${2:+ ${*:2}}"; shift
-  local t0=$EPOCHREALTIME rc=0 features=() words=() word
+  local t0=${EPOCHREALTIME:-$(date +%s)} rc=0 features=() words=() word
   for word in "$@"; do
     case "$word" in --features=*) features=(--features "${word#*=}") ;; *) words+=("$word") ;; esac
   done
@@ -179,7 +184,7 @@ step() {
     *) echo "lane: unknown step '$cmd'" >&2; rc=2 ;;
   esac
   [ "$rc" = 0 ] && case "$cmd" in check|test|build|fullshell) warm ;; esac
-  awk -v c="$label" -v s="$t0" -v e="$EPOCHREALTIME" -v rc="$rc" 'BEGIN{printf "lane: step %s %s in %.1fs\n", c, (rc==0?"ok":"FAILED"), e-s}' >&2
+  awk -v c="$label" -v s="$t0" -v e="${EPOCHREALTIME:-$(date +%s)}" -v rc="$rc" 'BEGIN{printf "lane: step %s %s in %.1fs\n", c, (rc==0?"ok":"FAILED"), e-s}' >&2
   return "$rc"
 }
 

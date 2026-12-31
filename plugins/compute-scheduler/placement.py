@@ -67,6 +67,11 @@ def _heard(ask, *args, **given):
         return None
 
 
+def sees_machines(client):
+    """Whether any helper is connected. Without one, only this machine is known."""
+    return any(host['connected'] for host in _heard(client and client.hosts) or [])
+
+
 @contextmanager
 def _writing(now, client):
     """One writer at a time, so two requests can never both take the last place."""
@@ -269,7 +274,8 @@ def _bury(db, now):
 def _yield_to_him(db, now):
     """Stop work where he sat down or closed the computer, and let it go on when he left. ``{run: 'pause' | 'resume'}``."""
     wanted = {}
-    for row in db.execute("SELECT * FROM placements WHERE state='running'").fetchall():
+    # A lane runs over its own ssh, not as a helper's job: nothing here can pause it, so it is never shown as paused.
+    for row in db.execute("SELECT * FROM placements WHERE state='running' AND kind!='lane'").fetchall():
         there = machines.state(db, store.host(db, row['host']), now).name
         # A paused button hides whether he is there, and an unreachable host cannot say: both keep things as they are.
         # Work on the desktop moves the pointer itself, so there his presence cannot be told from the work.

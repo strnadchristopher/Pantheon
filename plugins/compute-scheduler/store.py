@@ -7,7 +7,7 @@ from uuid import uuid4
 from hermes_cli.sqlite_util import add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
-from . import windows
+from . import reservations, windows
 
 OPEN = ('queued', 'running')
 RESOURCES = ('gpu', 'cpu', 'desktop')
@@ -22,7 +22,7 @@ HERE = 'noah'  # this machine: no ssh name, and the last choice, because the gat
 # host, agents, agents during an Xcode build, load per core, free RAM (GB), free disk (GB)
 LIMITS = (('archie', 10, 10, 1.5, 4, 20), ('sonnet', 6, 2, 1.5, 2, 20), ('haiku', 3, 3, 1.5, 1.5, 5),
           ('noah', 2, 2, 1.0, 1.5, 10))
-VERSION = 3  # raise it with every change to the schema or the rows above
+VERSION = 4  # raise it with every change to the schema or the rows above
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS hosts (name TEXT PRIMARY KEY, ssh TEXT NOT NULL, tz TEXT NOT NULL, hours TEXT NOT NULL,
   seen TEXT NOT NULL DEFAULT '{}');
@@ -63,6 +63,7 @@ def _initialize(db):
     with write_txn(db):
         for statement in filter(str.strip, _SCHEMA.split(';')):
             db.execute(statement)
+        db.execute(reservations.SCHEMA)
         add_column_if_missing(db, 'jobs', 'draining', 'draining INTEGER NOT NULL DEFAULT 0')
         add_column_if_missing(db, 'placements', 'leaving_since', 'leaving_since REAL')
         db.executemany('INSERT OR IGNORE INTO hosts (name, ssh, tz, hours) VALUES (?,?,?,?)', HOSTS)
@@ -121,11 +122,18 @@ def end_override(db, host_name):
         raise ValueError(f'{host_name} follows its weekly hours already')
 
 
+def reservation(db, host_name, now):
+    """The reservation that keeps agents off this computer now, if one does."""
+    return reservations.in_force(reservations.standing(db, host_name, override(db, host_name, now), now), now)
+
+
 def free(db, host_row, now):
-    """The spans this computer is open to agents: its weekly hours under the user's override."""
+    """The spans this computer is open to agents: its weekly hours under the user's override, less what is reserved."""
     spans = windows.spans(host_row['hours'], host_row['tz'], now)
     said = override(db, host_row['name'], now)
-    return windows.overridden(spans, now, available=said['available'], until=said['until']) if said else spans
+    if said:
+        spans = windows.overridden(spans, now, available=said['available'], until=said['until'])
+    return reservations.without(spans, reservations.standing(db, host_row['name'], said, now), now)
 
 
 def job(db, job_id):

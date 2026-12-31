@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-link, opening, store, tool, ui, watcher, windows = (
-    import_module(f'plugins.compute-scheduler.{name}') for name in ('link', 'opening', 'store', 'tool', 'ui', 'watcher', 'windows'))
+link, opening, reservations, store, tool, ui, watcher, windows = (import_module(f'plugins.compute-scheduler.{name}') for name in (
+    'link', 'opening', 'reservations', 'store', 'tool', 'ui', 'watcher', 'windows'))
 TZ = 'America/Chicago'
 HOURS = 'Sun-Fri 02:00-16:00'
 
@@ -318,6 +318,35 @@ def test_closed_until_a_time_reopens_by_itself(db, far):
     assert 'starts Mon Dec 28, 11:00 AM' in store.job(db, job)['note']
     watcher.tick(db, at(28, 11), far)
     assert state(db, job)[0] == 'running'
+
+
+def reserve(db, now, start, until):
+    return reservations.add(db, 'archie', now, start=start, until=until, who='Gwen', why='a benchmark')
+
+
+def test_a_reservation_stops_and_holds_queued_work_then_ends_by_itself(db, far):
+    now, until = at(28, 9), at(28, 11)
+    running, his = add(db, now), add(db, now, asked='run it on archie now')
+    watcher.tick(db, now, far)
+    reserve(db, now + 60, now + 60, until)
+    waiting = add(db, now + 60)
+    watcher.tick(db, now + 61, far)
+    assert [state(db, job)[0] for job in (running, waiting, his)] == ['queued', 'queued', 'running']
+    assert any('reserved by Gwen' in row['what'] for row in db.execute('SELECT what FROM events WHERE job=?', (running,)))
+    assert opening.availability(db, store.host(db, 'archie'), now + 61).startswith('Reserved by Gwen until Mon Dec 28')
+    watcher.tick(db, until, far)
+    assert state(db, running)[0] == state(db, waiting)[0] == 'running'
+
+
+def test_a_job_that_would_run_into_a_reservation_waits_for_its_end(db, far):
+    now = at(28, 9)
+    say(db, now, True)
+    reserve(db, now + 1, at(28, 10), at(28, 11))
+    short, long = add(db, now + 2, seconds=1800), add(db, now + 2, seconds=2 * 3600)
+    watcher.tick(db, now + 2, far)
+    assert [state(db, job)[0] for job in (short, long)] == ['running', 'queued']
+    assert '11:00 AM' in store.job(db, long)['note']
+    assert opening.availability(db, store.host(db, 'archie'), now + 2) == 'Open to agents until Mon Dec 28, 10:00 AM'
 
 
 def test_only_a_lead_with_his_words_overrides_the_hours(db, monkeypatch):

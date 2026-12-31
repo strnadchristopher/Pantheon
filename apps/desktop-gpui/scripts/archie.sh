@@ -9,6 +9,10 @@ here="$(cd "$(dirname "$0")/../../.." && pwd)"
 lane="$(basename "$here")"
 cmd="${1:-check}"
 shift || true
+if ! why="$(python3 "$here/apps/desktop-gpui/scripts/host-open" archie)"; then
+  echo "archie.sh: not using ${why:-archie: its hours could not be read}" >&2
+  exit 2
+fi
 # One login for all three steps, the same one `lane` uses. A dead connection is dropped after a minute.
 ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600
   -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=10 -o BatchMode=yes)
