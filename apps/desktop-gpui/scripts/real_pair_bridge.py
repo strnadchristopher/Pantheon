@@ -8,6 +8,9 @@ interpreter on the same embedded bridge the client ships (``plugin_routes`` + ``
 ``gateway_bridge``, concatenated as ``src/gateway.rs`` does) in ``--attach`` mode, so every frame
 travels the production path to the gateway serving ``HERMES_HOME``.
 
+The journey owns that gateway, as a service manager would. Otherwise the client, finding none during a
+simulated outage, starts an ordinary one with no fake login, and every later check measures that one.
+
 With ``REAL_PAIR_WIRE_DIR`` set, every request the client sends is also logged (method and a short
 form of its params) to ``wire-<pid>.jsonl`` there; replies and events pass straight through.
 
@@ -20,6 +23,15 @@ import re
 import subprocess
 import sys
 import time
+
+
+OWNED_BRIDGE = """
+import runpy, sys
+from hermes_cli import gateway_runtime_service
+gateway_runtime_service.discover_existing_gateway_service = lambda *_args, **_kwargs: "the journey"
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 def drop_fixture() -> None:
@@ -54,7 +66,7 @@ def main() -> int:
     python = os.environ["REAL_PAIR_PYTHON"]
     os.environ["PYTHONPATH"] = os.environ["REAL_PAIR_TREE"]
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    argv = [python, "-B", "-u", os.environ["REAL_PAIR_BRIDGE"], "--attach"]
+    argv = [python, "-B", "-u", "-c", OWNED_BRIDGE, os.environ["REAL_PAIR_BRIDGE"], "--attach"]
     wire = os.environ.get("REAL_PAIR_WIRE_DIR")
     if not wire:
         os.execv(python, argv)
