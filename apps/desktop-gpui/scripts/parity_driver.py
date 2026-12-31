@@ -29,9 +29,10 @@ USAGE_OFFER_ANCHORS = frozenset(("usage-offer", "usage-details", "usage-share", 
 
 
 def at_rest(frame):
-    """Panes and the plugin dock have stopped sliding, so a painted rect is where a
-    click lands. Builds without workspace motion report no "motion" field and are always settled."""
-    return not any(frame.get("state", {}).get("motion", {}).values())
+    """Panes, the plugin dock and the sidebar have stopped sliding, so a painted rect is where a
+    click lands. Builds that report no motion fields are always settled."""
+    state = frame.get("state", {})
+    return not any(state.get("motion", {}).values()) and not state.get("shell", {}).get("sidebarMoving")
 
 
 class Unavailable(RuntimeError):
