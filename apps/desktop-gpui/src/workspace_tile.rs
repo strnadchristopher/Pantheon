@@ -316,12 +316,10 @@ impl Tile {
             self.main_chat = Default::default();
         }
         self.usage_hold.resumed(&snapshot.usage_hold);
-        if !same_session || home {
-            // Until the gateway's roster is read again the last one stands: without it the subagent bar
-            // counts from old notices, and a question left open long ago flashes as a running task.
-            let roster = self.live_activity.home_subagents.take();
+        if !same_session {
             self.live_activity = Default::default();
-            self.live_activity.home_subagents = roster.filter(|_| same_session);
+        } else if home {
+            self.live_activity.restart_home();
         }
         if not_modified {
             if !home && self.preview {

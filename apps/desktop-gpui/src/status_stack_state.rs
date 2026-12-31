@@ -364,8 +364,9 @@ impl Workspace {
                                 self.poll_child_session(key, cx);
                             }
                         }
-                        Ok(_) => {}
+                        Ok(snapshot) => tile.live_activity.read_home_roster(&snapshot),
                         Err(_) => {
+                            tile.live_activity.home_roster_read = true;
                             tile.live_activity.unsupported.insert(kind);
                         }
                     },

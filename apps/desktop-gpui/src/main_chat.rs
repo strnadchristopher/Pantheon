@@ -126,8 +126,8 @@ pub struct MainChat {
     /// Rows of hidden turns. A later page can start inside one, without the row that opened it.
     hidden: HashSet<u64>,
     lead: usize,
-    /// Each task's newest notice, shown or not, oldest first: the subagent bar counts from these until
-    /// the gateway's own roster is read.
+    /// Each task's newest notice, shown or not, oldest first: the subagent bar counts from these when
+    /// the gateway sends no roster of its own.
     tasks: Vec<Message>,
 }
 

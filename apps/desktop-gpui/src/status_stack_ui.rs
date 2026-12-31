@@ -586,10 +586,7 @@ impl Workspace {
         if !self.is_home(tile) {
             return Vec::new();
         }
-        hermes_desktop_gpui::transcript::home_roster(
-            tile.live_activity.home_subagents.as_deref(),
-            tile.main_chat.tasks(),
-        )
+        tile.live_activity.home_tasks(tile.main_chat.tasks())
     }
 
     /// Every active subagent on this session: Oracle's dispatched sessions

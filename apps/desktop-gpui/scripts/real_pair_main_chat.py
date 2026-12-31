@@ -259,7 +259,7 @@ def subagent_bar(j, check, pair):
     """The main agent hands one task off: its bar counts the task while it runs, and leaves when it ends.
 
     An old question the gateway lists no task for sits in the chat throughout: it never counts, not even
-    while the chat is being read again."""
+    while the chat is being opened or read again."""
     b, w = j.backend, j.window
     b.set_control("model.json", [
         {"when": "A Home assignment update just arrived", "reply": "The pier is measured."},
@@ -294,6 +294,16 @@ def subagent_bar(j, check, pair):
     b.set_control("home-notes.json", ASKS)
     seen = labels(lambda f: any("SHOWN-PROJECT" in words for _, words in f["state"]["messages"]), 30)
     seen += labels(lambda f: False, 3)
+    # Coming back from a chat in use reads this one before the gateway's list of tasks: hold the list back to
+    # see that gap.
+    pair.new_chat(w)
+    pair.send(w, "Is the tide in")
+    slow = j.runner.private / "client-a" / "slow.json"
+    slow.write_text('{"subagent.list": 1.5}')
+    w.click("noah-home")
+    seen += labels(lambda f: False, 4)
+    slow.unlink()
+    pair.wait(w, lambda f: f["state"]["home"] and f["state"]["session"] == home, "the main agent did not open again")
     check("no bar before a task starts", set(seen) == {None} and roster() == [], (set(seen), roster()))
     pair.send(w, "Please have the pier measured", reply=False)
     shown = pair.soft_wait(w, lambda f: label(f) is not None, 12)
