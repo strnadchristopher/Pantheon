@@ -1076,7 +1076,9 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # From here every exit (a READY publication that raises included) runs the shutdown tail,
         # which stops the cron ticker and housekeeping before the adapters they deliver through close.
         from gateway.run_runtime import publish_gateway_runtime_ready, wait_gateway_runtime
+        from hermes_cli import gc_pauses
         try:
+            gc_pauses.install()
             await await_session_socket_preload(ws_preload)
             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
             publish_gateway_runtime_ready(runner)
@@ -1092,6 +1094,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
                 warm_gateway_dashboard(runner)
             await wait_gateway_runtime(runner)
         finally:
+            gc_pauses.uninstall()
             try:
                 await runner.stop()
             finally:

@@ -18,6 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from hermes_cli import gc_pauses
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_COOLDOWN_SECONDS = 60.0
@@ -59,6 +61,10 @@ def _config_settings() -> tuple[bool, float, int, float]:
         _cooldown_seconds(settings.get("cooldown_seconds")),
         _coerce(settings.get("log_every_n"), _DEFAULT_LOG_EVERY_N, int, 1),
         _coerce(settings.get("info_log_min_delta_mb"), _DEFAULT_INFO_LOG_MIN_DELTA_MB, float, 0.0))
+
+
+def trimming_enabled() -> bool:
+    return _config_settings()[0]
 
 
 def _coerce(value: Any, default, cast, floor):
@@ -180,7 +186,9 @@ def trim_memory(
         try:
             before = collect_memory_snapshot()
             started = time.perf_counter()
-            if collect:
+            if collect and force:
+                gc_pauses.collect_everything()  # memory is the emergency: include the frozen heap
+            elif collect:
                 gc.collect()
             # Cycle collection is allocator-independent; only the page release needs glibc.
             trim_result = trim(0) if trim is not None else 0
@@ -222,7 +230,8 @@ def note_agent_closed() -> None:
 
 def trim_memory_when_idle(*, reason: str) -> bool:
     """Timer-lane trim: allocator release only, plus ONE full collection per quiet period once no turn has run
-    in this process for ``IDLE_COLLECT_AFTER_SECONDS`` (again only after a later agent close)."""
+    in this process for ``IDLE_COLLECT_AFTER_SECONDS`` (again only after a later agent close). A gateway that
+    is never quiet still gets one when ``gc_pauses`` says its frozen heap is overdue."""
     global _idle_collected_for, _agent_closed_since_idle_collect
     from agent.review_idle_queue import QUEUE
 
@@ -232,10 +241,11 @@ def trim_memory_when_idle(*, reason: str) -> bool:
             quiet_since != _idle_collected_for or _agent_closed_since_idle_collect)
         if due:
             _idle_collected_for, _agent_closed_since_idle_collect = quiet_since, False
-    if not due or not _config_settings()[0]:
+    overdue = not due and gc_pauses.whole_collect_overdue()
+    if not (due or overdue) or not _config_settings()[0]:
         return trim_memory(reason=reason, collect=False)
     started = time.perf_counter()
-    freed = gc.collect()
-    logger.info("idle full collection: reason=%s quiet_s=%d unreachable=%d duration_ms=%.1f",
-                reason, quiet_for, freed, (time.perf_counter() - started) * 1000)
-    return trim_memory(force=True, reason=f"{reason} after idle collection", collect=False)
+    freed = gc_pauses.collect_everything()
+    logger.info("%s full collection: reason=%s quiet_s=%d unreachable=%d duration_ms=%.1f",
+                "overdue" if overdue else "idle", reason, quiet_for, freed, (time.perf_counter() - started) * 1000)
+    return trim_memory(force=True, reason=f"{reason} after full collection", collect=False)
