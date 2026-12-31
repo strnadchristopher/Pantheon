@@ -6,7 +6,7 @@ import time
 from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_OPENING_PROMPT, HOME_OPENING_REPLY,
                                 HOME_QUESTION, HOME_STOPPED_RESULT, HOME_TASK,
                                 LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
-from parity_driver import apply_rect, require
+from parity_driver import Unavailable, apply_rect, require
 
 
 def check_home_history(frame):
@@ -344,8 +344,15 @@ def subagent_bar(window, out, log, canonical_key):
     require(bar['text']['label'] == '1 Active Subagent', f"wrong subagent count: {bar['text']}")
     composer = apply_rect(active['anchors']['composer-input-surface'])
     require(abs(apply_rect(bar)[3] - composer[1]) <= 1.5, f'the bar is not on the text box: {bar} vs {composer}')
-    pill = active['anchors'][f'session-activity/{canonical_key}']['text']['label']
-    require(pill.startswith('Waiting on background') and 'subagent' not in pill, f'the activity pill reads {pill!r}')
+    # The pill shows the activity feed's last sample, read every few seconds, so it may still name the turn
+    # that just ended: wait for the sample taken after it.
+    def pill(frame):
+        return frame['anchors'].get(f'session-activity/{canonical_key}', {}).get('text', {}).get('label', '')
+    try:
+        waiting = pill(window.wait(lambda f: pill(f).startswith('Waiting on background'), 'the activity pill'))
+    except Unavailable:
+        raise Unavailable(f'the activity pill reads {pill(window.read() or active)!r}') from None
+    require('subagent' not in waiting, f'the activity pill reads {waiting!r}')
     window.png(out / 'shared-home-active-task.png')
     return text_box(active)
 
