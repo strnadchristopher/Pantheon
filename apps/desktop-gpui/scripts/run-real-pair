@@ -12,10 +12,15 @@
 #              REAL_PAIR_OUT      parent of the artifact directory (default: $LANE_DIR, else /tmp)
 #              REAL_PAIR_TOOLS    extra PATH entry for xwininfo/xprop if the host lacks them
 #              REAL_PAIR_STEPS    comma list of journey steps to run (default: all)
+#              WLR_XWAYLAND       Xwayland to run (default: the pre-26.1 copy in ~/.cache, if present)
 #              CARGO_TARGET_DIR   where the release client lives when no binary is given
 #              REAL_PAIR_WS_WIRE_COMPRESSION=0  the gateway refuses the client's compressed WebSocket frames
 set -euo pipefail
 umask 077
+# Xwayland 26.1 never reports Shift or Control as held for the driver's keys (see lane-remote.sh), so
+# use the older one where the host has it. A WLR_XWAYLAND set by the caller wins.
+xwayland="$HOME/.cache/pantheon-gamescope-pre1226/xw/usr/bin/Xwayland"
+[[ -n ${WLR_XWAYLAND:-} || ! -x $xwayland ]] || export WLR_XWAYLAND=$xwayland
 scripts=$(dirname "$(realpath "$0")")
 tree=$(realpath "$scripts/../../..")
 binary=$(realpath "${1:-${CARGO_TARGET_DIR:-$tree/target}/release/hermes-desktop-gpui}")

@@ -96,6 +96,7 @@ src/local_attach.rs logic
 src/local_runtime.rs logic
 src/machines.rs logic
 src/machines_ui.rs full
+src/main_chat.rs logic
 src/main.rs full
 src/management_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/markdown.rs logic

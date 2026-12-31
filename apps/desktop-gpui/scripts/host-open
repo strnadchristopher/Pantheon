@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""host-open HOST: may agents use this build machine now? Exit 0 yes; 1 no, with the reason on stdout.
+
+It reads the compute scheduler's queue file on this computer and never contacts the machine, so it also answers for a
+lane the scheduler did not place, and while the gateway runs a release older than this checkout. A computer without a
+queue file, and a machine the queue does not know, have no hours to keep.
+"""
+from contextlib import closing
+from datetime import datetime
+from importlib import util
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+QUEUE = Path("plugin-data") / "compute-scheduler" / "queue.db"
+
+
+def queue_file():
+    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    homes = [home, home.parent.parent] if home.parent.name == "profiles" else [home]
+    return next((found for found in (home / QUEUE for home in homes) if found.is_file()), None)
+
+
+def load(name):
+    source = Path(__file__).resolve().parents[3] / "plugins" / "compute-scheduler" / f"{name}.py"
+    spec = util.spec_from_file_location(f"compute_{name}", source)
+    module = util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def closed(db, name, now):
+    """Why agents may not use this machine now, or None."""
+    host = db.execute("SELECT * FROM hosts WHERE name=? OR ssh=?", (name, name)).fetchone()
+    if host is None:
+        return None
+    tables = {row["name"] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def one(table, where, *values):  # an older release's queue file lacks the newer tables
+        return db.execute(f"SELECT * FROM {table} WHERE {where}", values).fetchone() if table in tables else None
+
+    said = one("overrides", "host=? AND (until IS NULL OR until>?)", host["name"], now)
+    reservations = load("reservations")
+    found = reservations.standing(db, host["name"], said, now) if "reservations" in tables else []
+    held = reservations.in_force(found, now)
+    own = one("jobs", "id=? AND host=? AND state='running'", os.environ.get("COMPUTE_JOB", ""), host["name"])
+    if own:  # part of a job the queue itself started there; a scheduler older than reservations may start one in them
+        return reservations.sentence(held, host["tz"]) if held and not own["asked"] else None
+    if one("pauses", "host=?", host["name"]):
+        return "paused"
+    if one("jobs", "host=? AND state='running' AND exclusive=1", host["name"]) or one(
+            "placements", "host=? AND state IN ('reserved', 'running') AND exclusive_seconds IS NOT NULL", host["name"]):
+        return "a job there has the computer to itself"
+    windows = load("windows")
+    free = windows.spans(host["hours"], host["tz"], now)
+    if said:
+        free = windows.overridden(free, now, available=said["available"], until=said["until"])
+    free = reservations.without(free, found, now)
+    if free and free[0].start <= now:
+        return None
+    if held and not (said and not said["available"]):
+        return reservations.sentence(held, host["tz"])
+    if not free:
+        return "closed to agents until further notice"
+    opens = datetime.fromtimestamp(free[0].start, ZoneInfo(host["tz"]))
+    return f"closed to agents until {opens:%a %b} {opens.day}, {opens:%H:%M}"
+
+
+def main():
+    name, queue = sys.argv[1], queue_file()
+    if queue is None:
+        return 0
+    try:
+        with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            why = closed(db, name, time.time())
+    except (sqlite3.Error, ValueError) as exc:
+        why = f"its hours could not be read: {exc}"
+    if why:
+        print(f"{name}: {why}")
+    return int(bool(why))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

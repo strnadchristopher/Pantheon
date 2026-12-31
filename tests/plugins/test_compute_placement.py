@@ -7,8 +7,8 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 import pytest
 
-machines, placement, store, watcher = (
-    import_module(f'plugins.compute-scheduler.{name}') for name in ('machines', 'placement', 'store', 'watcher'))
+hold, machines, placement, store, watcher = (
+    import_module(f'plugins.compute-scheduler.{name}') for name in ('hold', 'machines', 'placement', 'store', 'watcher'))
 NOON = datetime(2026, 12, 28, 12, tzinfo=ZoneInfo('America/Chicago')).timestamp()  # a Monday, inside Archie's hours
 GB = machines.GB
 
@@ -297,3 +297,44 @@ def test_a_place_nobody_starts_is_given_back(hub):
     ask(hub, 'one', needs={'gpu': True})
     later(hub, 150)
     assert placement.status('one', hub.now).state == 'ended' and not placement.started('one', hub.now)
+
+
+def test_a_lane_keeps_its_place_while_its_script_lives(hub, monkeypatch):
+    monkeypatch.setattr(hold, 'POLL_SECONDS', 0)
+    monkeypatch.setattr(hold.placement.time, 'time', lambda: hub.now)
+    said, lives = [], iter([True, True, False])
+
+    def alive():
+        going = next(lives)
+        if said and going:
+            hub.metrics['archie']['person']['active'] = True
+            placement.sweep(hub.now, hub)
+            assert placement.status('build', hub.now).state == 'running', 'no helper job of it can be paused'
+        return going
+    hold.hold({'id': 'build', 'kind': 'lane', 'title': 'Build', 'needs': {'features': ['cargo'], 'os': 'linux', 'cpu': 8}}, 0, hub, alive,
+              said.append)
+    assert said == ['placed archie archie']
+    assert placement.status('build', hub.now).state == 'ended'
+
+
+def test_a_script_hears_why_there_is_no_place_and_chooses_itself_without_helpers(hub, monkeypatch):
+    monkeypatch.setattr(hold.placement.time, 'time', lambda: hub.now)
+    said = []
+    hold.hold({'id': 'ios', 'kind': 'lane', 'title': 'iOS', 'needs': {'features': ['blender']}}, 0, hub, lambda: True, said.append)
+    assert said[0].startswith('none ') and 'archie: it has no blender' in said[0]
+    assert placement.status('ios', hub.now).state == 'ended'
+    hub.down = True
+    hold.hold({'id': 'x', 'kind': 'lane', 'title': 'x'}, 0, hub, lambda: True, said.append)
+    hold.hold({'id': 'x', 'kind': 'lane', 'title': 'x'}, 0, None, lambda: True, said.append)
+    assert said[1:] == ['unseen', 'unseen']
+
+
+def test_a_reserved_computer_takes_no_new_agent_and_tells_the_ones_there_to_leave(hub):
+    first = run(hub, 'first', needs={'os': 'linux', 'features': ['cargo'], 'ram_gb': 30}, repeat_safe=True)
+    with store.opened() as db:
+        import_module('plugins.compute-scheduler.reservations').add(
+            db, first.host, hub.now, start=hub.now, until=hub.now + 3600, who='Gwen', why='a benchmark')
+    there = placement.status('first', hub.now)
+    assert there.leave and 'Reserved by Gwen' in there.why
+    second = ask(hub, 'second', needs={'os': 'linux', 'features': ['cargo']})
+    assert second.host != first.host

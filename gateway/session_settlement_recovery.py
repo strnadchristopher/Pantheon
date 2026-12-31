@@ -183,6 +183,11 @@ def gateway_refusal_boundary(captured, outcome):
     surface, error = value.get('error_surface'), value.get('error')
     if outcome != 'failed' or not isinstance(surface, dict) or not isinstance(error, str) or not error:
         return None
+    if value.get('resolution_failed'):
+        # ``error`` is the resolver's raw text here (URLs, status codes): the chat keeps the readable reason.
+        # An unclassified failure's sentence names no fix, the gateway's reply does.
+        readable = None if surface.get('kind') == 'internal' else surface.get('sentence')
+        error = readable or value.get('final_response') or error
     return error, {'error': error, 'error_surface': dict(surface)}
 
 

@@ -15,4 +15,6 @@ if [ -z "$sha" ] || [ ! -x "$release/venv/bin/python" ]; then
   exit 127
 fi
 export HERMES_PYTHON="$release/venv/bin/python" HERMES_INSTALL_STATE_DIR="$release/install-state"
+# `--module NAME ARGS...` runs one module of the release, without the CLI's seconds of startup.
+if [ "${1:-}" = --module ]; then shift; exec "$HERMES_PYTHON" -I -m "$@"; fi
 exec "$HERMES_PYTHON" -I -m hermes_cli.main "$@"

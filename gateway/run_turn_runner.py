@@ -116,6 +116,20 @@ def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
         prefix_row_matches=lambda before, after: before is after)
 
 
+def _refused_before_agent(ctx, result: dict) -> dict:
+    """Stamp a turn refused before any agent existed: nothing wrote its user row, so the gateway must
+    (an absent flag means the agent did, and the message vanished from a reopened chat). A hidden input
+    stays unsaved: a restart's continuation is refused again on every wait for the backend, and each
+    round would add a row. The descriptor makes settlement save the reason beside the message
+    (``gateway_refusal_boundary``) instead of the generic "Send it again"."""
+    if getattr(ctx, "persist_user_display_kind", None) != "hidden":
+        from agent.error_surface import build_error_surface_from_result
+        result["agent_persisted"] = False
+        result.setdefault("error_surface", build_error_surface_from_result(
+            result, result.get("provider", ""), result.get("model", "")))
+    return result
+
+
 def _agent_persisted_flag(result, agent) -> bool:
     """Whether the runtime that ran this turn already wrote its rows to SQLite. An explicit
     ``agent_persisted`` in *result* (codex app-server) wins; otherwise the agent must actually
@@ -1488,6 +1502,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 result = refused_turn_result(policy, exc)
                 if result is None:
                     raise
+                result = _refused_before_agent(self._ctx, result)
             else:
                 scope.enter_context(api_policy_scope())
                 bind_turn_workspace(policy, self._ctx.session_id)
@@ -1602,9 +1617,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from agent.turn_failure_copy import stamp_failure
             text, reason, retryable = _resolution_failure_reply(exc, ctx.source.platform)
             # ``resolution_failed``: the backend could not run this turn at all (a restart's continuation waits on it).
-            return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
-                                  "failed": True, "completed": False, "error": str(exc), "resolution_failed": True,
-                                  **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
+            return _refused_before_agent(ctx, stamp_failure({
+                "final_response": text, "messages": [], "api_calls": 0, "tools": [],
+                "failed": True, "completed": False, "error": str(exc), "resolution_failed": True,
+                **_resolution_failure_identity(exc, policy, runner)}, reason, retryable))
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
