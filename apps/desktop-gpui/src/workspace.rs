@@ -327,7 +327,7 @@ struct ClosedTranscript {
     todo_state: serde_json::Value,
 }
 
-const CLOSED_TRANSCRIPTS: usize = 8;
+const CLOSED_TRANSCRIPTS: usize = 24;
 /// Shown when the eight-tile layout is full instead of silently ignoring the request.
 pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats open. Close one to start another.";
 
@@ -489,6 +489,10 @@ fn invalidate_stream_row(list: &ListState, index: usize) {
 enum Operation {
     /// The newest page of a Home that resumed without its transcript.
     NewestMessages(u64),
+    /// A stored chat's last rows, read ahead of its resume.
+    Peek(String),
+    /// The thinking of a tile's row.
+    ReadThinking(u64, u64),
     /// The page of older messages at this cursor.
     OlderMessages(u64, String, Option<hermes_desktop_gpui::conclave::View>),
     StatusStack(status_stack_state::Request),
@@ -813,6 +817,7 @@ pub struct Workspace {
     pub route_back: Vec<u64>,
     pub route_forward: Vec<u64>,
     closed_transcripts: VecDeque<ClosedTranscript>,
+    openings: older_messages::Openings,
     image_viewer: image_viewer::Viewer,
 }
 
@@ -985,6 +990,7 @@ impl Workspace {
             route_back: Vec::new(),
             route_forward: Vec::new(),
             closed_transcripts: VecDeque::new(),
+            openings: Default::default(),
             image_viewer: image_viewer::Viewer::new(cx),
         };
         app.adopt_cached_look();
@@ -2443,10 +2449,7 @@ The quick brown fox jumps over the lazy dog.
             )
         });
         if let Some(closed) = tile.closed_transcript() {
-            self.closed_transcripts
-                .retain(|other| other.stored != closed.stored);
-            self.closed_transcripts.push_front(closed);
-            self.closed_transcripts.truncate(CLOSED_TRANSCRIPTS);
+            self.keep_closed(closed);
         }
         if let Some((session_id, subscription_id)) = detach {
             self.call(
@@ -2489,8 +2492,6 @@ The quick brown fox jumps over the lazy dog.
             self.resolve_home(key, false, cx);
             return;
         }
-        let compact = self.compact_wire_supported();
-        let compact_v2 = self.compact_wire_v2_supported();
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
@@ -2502,33 +2503,9 @@ The quick brown fox jumps over the lazy dog.
         };
         tile.turn_clock = TurnClock::default();
         hermes_desktop_gpui::kpi::mark("resume_sent", &session_id);
-        let (if_none_match, after_message_count, after_display_count, prefix_etag) =
-            if compact_v2 && tile.transcript_etag.is_some() {
-                (
-                    tile.transcript_etag.clone(),
-                    Some(tile.stored_message_count),
-                    Some(tile.stored_display_count),
-                    tile.prefix_etag.clone(),
-                )
-            } else {
-                (None, None, None, None)
-            };
-        let accepted = self.call_hydrated(
-            Operation::Resume(key),
-            Resume {
-                session_id,
-                display_projection: true,
-                omit_messages: false,
-                display_only: compact,
-                include_inventory: compact.then_some(false),
-                if_none_match,
-                after_message_count,
-                after_display_count,
-                prefix_etag,
-                compact_artifacts: compact_v2,
-            },
-            cx,
-        );
+        self.peek(&session_id, cx);
+        let paged = self.transcript_pages_supported();
+        let accepted = self.attach(key, session_id, Operation::Resume(key), paged, cx);
         if let Some(tile) = self.tile_mut(key) {
             tile.refreshing = accepted;
         }

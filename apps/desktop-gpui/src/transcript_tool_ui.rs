@@ -677,7 +677,8 @@ pub(crate) fn thinking(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let text = message.reasoning_text();
-    let has_text = !text.trim().is_empty();
+    let has_text = message.has_reasoning();
+    let unread = text.trim().is_empty();
     let live = message.thinking_started_at.is_some();
     let seconds = message
         .thinking_started_at
@@ -761,6 +762,9 @@ pub(crate) fn thinking(
                             .as_ref()
                             .map(|p| p.region(format!("transcript-thinking-text/{id}"), None)),
                     )
+                    .when(unread, |v| {
+                        v.child(muted("Loading…", palette).text_size(crate::theme::scaled(12.)))
+                    })
                     .children(
                         hermes_desktop_gpui::markdown::parse(&text)
                             .iter()

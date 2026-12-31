@@ -400,6 +400,9 @@ impl Tile {
                 }
                 parsed_tail.clear(); // The projected row indices may have changed.
             }
+            if same_session {
+                super::older_messages::keep_thinking(&self.messages, &mut messages);
+            }
             if page.is_some()
                 && same_session
                 && hermes_desktop_gpui::main_chat::brings_reply(&self.messages, &messages)

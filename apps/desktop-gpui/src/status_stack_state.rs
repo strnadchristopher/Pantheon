@@ -460,6 +460,7 @@ impl Workspace {
         for tile in &mut self.tabs {
             tile.reset_activity_list();
         }
+        self.read_open_thinking(cx);
         cx.notify();
     }
 }

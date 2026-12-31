@@ -417,6 +417,7 @@ pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
 pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
 /// `session.transcript`: a chat's stored rows by the page.
 pub const TRANSCRIPT_PAGES_CAPABILITY: &str = "session-transcript-v1";
+pub const LAZY_REASONING_CAPABILITY: &str = "session-transcript-lazy-reasoning-v1";
 pub const COMPACT_WIRE_V2_CAPABILITY: &str = "compact-wire-v2";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
@@ -518,6 +519,14 @@ method!(ReadTranscript, "session.transcript", TranscriptPage, {
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<crate::conclave::View>,
+    /// `omit`: rows say they have thinking and `ReadThinking` reads it (`LAZY_REASONING_CAPABILITY`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<&'static str>,
+});
+// The thinking of one row whose page left it out.
+method!(ReadThinking, "session.reasoning", Reasoning, {
+    pub session_id: String,
+    pub row_id: u64,
 });
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
@@ -1503,6 +1512,9 @@ pub struct Message {
     pub reasoning: Option<String>,
     pub reasoning_content: Option<String>,
     pub reasoning_details: Option<Value>,
+    /// The row has thinking its page left out (`ReadThinking`).
+    #[serde(default)]
+    pub has_reasoning: bool,
     #[serde(default, alias = "reasoning_duration_s")]
     pub thinking_duration_s: Option<u64>,
     #[serde(skip)]
@@ -1539,7 +1551,17 @@ fn lenient_seconds<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<f64
     Ok(Value::deserialize(de)?.as_f64())
 }
 
+#[derive(Debug, Deserialize)]
+pub struct Reasoning {
+    pub reasoning: String,
+}
+
 impl Message {
+    /// Whether a reader can open this row's thinking, read already or not.
+    pub fn has_reasoning(&self) -> bool {
+        self.has_reasoning || !self.reasoning_text().trim().is_empty()
+    }
+
     pub fn reasoning_text(&self) -> String {
         self.reasoning
             .as_deref()
@@ -1638,6 +1660,7 @@ impl Message {
             reasoning: None,
             reasoning_content: None,
             reasoning_details: None,
+            has_reasoning: false,
             thinking_duration_s: None,
             thinking_started_at: None,
             original_text: None,

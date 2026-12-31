@@ -703,7 +703,7 @@ pub fn scaffolding(message: &Message) -> bool {
     if message.display_metadata["home_task"]["phase"] == "started" {
         return true;
     }
-    message.reasoning_text().trim().is_empty()
+    !message.has_reasoning()
         && (message.display_kind.as_deref() == Some("hidden")
             || message.role == "assistant"
                 && message.text().trim().is_empty()

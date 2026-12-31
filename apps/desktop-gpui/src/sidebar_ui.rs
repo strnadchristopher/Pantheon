@@ -732,6 +732,9 @@ impl Workspace {
                 if *hovered || app.pantheon.hovered.as_deref() == Some(hover_sid.as_str()) {
                     if app.pantheon.hovered != now {
                         app.pantheon.hovered = now;
+                        if *hovered {
+                            app.peek_hovered(hover_sid.clone(), cx);
+                        }
                         cx.notify();
                     }
                 }

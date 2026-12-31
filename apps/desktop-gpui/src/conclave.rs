@@ -256,6 +256,7 @@ mod tests {
                 order: "latest",
                 limit: 100,
                 cursor: cursor.map(str::to_owned),
+                reasoning: None,
             })
             .unwrap()
         };

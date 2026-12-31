@@ -321,5 +321,30 @@ pub(crate) fn clear_thinking_flips(cx: &mut App) {
     });
 }
 
+/// The id of a chat's thinking row, by its place in the transcript.
+pub(crate) fn thinking_id(tile: u64, index: usize) -> String {
+    format!("{THINKING_PREFIX}{tile}-{index}")
+}
+
+/// `count` older rows joined above: the thinking rows the reader flipped moved down with theirs.
+pub(crate) fn shift_thinking(tile: u64, count: usize, cx: &mut App) {
+    let prefix = format!("{THINKING_PREFIX}{tile}-");
+    cx.default_global::<ExpandedRows>();
+    cx.update_global::<ExpandedRows, _>(|state, _| {
+        state.0 = std::mem::take(&mut state.0)
+            .into_iter()
+            .map(|id| {
+                match id
+                    .strip_prefix(&prefix)
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    Some(index) => thinking_id(tile, index + count),
+                    None => id,
+                }
+            })
+            .collect();
+    });
+}
+
 /// Every thinking row's id starts with this.
 pub(crate) const THINKING_PREFIX: &str = "thinking-";

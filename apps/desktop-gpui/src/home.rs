@@ -14,9 +14,6 @@ pub(super) struct Home {
     pub(super) saved: SavedHome,
     pub(super) restored: bool,
     pub(super) resolved: bool,
-    /// The tile whose resume in flight leaves the transcript out.
-    pub(super) paged: Option<u64>,
-    pub(super) opening: Option<super::older_messages::Opening>,
     pub(super) conclave_focus: std::cell::OnceCell<gpui::FocusHandle>,
     /// What the last connection offered, kept while the next one is dialled, so a dropped
     /// socket does not put Oracle back among the tiles.
@@ -160,7 +157,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.home.resolved = false;
-        self.home.paged = paged.then_some(key);
+        self.openings.expect_page(key, paged);
         hermes_desktop_gpui::kpi::mark("resume_sent", "home");
         let operation = if created {
             super::Operation::Create(key)
@@ -186,8 +183,7 @@ impl Workspace {
 
     pub(super) fn home_disconnected(&mut self) {
         self.home.resolved = false;
-        self.home.paged = None;
-        self.home.opening = None;
+        self.openings = Default::default();
     }
 
     pub(super) fn home_snapshot(&mut self, key: u64, id: &str) {

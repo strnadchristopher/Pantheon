@@ -240,7 +240,13 @@ impl Workspace {
             } => self.model_written(tile, &session, choice, reply, cx),
             Operation::CompressForModel(key) => self.model_compressed(key, reply, cx),
             Operation::ResumeAfterModelCompaction(key, receipt) => {
-                self.model_compaction_resumed(key, receipt, reply, cx)
+                let result = reply.into_hydrated_snapshot(Resume::NAME);
+                self.opened(
+                    key,
+                    Operation::ResumeAfterModelCompaction(key, receipt),
+                    result,
+                    cx,
+                )
             }
             Operation::ReadModelCatalog => self.catalog_received(reply, cx),
             Operation::ReadForkQuotas => {
@@ -409,14 +415,24 @@ impl Workspace {
                     Err(reason) => self.history.error = Some(reason),
                 }
             }
-            Operation::Create(key) => {
-                self.opened(key, reply.into_hydrated_snapshot(Create::NAME), true, cx)
-            }
+            Operation::Create(key) => self.opened(
+                key,
+                Operation::Create(key),
+                reply.into_hydrated_snapshot(Create::NAME),
+                cx,
+            ),
             Operation::Resume(key) => {
                 hermes_desktop_gpui::kpi::mark("resume_reply", key);
-                self.opened(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
+                self.opened(
+                    key,
+                    Operation::Resume(key),
+                    reply.into_hydrated_snapshot(Resume::NAME),
+                    cx,
+                )
             }
             Operation::NewestMessages(key) => self.newest_messages(key, reply, cx),
+            Operation::Peek(id) => self.peeked(id, reply, cx),
+            Operation::ReadThinking(key, row) => self.thinking_read(key, row, reply, cx),
             Operation::OlderMessages(key, cursor, view) => {
                 self.older_messages(key, &cursor, view, reply, cx)
             }
@@ -446,7 +462,8 @@ impl Workspace {
             Operation::PickStt(name) => self.stt_picked(name, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
             Operation::MessageRewound(key, text, typed) => {
-                self.message_rewound(key, text, typed, reply, cx)
+                let result = reply.into_hydrated_snapshot(Resume::NAME);
+                self.opened(key, Operation::MessageRewound(key, text, typed), result, cx)
             }
             Operation::Submit(key) => self.submitted(key, reply, cx),
             Operation::Slash(key, query) => self.slash_completed(key, query, reply, cx),
@@ -836,6 +853,7 @@ impl Workspace {
             self.stage_attachment(key, None, cx);
         }
         self.refresh_status_stack(key, cx);
+        self.read_open_thinking(cx);
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
         let other_refresh_pending = self.tabs.iter().any(|tile| tile.refreshing);
