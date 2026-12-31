@@ -1856,6 +1856,11 @@ def main_chat(j, check):
 
 
 @step
+def subagent_bar(j, check):
+    real_pair_main_chat.subagent_bar(j, check, sys.modules[__name__])
+
+
+@step
 def artifacts(j, check):
     """What several threads made is on one page, and a report asked for in a thread opens from both places."""
     w, b = j.window, j.backend

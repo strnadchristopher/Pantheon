@@ -253,3 +253,51 @@ def main_chat(j, check, pair):
     check("and has no reply bubble", "chat-reply-bubble" not in w.read()["anchors"])
     pair.shot(w, j.out, "other-chat-keeps-rows", settle=1)
     b.set_control("model.json", {})
+
+
+def subagent_bar(j, check, pair):
+    """The main agent hands one task off: its bar counts the task while it runs, and leaves when it ends."""
+    b, w = j.backend, j.window
+    b.set_control("model.json", [
+        {"when": "A Home assignment update just arrived", "reply": "The pier is measured."},
+        {"when": "PIER-BRIEF", "reply": "The pier is forty metres long and sound from end to end.", "delay": 15},
+        {"when": "have the pier measured", "reply": "It is being measured.",
+         "calls": [["home_dispatch", {"title": "Measure the pier", "brief": "PIER-BRIEF Measure the pier."}]]}])
+
+    def label(frame):
+        bar = frame["anchors"].get(f"subagent-bar/{frame['state']['activeKey']}")
+        return bar and bar["text"]["label"]
+
+    def roster():
+        """The gateway's own list of the main agent's running tasks; None when it sends no list."""
+        tasks = pair.gw("subagent.list", session_id=home).get("thralls")
+        return None if tasks is None else [(task["title"], task["phase"]) for task in tasks]
+
+    w.click("noah-home")
+    home = pair.wait(w, lambda f: f["state"]["home"] and f["state"]["session"], "the main agent did not open")["state"]["session"]
+    pair.wait(w, lambda f: not f["state"]["running"], "the main agent is still busy")
+    check("no bar before a task starts", label(w.read()) is None and not roster(), (label(w.read()), roster()))
+    pair.send(w, "Please have the pier measured", reply=False)
+    shown = pair.soft_wait(w, lambda f: label(f) is not None, 12)
+    listed = roster()
+    check("the gateway lists the running task", listed == [("Measure the pier", "started")], listed)
+    check("the bar reads 1 Active Subagent while it runs", shown is not None and label(shown) == "1 Active Subagent",
+          (shown and label(shown), listed))
+    pair.shot(w, j.out, "subagent-bar-running", settle=1)
+    seen, deadline = [], time.monotonic() + 60
+    while roster() and time.monotonic() < deadline:
+        frame = w.read()
+        if roster():  # still running after the frame was read
+            seen.append(label(frame))
+    check("it stays until the task ends", bool(seen) and set(seen) == {"1 Active Subagent"}, seen)
+    check("the gateway drops the finished task", roster() == [], roster())
+    gone = pair.soft_wait(w, lambda f: label(f) is None and f["state"]["activityStack"]["allSubagents"] == 0, 20)
+    check("the bar is gone after it finishes", gone is not None, label(w.read()))
+    told = pair.soft_wait(w, lambda f: not f["state"]["running"]
+                          and ["assistant", "The pier is measured."] in f["state"]["messages"], 40)
+    check("the main agent tells the outcome", told is not None, w.read()["state"]["messages"][-4:])
+    check("no bar comes back with it", label(w.read()) is None, label(w.read()))
+    text = " | ".join(words for _, words in w.read()["state"]["messages"])
+    check("its start and finish lines stay hidden", "Task started" not in text and "Task completed" not in text, text)
+    pair.shot(w, j.out, "subagent-bar-gone", settle=1)
+    b.set_control("model.json", {})
