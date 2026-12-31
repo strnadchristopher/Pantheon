@@ -120,9 +120,13 @@ def _refused_before_agent(ctx, result: dict) -> dict:
     """Stamp a turn refused before any agent existed: nothing wrote its user row, so the gateway must
     (an absent flag means the agent did, and the message vanished from a reopened chat). A hidden input
     stays unsaved: a restart's continuation is refused again on every wait for the backend, and each
-    round would add a row."""
+    round would add a row. The descriptor makes settlement save the reason beside the message
+    (``gateway_refusal_boundary``) instead of the generic "Send it again"."""
     if getattr(ctx, "persist_user_display_kind", None) != "hidden":
+        from agent.error_surface import build_error_surface_from_result
         result["agent_persisted"] = False
+        result.setdefault("error_surface", build_error_surface_from_result(
+            result, result.get("provider", ""), result.get("model", "")))
     return result
 
 

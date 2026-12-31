@@ -186,3 +186,25 @@ def test_a_channel_override_to_another_provider_drops_the_primary_failure():
                        return_value={"provider": "openrouter", "api_key": "k2", "base_url": "u2"}))
     assert agent.provider == "openrouter"
     assert agent._primary_auth_failure is None
+
+
+def test_a_signed_out_turn_saves_its_message_beside_the_reason():
+    """No route resolves: the gateway owns the user row, and the saved notice says to sign in, not "Send it again"."""
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session_settlement_recovery import gateway_refusal_boundary
+
+    def resolve(ctx):
+        signed_out = AuthError("raw resolver text", provider="nous")
+        runner = _runner_with_real_runtime_resolution()
+        with patch.object(runner, "_resolve_session_agent_runtime", side_effect=signed_out):
+            return TurnRunner(runner, ctx).run_sync()
+
+    result = resolve(_ctx())
+    notice, metadata = gateway_refusal_boundary({"result": result}, "failed")
+    assert result["agent_persisted"] is False
+    assert "signed out" in notice and "raw resolver text" not in notice
+    assert metadata["error_surface"]["provider"] == "nous"
+
+    waiting = _ctx()
+    waiting.persist_user_display_kind = "hidden"  # a restart's continuation, refused on every wait
+    assert "agent_persisted" not in resolve(waiting)

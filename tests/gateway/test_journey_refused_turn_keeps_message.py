@@ -90,3 +90,4 @@ def test_a_refused_turns_message_is_there_when_the_chat_is_reopened(tmp_path):
     for shown in (same_gateway, after_restart):
         assert [text for role, _, text in shown if role == 'user'] == ['WARM', REFUSED], shown
         assert shown[-1][:2] == ('assistant', 'failed_turn'), shown
+        assert 'lab' in shown[-1][2] and 'Send it again' not in shown[-1][2], shown[-1]
