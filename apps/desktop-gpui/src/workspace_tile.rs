@@ -623,7 +623,7 @@ impl Tile {
         self.shows_turn() && !self.shown_stream(&self.stream).is_empty()
     }
 
-    pub(super) fn has_working_item(&self) -> bool {
+    pub(crate) fn has_working_item(&self) -> bool {
         // A lost connection leaves the row where it was until the chat is read again.
         let held = self.session.is_none() && self.held_running;
         self.shows_turn()

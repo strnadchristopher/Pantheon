@@ -423,7 +423,7 @@ impl Workspace {
                     let mut came = came_through(item, msg_ix, palette, probe);
                     let mut actions = row()
                         .gap(px(2.))
-                        .h(px(28.))
+                        .h(px(crate::ui::ACTIONS_ROW))
                         .items_center()
                         .when(user, |row| row.justify_end())
                         .opacity(0.)
@@ -693,12 +693,30 @@ impl Workspace {
                         Some((&tile.selection, tile.messages.len(), &**cx)),
                         native,
                     ))
+                    // The lines a finished reply ends with have their room from its first words, so
+                    // finishing moves nothing. The steps still running use that room meanwhile.
+                    .when(main_chat, |reply| {
+                        reply.child(
+                            div()
+                                .w_full()
+                                .h(px(crate::ui::DURATION_ROW + crate::ui::ACTIONS_ROW))
+                                .when(tile.has_working_item() && !tile.interrupting, |room| {
+                                    room.child(self.steps_row(tile, palette, cx))
+                                }),
+                        )
+                    })
             }
             crate::workspace::ThreadItem::Outbox(index) => {
                 match self.outbox_row(tile, index, palette, cx) {
                     Some(row) => row,
                     None => return div().into_any_element(),
                 }
+            }
+            // Drawn in the room under the reply's words.
+            crate::workspace::ThreadItem::Working
+                if main_chat && !tile.interrupting && self.stream_has_words(tile) =>
+            {
+                return div().into_any_element();
             }
             crate::workspace::ThreadItem::Working if self.is_home(tile) && !tile.interrupting => {
                 self.steps_row(tile, palette, cx)
@@ -720,6 +738,13 @@ impl Workspace {
             None => inner.into_any_element(),
         };
         self.thread_row(inner)
+    }
+
+    /// Whether the reply being written shows any words yet, rather than the working line.
+    fn stream_has_words(&self, tile: &Tile) -> bool {
+        let revealed = tile.revealed_stream();
+        let visible = hermes_desktop_gpui::session_ref::settled_prefix(tile.shown_stream(revealed));
+        tile.has_stream_item() && !crate::markdown::parse_live(visible, false).is_empty()
     }
 
     /// How this row of the main chat is drawn, while it arrives.

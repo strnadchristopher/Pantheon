@@ -206,9 +206,10 @@ def _message(prompt: str) -> str:
 
 
 def helper(route, model, config, messages, max_tokens):
-    """Router and enhancer answers. ``helper.json`` can force ``route``/``enhance`` answers, a ``delay`` or ``fail``."""
-    from agent import prompt_enhancer
-    kind = "enhance" if messages[0]["content"] == prompt_enhancer.SYSTEM_PROMPT else "route"
+    """Router and enhancer answers, and no guess at the next message. ``helper.json`` can force ``route``/``enhance`` answers, a ``delay`` or ``fail``."""
+    from agent import next_prompt, prompt_enhancer
+    kinds = {prompt_enhancer.SYSTEM_PROMPT: "enhance", next_prompt.SYSTEM_PROMPT: "suggest"}
+    kind = kinds.get(messages[0]["content"], "route")
     prompt = messages[-1]["content"]
     text = _message(prompt)
     record("helper-calls.jsonl", {"kind": kind, "route": route, "model": model, "message": text})
@@ -220,6 +221,8 @@ def helper(route, model, config, messages, max_tokens):
         time.sleep(delay)
     if settings.get("fail"):
         raise RuntimeError("fake helper is down")
+    if kind == "suggest":
+        return "NONE"
     if kind == "route":
         if "route" in settings:
             return json.dumps(settings["route"])

@@ -3,6 +3,7 @@
 *pair* is the running journey module. Every word here is synthetic."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -59,6 +60,40 @@ def distinct_frames(path):
     return len({line.rsplit(",", 1)[-1] for line in out.splitlines() if not line.startswith("#")})
 
 
+def stored_notices(home):
+    """The held-message notices the gateway wrote to its own database."""
+    base = sqlite3.connect(f"file:{home / 'state.db'}?mode=ro", uri=True)
+    try:
+        return base.execute("select display_kind from messages where role = 'user' and content like ?",
+                            ("%Messages from Ada%being held%",)).fetchall()
+    finally:
+        base.close()
+
+
+def finishing(w, pair, text, answer):
+    """Send *text*: the newest reply bubble's edges with all its words on screen, just before it finished and after."""
+    pair.send(w, text, reply=False)
+    seen, deadline = [], time.monotonic() + 60
+    while time.monotonic() < deadline:
+        frame = w.read()
+        if frame:
+            state, bubble = frame["state"], frame["anchors"].get("chat-reply-bubble")
+            if not state["running"] and state["messages"] and answer in state["messages"][-1][1]:
+                break
+            if bubble and answer in state["stream"]:
+                seen.append(bubble["rect"])
+        time.sleep(0.005)
+    time.sleep(1)
+    after = w.read()["anchors"]["chat-reply-bubble"]["rect"]
+    whole = [rect for rect in seen if rect[2] == after[2] and rect[3] - rect[1] == after[3] - after[1]]
+    return (whole[-1] if whole else None), after
+
+
+def still(before, after):
+    """Nothing moved but the last pixel of the bubble's own rise, which a short reply can finish inside."""
+    return before is not None and all(abs(a - b) <= 64 for a, b in zip(before, after))
+
+
 def main_chat(j, check, pair):
     b, w = j.backend, j.window
     b.stop()
@@ -106,7 +141,8 @@ def main_chat(j, check, pair):
     pair.send(w, "Is the harbour cafe open today")
     film = record(j.out / "main-chat-entrance.ts", 9)
     time.sleep(2 if film else 0)
-    pair.send(w, "Perfect, book a table for two")
+    before, after = finishing(w, pair, "Perfect, book a table for two", "Enjoy it.")
+    check("finishing a reply moves nothing", still(before, after), (before, after))
     check("the answer arrived", holds("Enjoy it."), words())
     if film:
         film.wait(timeout=30)
@@ -141,12 +177,15 @@ def main_chat(j, check, pair):
             deadline = min(deadline, time.monotonic() + 6)
         time.sleep(0.05)
     check("the notice woke the main agent", b.chat_to("are being held") is not None)
+    stored = stored_notices(b.home)
+    check("the notice is stored as a machine row", stored == [("internal_notification",)], stored)
     check("the notice and its answer never showed, live", not any("being held" in s or "HELD-ANSWER" in s for s in seen),
           seen[-1])
     check("nothing else moved", words() == before, words())
     themes("held-notice")
 
-    pair.send(w, "Please run the slow check")
+    before, after = finishing(w, pair, "Please run the slow check", "Started it.")
+    check("nor does finishing one that ran a tool", still(before, after), (before, after))
     check("the answer to a finished process shows", holds("CHECK-ANSWER"), words())
     check("its machine row does not", "slow-check-output" not in words(), words())
     pair.shot(w, j.out, "main-chat-process", settle=1)
@@ -158,6 +197,24 @@ def main_chat(j, check, pair):
     check("after a restart the chat is the same", holds("Enjoy it.", "CHECK-ANSWER")
           and not any(part in words() for part in ("being held", "HELD-ANSWER", "slow-check-output")), words())
     pair.shot(w, j.out, "main-chat-reloaded", settle=1)
+
+    os.environ["PANTHEON_REDUCE_MOTION"] = "1"
+    try:
+        w = j.restart()
+    finally:
+        del os.environ["PANTHEON_REDUCE_MOTION"]
+    w.click("noah-home")
+    check("the chat opens with less motion", holds("CHECK-ANSWER"), words())
+    calm = j.out / "main-chat-reduced-motion.ts"
+    film = record(calm, 9)
+    time.sleep(2 if film else 0)
+    before, after = finishing(w, pair, "Perfect, book a table for two", "Enjoy it.")
+    check("with less motion a reply never moves", before == after, (before, after))
+    if film:
+        film.wait(timeout=30)
+        frames = distinct_frames(calm)
+        check("the fade is on film", frames >= 3, frames)
+    w = j.restart()
 
     pair.new_chat(w)
     pair.send(w, "In this thread, run the slow check")

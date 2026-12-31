@@ -2913,6 +2913,10 @@ fn reply_bubbles(parts: Vec<(ReplyPart, Div)>, fill: Hsla, probe: Option<&probe:
         }))
 }
 
+/// The two lines under a finished reply: how long it took, and its actions.
+pub(crate) const DURATION_ROW: f32 = 26.;
+pub(crate) const ACTIONS_ROW: f32 = 28.;
+
 const BUBBLE_RADIUS: f32 = 18.;
 /// The bottom corner on the sender's side.
 const BUBBLE_TAIL: f32 = 6.;
@@ -3096,7 +3100,7 @@ pub(crate) fn render_message(
                             .relative()
                             .children(probe.map(|probe| probe.region("turn-duration", None)))
                             // The footer centers the timer next to 14 px action icons with 6 px block padding.
-                            .h(px(26.))
+                            .h(px(DURATION_ROW))
                             .px(px(2.))
                             .text_size(crate::theme::scaled(12.))
                             .line_height(crate::theme::scaled(20.))
