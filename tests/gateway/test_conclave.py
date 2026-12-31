@@ -7,9 +7,10 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 from gateway.agent_identity import main_agent_name
 from gateway.conclave import NOTICE_HEADER, turn_display
 from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
-from gateway.session_agent_message import _wake_main
+from gateway.session_agent_message import _wake_main, submission_text
 from gateway.session_display import restore_display
 from gateway.session_restart_resume import _continuation_payload
+from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX
 from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_agent_message import agent_thread, finish, message, use_owner
 from tests.gateway.test_home_dispatch import rpc
@@ -173,6 +174,31 @@ async def test_stored_rows_are_placed_by_kind_and_each_view_pages_whole(tmp_path
         refused = await env.viewer.dispatch({'id': 9, 'method': 'session.transcript', 'params': {
             'session_id': home, 'view': 'conclave', 'cursor': cursor}})
         assert 'error' in refused
+
+
+@pytest.mark.asyncio
+async def test_a_request_restated_by_a_compaction_opens_its_own_turn(tmp_path, monkeypatch):
+    """The compacted row lost its display fields: the person's request must not follow the agent turn before it."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        home = (await _resume(env.viewer))['session_id']
+        _, ada = agent_thread(env, 'voice')
+
+        def compacted(request=''):
+            restated = f'\n\n{_INFLIGHT_TASK_REPLAY_HEADER}\n{request}' if request else ''
+            return {'role': 'user', 'content': f'{SUMMARY_PREFIX}\nEarlier work.\n\n{_SUMMARY_END_MARKER}{restated}',
+                    '_compressed_summary': True}
+
+        notice = {'role': 'user', 'content': f'{NOTICE_HEADER} Held.]', 'display_kind': 'internal_notification'}
+        seed_messages(env.store, home, notice, {'role': 'assistant', 'content': 'noted'},
+                      compacted('How is it going'), {'role': 'assistant', 'content': 'going well'},
+                      compacted(submission_text({'agent_name': ada}, 'Port is ready')),
+                      {'role': 'assistant', 'content': 'to the agent'},
+                      {'role': 'user', 'content': 'person'}, {'role': 'assistant', 'content': 'to the person'},
+                      compacted(notice['content']), {'role': 'assistant', 'content': 'let them wait'},
+                      compacted(), {'role': 'assistant', 'content': 'still about the notice'})
+        main = (await view(env, home, 'main', limit=500))['rows']
+        assert said(main) == ['How is it going', 'going well', 'person', 'to the person']
 
 
 @pytest.mark.asyncio

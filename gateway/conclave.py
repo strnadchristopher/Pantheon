@@ -8,6 +8,8 @@ so no row is rewritten or moved, and a row from before Conclave existed is place
 A turn has the audience of the row that opened it. When it is not clear who a row is for it stays in ``main``:
 an answer the person never sees is worse than a line too many.
 """
+import re
+
 from gateway.agent_identity import main_agent_name, stored_manager_name
 from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
 from gateway.session_display import AGENT_MESSAGE, HIDDEN
@@ -21,6 +23,9 @@ _AGENT_INPUT = 'agent_message_v1'
 # agent. The producer names their admission; the header opens their stored row, and clients place old rows by it.
 NOTICE_PRODUCER = 'agent-messages'
 NOTICE_HEADER = '[Agent messages. This is from the gateway, not the user.'
+# A compaction restates an unfinished request without its display fields: only its opening still names an agent
+# (``session_agent_message.submission_text``) or the notice above.
+_AGENT_WORDS = re.compile(r'From [^\n]+, another project agent:\n\n|' + re.escape(NOTICE_HEADER))
 
 
 def admit_audience(params):
@@ -99,9 +104,12 @@ def opens(row):
     """The audience of the turn stored *row* opens, None when it opens none."""
     if row.get('role') != 'user':
         return None
-    from session_rules.turns import is_compaction_summary_message, is_compression_continuation_marker
-    if is_compaction_summary_message(row) or is_compression_continuation_marker(row):
-        return None
+    from session_rules.turns import is_compaction_summary_message, project_compaction_message_for_display
+    shown = project_compaction_message_for_display(row)
+    if shown is None:
+        return None  # a bare handoff or continuation marker: the turn goes on
+    if is_compaction_summary_message(row) and _AGENT_WORDS.match(str(shown.get('content') or '')):
+        return CONCLAVE
     metadata, kind = _metadata(row), row.get('display_kind')
     if metadata.get('audience') in (MAIN, CONCLAVE):
         return metadata['audience']
