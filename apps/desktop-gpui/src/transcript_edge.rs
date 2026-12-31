@@ -116,14 +116,19 @@ pub(crate) fn paint_ink(
 
 /// Code/bubble surfaces dissolve with their contents instead of leaving a slab
 /// behind. The canvas has no hitbox and cannot intercept links or selection.
-pub(crate) fn surface(background: Hsla, border: Hsla, radius: f32) -> impl IntoElement {
+pub(crate) fn surface(
+    background: Hsla,
+    border: Hsla,
+    radius: impl Into<Corners<Pixels>>,
+) -> impl IntoElement {
+    let radius = radius.into();
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
             paint_ink(bounds, window, cx, |window, _| {
                 window.paint_quad(quad(
                     bounds,
-                    px(radius),
+                    radius,
                     background,
                     px(1.),
                     border,

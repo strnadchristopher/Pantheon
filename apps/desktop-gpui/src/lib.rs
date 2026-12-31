@@ -8,6 +8,7 @@ pub mod gateway;
 mod local_attach;
 pub mod local_runtime;
 pub mod machines;
+pub mod main_chat;
 pub mod native_update;
 pub mod notifications;
 #[cfg(feature = "desktop")]

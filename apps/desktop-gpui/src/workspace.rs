@@ -372,6 +372,8 @@ pub struct Tile {
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     pub(crate) older: older_messages::Older,
+    pub(crate) main_chat: hermes_desktop_gpui::main_chat::MainChat,
+    pub(crate) arrivals: hermes_desktop_gpui::main_chat::Arrivals,
     list_tail: ThreadTail,
     list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
@@ -1423,8 +1425,8 @@ The quick brown fox jumps over the lazy dog.
                         serde_json::json!({"display_text": event.text("display_text")});
                     if hermes_desktop_gpui::transcript::is_machine_notice(&notice)
                         && !(home
-                            && (kind == "auto_continue"
-                                || event.text("notification_category") == Some("diagnostic")))
+                            && tile.turn_view().is_main()
+                            && hermes_desktop_gpui::main_chat::is_notice(&notice))
                     {
                         tile.push_turn_message(notice);
                     }
@@ -1451,6 +1453,9 @@ The quick brown fox jumps over the lazy dog.
             "message.delta" if tile.knows_turn_view() => {
                 tile.finish_reasoning();
                 if let Some(text) = event.text("text") {
+                    if tile.stream.is_empty() && !text.is_empty() && tile.turn_view().is_main() {
+                        tile.arrivals.reply(Instant::now());
+                    }
                     if push_stream_delta(
                         &mut tile.stream,
                         &mut tile.stream_utf16,

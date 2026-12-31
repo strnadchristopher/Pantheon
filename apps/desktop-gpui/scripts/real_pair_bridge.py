@@ -9,7 +9,9 @@ interpreter on the same embedded bridge the client ships (``plugin_routes`` + ``
 travels the production path to the gateway serving ``HERMES_HOME``.
 
 With ``REAL_PAIR_WIRE_DIR`` set, every request the client sends is also logged (method and a short
-form of its params) to ``wire-<pid>.jsonl`` there; replies and events pass straight through.
+form of its params) to ``wire-<pid>.jsonl`` there; replies and events pass straight through. A
+``slow.json`` there ({method: seconds}) holds those requests back, to widen a gap a local gateway
+closes in a few milliseconds.
 
 Environment: REAL_PAIR_PYTHON (interpreter with the project's dependencies), REAL_PAIR_BRIDGE (the
 concatenated bridge file), REAL_PAIR_TREE (the source tree on PYTHONPATH).
@@ -19,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -49,6 +52,14 @@ def log_frames(lines, log) -> None:
             pass
 
 
+def delay_of(line, wire) -> float:
+    try:
+        with open(os.path.join(wire, "slow.json"), encoding="utf-8") as slow:
+            return float(json.load(slow).get(json.loads(line).get("method"), 0))
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
 def main() -> int:
     drop_fixture()
     python = os.environ["REAL_PAIR_PYTHON"]
@@ -67,14 +78,29 @@ def main() -> int:
     null = os.open(os.devnull, os.O_WRONLY)
     os.dup2(null, 1)
     os.close(null)
+    writing = threading.Lock()
+
+    def forward(line):
+        with writing:
+            try:
+                stdin.write(line + b"\n")
+                stdin.flush()
+            except (OSError, ValueError):
+                pass  # the bridge has gone
+
     with open(os.path.join(wire, f"wire-{os.getpid()}.jsonl"), "a", encoding="utf-8") as log, \
             os.fdopen(0, "rb", buffering=0) as source:
         buffered = b""
         while chunk := source.read(65536):
-            stdin.write(chunk)
-            stdin.flush()
             buffered += chunk
             *lines, buffered = buffered.split(b"\n")
+            for line in lines:
+                if delay := delay_of(line, wire):
+                    late = threading.Timer(delay, forward, [line])
+                    late.daemon = True
+                    late.start()
+                else:
+                    forward(line)
             log_frames(lines, log)
     stdin.close()
     try:  # the client closed its end: the bridge exits once it sees EOF

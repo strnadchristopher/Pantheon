@@ -30,10 +30,11 @@ sys.path.insert(0, str(SCRIPTS))
 import real_pair_always_send
 import real_pair_boards
 import real_pair_conclave
+import real_pair_main_chat
 import real_pair_fleet
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
-VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
+VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720], "broad": [1600, 1200]}
 RESULTS = []
 # The client's own sidebar request (workspace.rs ``refresh_list``).
 LIST = {"scope": "stored", "picker": True, "chats_only": True, "limit": 80}
@@ -1847,6 +1848,16 @@ def agent_messages_across(j, check):
 @step
 def conclave(j, check):
     real_pair_conclave.conclave(j, check, sys.modules[__name__])
+
+
+@step
+def main_chat(j, check):
+    real_pair_main_chat.main_chat(j, check, sys.modules[__name__])
+
+
+@step
+def subagent_bar(j, check):
+    real_pair_main_chat.subagent_bar(j, check, sys.modules[__name__])
 
 
 @step

@@ -220,6 +220,15 @@ impl Workspace {
         let Some(tile) = self.tile_ref(key) else {
             return div().into_any_element();
         };
+        let main_chat = self.is_home(tile) && !tile.showing_conclave();
+        let palette = if main_chat {
+            palette.main_chat()
+        } else {
+            palette
+        };
+        let entering = main_chat
+            .then(|| self.entrance(tile, &entry, window))
+            .flatten();
         let probe = (tile.key == self.active)
             .then_some(self.probe.as_ref())
             .flatten();
@@ -248,10 +257,15 @@ impl Workspace {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
-                // Oracle's chat holds only messages: a notice shows as its words, or not at all.
+                // Home holds only messages: a notice shows as its words, or not at all.
                 let worded = if self.is_home(tile) {
                     use hermes_desktop_gpui::oracle_overview::{HomeRow, home_row};
-                    match home_row(item) {
+                    let reads = if main_chat {
+                        hermes_desktop_gpui::main_chat::row(item)
+                    } else {
+                        home_row(item)
+                    };
+                    match reads {
                         HomeRow::Message => None,
                         HomeRow::Quiet => return div().into_any_element(),
                         HomeRow::Words(text) => {
@@ -371,7 +385,8 @@ impl Workspace {
                         self.thread_row(body)
                     };
                 }
-                let animate = msg_ix >= tile.animated_from
+                let animate = !main_chat
+                    && msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
                 if transcript::is_machine_notice(item) {
                     // Same inset as tool rows: activity lines share one left edge.
@@ -413,7 +428,7 @@ impl Workspace {
                     let mut came = came_through(item, msg_ix, palette, probe);
                     let mut actions = row()
                         .gap(px(2.))
-                        .h(px(28.))
+                        .h(px(crate::ui::ACTIONS_ROW))
                         .items_center()
                         .when(user, |row| row.justify_end())
                         .opacity(0.)
@@ -683,12 +698,30 @@ impl Workspace {
                         Some((&tile.selection, tile.messages.len(), &**cx)),
                         native,
                     ))
+                    // The lines a finished reply ends with have their room from its first words, so
+                    // finishing moves nothing. The steps still running use that room meanwhile.
+                    .when(main_chat, |reply| {
+                        reply.child(
+                            div()
+                                .w_full()
+                                .h(px(crate::ui::DURATION_ROW + crate::ui::ACTIONS_ROW))
+                                .when(tile.has_working_item() && !tile.interrupting, |room| {
+                                    room.child(self.steps_row(tile, palette, cx))
+                                }),
+                        )
+                    })
             }
             crate::workspace::ThreadItem::Outbox(index) => {
                 match self.outbox_row(tile, index, palette, cx) {
                     Some(row) => row,
                     None => return div().into_any_element(),
                 }
+            }
+            // Drawn in the room under the reply's words.
+            crate::workspace::ThreadItem::Working
+                if main_chat && !tile.interrupting && self.stream_has_words(tile) =>
+            {
+                return div().into_any_element();
             }
             crate::workspace::ThreadItem::Working if self.is_home(tile) && !tile.interrupting => {
                 self.steps_row(tile, palette, cx)
@@ -698,7 +731,41 @@ impl Workspace {
                 None => return div().into_any_element(),
             },
         };
-        self.thread_row(inner.into_any_element())
+        let inner = match entering {
+            // Moved in place: the row has its full height from the first frame.
+            Some(entrance) => div()
+                .w_full()
+                .relative()
+                .top(px(entrance.offset))
+                .opacity(entrance.opacity)
+                .child(inner)
+                .into_any_element(),
+            None => inner.into_any_element(),
+        };
+        self.thread_row(inner)
+    }
+
+    /// Whether the reply being written shows any words yet, rather than the working line.
+    fn stream_has_words(&self, tile: &Tile) -> bool {
+        let revealed = tile.revealed_stream();
+        let visible = hermes_desktop_gpui::session_ref::settled_prefix(tile.shown_stream(revealed));
+        tile.has_stream_item() && !crate::markdown::parse_live(visible, false).is_empty()
+    }
+
+    /// How this row of the main chat is drawn, while it arrives.
+    fn entrance(
+        &self,
+        tile: &Tile,
+        entry: &crate::workspace::ThreadItem,
+        window: &Window,
+    ) -> Option<hermes_desktop_gpui::main_chat::Entrance> {
+        let entrance = tile.arrivals.entrance(
+            tile.newest_role(entry)?,
+            std::time::Instant::now(),
+            crate::shell_widgets::reduced_motion(),
+        )?;
+        window.request_animation_frame();
+        Some(entrance)
     }
 
     /// A message on its way to the gateway, or one that failed and can be retried or edited.
