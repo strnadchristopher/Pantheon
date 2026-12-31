@@ -372,7 +372,7 @@ pub struct Tile {
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     pub(crate) older: older_messages::Older,
-    main_chat: hermes_desktop_gpui::main_chat::MainChat,
+    pub(crate) main_chat: hermes_desktop_gpui::main_chat::MainChat,
     pub(crate) arrivals: hermes_desktop_gpui::main_chat::Arrivals,
     list_tail: ThreadTail,
     list_stream_dirty: bool,

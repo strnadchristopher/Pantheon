@@ -588,7 +588,7 @@ impl Workspace {
         }
         hermes_desktop_gpui::transcript::home_roster(
             tile.live_activity.home_subagents.as_deref(),
-            &tile.messages,
+            tile.main_chat.tasks(),
         )
     }
 

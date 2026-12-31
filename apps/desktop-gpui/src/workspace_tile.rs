@@ -313,6 +313,7 @@ impl Tile {
         }
         if !same_session {
             self.usage_hold = Default::default();
+            self.main_chat = Default::default();
         }
         self.usage_hold.resumed(&snapshot.usage_hold);
         if !same_session || home {
