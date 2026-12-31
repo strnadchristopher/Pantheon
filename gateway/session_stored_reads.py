@@ -372,13 +372,14 @@ def _turn_before(store, target, rows, keys, lineage, whole):
 
 
 def read_page(store, target, order, after, limit, *, profile_home, inline_images=False, lineage=None, whole=None, view=None,
-              omit=False):
+              omit=False, submissions=None):
     """``(projected rows, next key, through)`` of one page, the rows in display order either way;
     *through* is the highest stored row id the page read. At most *limit* rows, handoff rows included,
     plus the tool results that stay with their call. A window whose rows all project to nothing (hidden
     scaffolding) is read past, so an empty page is the end. *whole*: ``_whole_lineage``, decided here
     when None. *view*: only Home's rows of that audience (``gateway/conclave.py``); the others are read past
     and take no place on the page. *omit*: ``omit_reasoning``, before the page's bytes are counted."""
+    from gateway.session_assist import _apply_annotations
     from gateway.session_controls import display_projection
     from gateway.session_home import is_home
     from gateway.session_reasoning import omit_reasoning
@@ -404,6 +405,8 @@ def read_page(store, target, order, after, limit, *, profile_home, inline_images
             shown = [row for kind, row in entries if kind == ROW_KIND_MESSAGE]
             projected = project_entries(entries, lambda marked: display_projection(
                 _call_context(store, shown, segments) + marked, profile_home, image_urls=inline_images))
+            # What the user typed, where the stored prompt was rewritten: as a resume's rows carry it.
+            projected = _apply_annotations(projected, submissions or {})
             return omit_reasoning(projected) if omit else projected
         projected, taken = _fit(project, roles, latest, _take(roles, latest, limit - len(page)))
         through = max([through, *(rows[index]['_row_id'] for index, _ in items[:taken]
@@ -494,10 +497,12 @@ def _unproven(store, target, lineage, order, limit, result, whole, page):
     return rows, key, (target, through, _UNPROVEN_STATE), True, whole
 
 
-def read_transcript(store, target, lineage, binding, held, limit, *, profile_home, inline_images, view=None, omit=False):
+def read_transcript(store, target, lineage, binding, held, limit, *, profile_home, inline_images, view=None, omit=False,
+                    submissions=None):
     """The reply fields ``rows``, ``next_cursor`` and ``reset`` of one page of physical *target*."""
     rows, key, poll, reset, whole = _poll(store, target, lineage, binding[2], held, limit,
-                                          profile_home=profile_home, inline_images=inline_images, view=view, omit=omit)
+                                          profile_home=profile_home, inline_images=inline_images, view=view, omit=omit,
+                                          submissions=submissions)
     next_cursor = _encode_cursor(binding, key, poll, whole) if key is not None or binding[2] == 'oldest' else None
     return {'rows': rows, 'next_cursor': next_cursor, 'reset': reset}
 
@@ -530,8 +535,11 @@ async def transcript(connection, ref, params):
     authority = connection.authority
 
     def read():
+        from gateway.session_assist import _load_submissions
         store = authority_persistence(authority)
+        lineage = store.lineage.resume_lineage_ids(target)
         return {'session_id': ref.session_id, **read_transcript(
-            store, target, store.lineage.resume_lineage_ids(target), binding, held, limit,
-            profile_home=authority.profile_id, inline_images=inline_images, view=view, omit=omit)}
+            store, target, lineage, binding, held, limit, profile_home=authority.profile_id,
+            inline_images=inline_images, view=view, omit=omit,
+            submissions=_load_submissions(authority, sorted({ref.session_id, *lineage})))}
     return await asyncio.to_thread(read)
