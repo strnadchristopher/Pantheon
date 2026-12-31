@@ -7,7 +7,7 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 from gateway.agent_identity import main_agent_name
 from gateway.conclave import NOTICE_HEADER, turn_display
 from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
-from gateway.session_agent_message import _wake_main, submission_text
+from gateway.session_agent_message import _wake_main, stamp, submission_text
 from gateway.session_display import restore_display
 from gateway.session_restart_resume import _continuation_payload
 from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX
@@ -182,7 +182,9 @@ async def test_a_request_restated_by_a_compaction_opens_its_own_turn(tmp_path, m
     async with project_gateway(tmp_path, monkeypatch) as env:
         use_owner(env, monkeypatch)
         home = (await _resume(env.viewer))['session_id']
-        _, ada = agent_thread(env, 'voice')
+        thread, ada = agent_thread(env, 'voice')
+        sender = {'agent_name': ada, 'session_id': thread, 'hops': 1}
+        as_read = stamp(sender, 'Port is open', "this project's manager")['cli_turn_v1']['api_text']
 
         def compacted(request=''):
             restated = f'\n\n{_INFLIGHT_TASK_REPLAY_HEADER}\n{request}' if request else ''
@@ -194,11 +196,13 @@ async def test_a_request_restated_by_a_compaction_opens_its_own_turn(tmp_path, m
                       compacted('How is it going'), {'role': 'assistant', 'content': 'going well'},
                       compacted(submission_text({'agent_name': ada}, 'Port is ready')),
                       {'role': 'assistant', 'content': 'to the agent'},
+                      compacted('Is it raining'), {'role': 'assistant', 'content': 'it is dry'},
+                      compacted(as_read), {'role': 'assistant', 'content': 'to the agent again'},
                       {'role': 'user', 'content': 'person'}, {'role': 'assistant', 'content': 'to the person'},
                       compacted(notice['content']), {'role': 'assistant', 'content': 'let them wait'},
                       compacted(), {'role': 'assistant', 'content': 'still about the notice'})
         main = (await view(env, home, 'main', limit=500))['rows']
-        assert said(main) == ['How is it going', 'going well', 'person', 'to the person']
+        assert said(main) == ['How is it going', 'going well', 'Is it raining', 'it is dry', 'person', 'to the person']
 
 
 @pytest.mark.asyncio

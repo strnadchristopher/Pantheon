@@ -23,9 +23,11 @@ _AGENT_INPUT = 'agent_message_v1'
 # agent. The producer names their admission; the header opens their stored row, and clients place old rows by it.
 NOTICE_PRODUCER = 'agent-messages'
 NOTICE_HEADER = '[Agent messages. This is from the gateway, not the user.'
-# A compaction restates an unfinished request without its display fields: only its opening still names an agent
-# (``session_agent_message.submission_text``) or the notice above.
-_AGENT_WORDS = re.compile(r'From [^\n]+, another project agent:\n\n|' + re.escape(NOTICE_HEADER))
+# A compaction restates an unfinished request without its display fields: only its opening still names an agent,
+# as stored (``session_agent_message.submission_text``) or as the model read it (``_NOTE`` there), or the notice above.
+_AGENT_WORDS = re.compile(r'From [^\n]+, another project agent:\n\n'
+                          r'|\[Message from [^\n]+ \(@session:[^\s)]+\)\. It is not from the user:'
+                          '|' + re.escape(NOTICE_HEADER))
 
 
 def admit_audience(params):
