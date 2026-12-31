@@ -4,7 +4,7 @@ import os
 import time
 
 from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_OPENING_PROMPT, HOME_OPENING_REPLY,
-                                HOME_QUESTION, HOME_TASK,
+                                HOME_QUESTION, HOME_STOPPED_RESULT, HOME_TASK,
                                 LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
 from parity_driver import apply_rect, require
 
@@ -373,7 +373,8 @@ def subagent_list(window, out, log, canonical_key, docked):
     require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
     log.with_name('home-task.release').touch()
     window.click('noah-home')
-    finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
+    # A task that never confirmed its outcome is told in Home; one that finished well is not.
+    finished = window.wait(lambda f: ['assistant', HOME_STOPPED_RESULT] in f['state']['messages']
                            and f['state']['activityStack']['allSubagents'] == 0
                            and f'subagent-bar/{canonical_key}' not in f['anchors'],
                            'the subagent bar did not leave after the outcome')
@@ -381,6 +382,7 @@ def subagent_list(window, out, log, canonical_key, docked):
     # Opening the task can add a tile, so the text box is measured within Oracle's own.
     settled = text_box(finished)
     require(settled == docked, f'the composer moved when the subagent finished: {docked} then {settled}')
-    require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
+    require(finished['state']['messages'].count(['assistant', HOME_STOPPED_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
+    require(['assistant', HOME_TASK_RESULT] not in finished['state']['messages'], 'Home shows a finish report')
     window.png(out / 'shared-home-task-outcome.png')
