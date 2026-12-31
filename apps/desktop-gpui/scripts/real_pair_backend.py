@@ -343,6 +343,28 @@ def agent_notices() -> None:
     session_agent_message.start = started
 
 
+def home_notes() -> None:
+    """``home-notes.json`` holds the main chat's task and project lines, as the gateway's own senders admit them, once."""
+    from gateway import session_agent_message, session_home
+    start = session_agent_message.start
+
+    async def watch(authority):
+        while not (notes := control("home-notes.json", None)):
+            await asyncio.sleep(0.2)
+        for index, note in enumerate(notes):
+            if "kind" in note:
+                await session_home.admit_project_note(authority, f"synthetic-note-{index}", note)
+            else:
+                await session_home.admit_attention(authority, {"execution_id": f"synthetic-task-{index}"},
+                                                   f"{note['title']} — {note['recap']}", task=note)
+
+    def started(authority):
+        start(authority)
+        authority._synthetic_home_notes = asyncio.create_task(watch(authority), name="synthetic-home-notes")
+
+    session_agent_message.start = started
+
+
 def install_fleet() -> None:
     import real_pair_fleet
     real_pair_fleet.install(control)
@@ -390,6 +412,7 @@ def main() -> int:
     hold_turn_store()
     stall_boards()
     agent_notices()
+    home_notes()
     install_fleet()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway

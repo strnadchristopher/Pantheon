@@ -41,6 +41,17 @@ BOARD = [{"type": "heading", "text": "Harbour today"},
          {"type": "tiles", "items": [{"title": "High tide", "note": "04:10"}, {"title": "Low tide", "note": "10:25"},
                                      {"title": "Wind", "note": "Light, from the west"}]}]
 
+PROJECT = {"project": "p", "name": "Harbour", "manager_session": "synthetic-pm"}
+REPORTS = [{"session": "synthetic-a", "title": "Paint the pier", "phase": "started", "recap": "QUIET-START"},
+           {"session": "synthetic-a", "title": "Paint the pier", "phase": "finished", "outcome": "completed",
+            "recap": "QUIET-DONE Did it fail? No."},
+           {**PROJECT, "kind": "finished", "line": "QUIET-PROJECT the pier is painted."}]
+ASKS = [{"session": "synthetic-b", "title": "Mend the net", "phase": "blocked", "recap": "SHOWN-ASK Which twine?"},
+        {"session": "synthetic-c", "title": "Tar the boat", "phase": "finished", "outcome": "attention",
+         "recap": "SHOWN-FAILED The tar ran out."},
+        {**PROJECT, "kind": "needs_you", "line": "SHOWN-PROJECT Which colour for the gate?"}]
+SHOWN = ("SHOWN-ASK", "SHOWN-FAILED", "SHOWN-PROJECT")
+
 
 def record(path, seconds):
     """Film the compositor's own output; None where the run has no private PipeWire to carry it.
@@ -66,6 +77,16 @@ def stored_notices(home):
     try:
         return base.execute("select display_kind from messages where role = 'user' and content like ?",
                             ("%Messages from Ada%being held%",)).fetchall()
+    finally:
+        base.close()
+
+
+def stored_reports(home):
+    """How many task and project lines the gateway wrote to its own database."""
+    base = sqlite3.connect(f"file:{home / 'state.db'}?mode=ro", uri=True)
+    try:
+        return base.execute("select count(*) from messages where role = 'assistant' and "
+                            "(content like '%QUIET-%' or content like '%SHOWN-%')").fetchone()[0]
     finally:
         base.close()
 
@@ -184,6 +205,16 @@ def main_chat(j, check, pair):
     check("nothing else moved", words() == before, words())
     themes("held-notice")
 
+    b.set_control("home-notes.json", REPORTS + ASKS)
+    deadline = time.monotonic() + 60
+    while stored_reports(b.home) < len(REPORTS + ASKS) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    check("every report line is stored", stored_reports(b.home) == len(REPORTS + ASKS), stored_reports(b.home))
+    pair.soft_wait(w, lambda f: "SHOWN-PROJECT" in words(f), 20)
+    check("a question or a failure shows", all(part in words() for part in SHOWN), words())
+    check("progress and finishes do not", "QUIET-" not in words(), words())
+    pair.shot(w, j.out, "main-chat-reports-dark", settle=1)
+
     before, after = finishing(w, pair, "Please run the slow check", "Started it.")
     check("nor does finishing one that ran a tool", still(before, after), (before, after))
     check("the answer to a finished process shows", holds("CHECK-ANSWER"), words())
@@ -194,8 +225,8 @@ def main_chat(j, check, pair):
     b.start()
     w = j.restart()
     w.click("noah-home")
-    check("after a restart the chat is the same", holds("Enjoy it.", "CHECK-ANSWER")
-          and not any(part in words() for part in ("being held", "HELD-ANSWER", "slow-check-output")), words())
+    check("after a restart the chat is the same", holds("Enjoy it.", "CHECK-ANSWER", *SHOWN)
+          and not any(part in words() for part in ("QUIET-", "being held", "HELD-ANSWER", "slow-check-output")), words())
     pair.shot(w, j.out, "main-chat-reloaded", settle=1)
 
     os.environ["PANTHEON_REDUCE_MOTION"] = "1"

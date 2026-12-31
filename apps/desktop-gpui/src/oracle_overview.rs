@@ -447,10 +447,15 @@ impl ProjectNote {
     /// What the note says in Oracle's chat. Oracle writes its own message about replies and
     /// questions; finished work has only this one.
     pub fn words(&self) -> Option<String> {
-        (self.kind == NoteKind::Finished).then(|| match &self.session {
+        (self.kind == NoteKind::Finished).then(|| self.linked())
+    }
+
+    /// The note's line, led by a link to its thread or by its project's name.
+    pub fn linked(&self) -> String {
+        match &self.session {
             Some(session) => format!("{}{session}: {}", crate::session_ref::PREFIX, self.detail()),
             None => format!("{}: {}", self.name, self.line),
-        })
+        }
     }
 
     pub fn from_message(message: &Message) -> Option<Self> {

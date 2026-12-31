@@ -4,8 +4,8 @@
 //! `display_kind`. The gateway's own notices about agents' messages also take their turn with them,
 //! because the agent answers those to no one here; an owner that tags them sends them to Conclave.
 use crate::{
-    oracle_overview::ProjectNote,
-    transcript::{TaskNotice, quiet_home},
+    oracle_overview::{HomeRow, NoteKind, ProjectNote, home_row},
+    transcript::{TaskNotice, TaskState, quiet_home},
     wire::{Event, Message},
 };
 use std::{
@@ -20,6 +20,49 @@ const AGENT_NOTICE: &str = "[Agent messages. This is from the gateway, not the u
 /// A report written for the person: a task's or a project's line.
 fn is_report(message: &Message) -> bool {
     TaskNotice::from_message(message).is_some() || ProjectNote::from_message(message).is_some()
+}
+
+/// A report that something started, moved on or finished: it asks nothing and nothing failed. Read
+/// from the fields alone, so an old task row that finished without an `outcome` is not one.
+fn is_progress(message: &Message) -> bool {
+    if let Some(task) = TaskNotice::from_message(message) {
+        let outcome = message.display_metadata["home_task"]["outcome"].as_str();
+        return task.question.is_none()
+            && (task.state == TaskState::Started || outcome == Some("completed"));
+    }
+    ProjectNote::from_message(message).is_some_and(|note| note.kind == NoteKind::Finished)
+}
+
+/// How a row of the main chat reads. A question or a failure is told by its notice alone, so it
+/// shows; what a Project Manager answered, the main agent tells in its own message.
+pub fn row(message: &Message) -> HomeRow {
+    if is_progress(message) {
+        return HomeRow::Quiet;
+    }
+    if let Some(task) = TaskNotice::from_message(message) {
+        let words = match (task.question, task.state) {
+            (Some(question), _) => question,
+            (None, TaskState::Blocked) => return home_row(message),
+            (None, state) => {
+                let why = task.recap.or_else(|| state.fallback().map(str::to_owned));
+                why.map_or(state.status().to_owned(), |why| {
+                    format!("{}: {why}", state.status())
+                })
+            }
+        };
+        return HomeRow::Words(format!(
+            "{}{}: {words}",
+            crate::session_ref::PREFIX,
+            task.session
+        ));
+    }
+    let Some(note) = ProjectNote::from_message(message) else {
+        return HomeRow::Message;
+    };
+    if message.display_metadata["home_project"]["kind"] == "reply" {
+        return HomeRow::Quiet;
+    }
+    HomeRow::Words(note.linked())
 }
 
 /// A machine row that asks nothing of the person. A failed or declined turn is theirs to see.
@@ -94,6 +137,9 @@ impl MainChat {
         let mut lead = 0;
         for (index, row) in std::mem::take(rows).into_iter().enumerate() {
             hiding = opens(&row).unwrap_or(hiding);
+            if is_progress(&row) {
+                continue;
+            }
             let known = row.row_id.is_some_and(|id| self.hidden.contains(&id));
             if (hiding || known) && !for_the_person(&row) {
                 self.hidden.extend(row.row_id);
@@ -293,6 +339,86 @@ mod tests {
                 "It failed.",
                 "Declined"
             ]
+        );
+    }
+
+    fn report(meta: Value) -> Message {
+        serde_json::from_value(
+            json!({"role": "assistant", "text": "Pack it — words", "display_kind": "text",
+            "display_metadata": meta}),
+        )
+        .unwrap()
+    }
+
+    fn task(meta: Value) -> Message {
+        let mut task = json!({"session": "t", "title": "Pack it"});
+        task.as_object_mut()
+            .unwrap()
+            .extend(meta.as_object().unwrap().clone());
+        report(json!({ "home_task": task }))
+    }
+
+    fn project(kind: &str) -> Message {
+        report(
+            json!({"home_project": {"project": "p", "name": "Gimme", "manager_session": "pm",
+            "kind": kind, "session": "a", "title": "Fix login", "line": "Fix login: which one?"}}),
+        )
+    }
+
+    fn left(row: Message) -> usize {
+        let mut page = vec![row];
+        MainChat::default().filter(&mut page);
+        page.len()
+    }
+
+    #[test]
+    fn a_line_that_only_reports_progress_or_a_finish_stays_out() {
+        for quiet in [
+            task(json!({"phase": "started"})),
+            task(json!({"phase": "finished", "outcome": "completed", "recap": "It failed?"})),
+            project("finished"),
+        ] {
+            assert_eq!(row(&quiet), HomeRow::Quiet);
+            assert_eq!(left(quiet), 0);
+        }
+    }
+
+    #[test]
+    fn a_line_that_asks_or_says_something_failed_shows() {
+        let says = |message: Message, want: &str| {
+            assert_eq!(row(&message), HomeRow::Words(want.into()));
+            assert_eq!(left(message), 1);
+        };
+        says(
+            task(json!({"phase": "blocked", "question": "Which box?"})),
+            "@session:t: Which box?",
+        );
+        says(task(json!({"phase": "blocked"})), "@session:t: words");
+        says(
+            task(json!({"phase": "finished", "outcome": "completed", "question": "Ship it?"})),
+            "@session:t: Ship it?",
+        );
+        says(
+            task(json!({"phase": "finished", "outcome": "attention", "recap": "No tape left"})),
+            "@session:t: Needs attention: No tape left",
+        );
+        for (outcome, status) in [
+            ("unconfirmed", "Outcome unconfirmed: "),
+            ("not_started", "Couldn't start: "),
+        ] {
+            let message = task(json!({"phase": "finished", "outcome": outcome}));
+            assert!(matches!(row(&message), HomeRow::Words(text) if text.contains(status)));
+            assert_eq!(left(message), 1);
+        }
+        // No outcome, so nothing says it went well.
+        says(
+            task(json!({"phase": "finished"})),
+            "@session:t: Task finished",
+        );
+        says(project("needs_you"), "@session:a: which one?");
+        says(
+            project("a kind from a newer gateway"),
+            "@session:a: which one?",
         );
     }
 

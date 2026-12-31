@@ -257,10 +257,15 @@ impl Workspace {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
-                // Oracle's chat holds only messages: a notice shows as its words, or not at all.
+                // Home holds only messages: a notice shows as its words, or not at all.
                 let worded = if self.is_home(tile) {
                     use hermes_desktop_gpui::oracle_overview::{HomeRow, home_row};
-                    match home_row(item) {
+                    let reads = if main_chat {
+                        hermes_desktop_gpui::main_chat::row(item)
+                    } else {
+                        home_row(item)
+                    };
+                    match reads {
                         HomeRow::Message => None,
                         HomeRow::Quiet => return div().into_any_element(),
                         HomeRow::Words(text) => {
