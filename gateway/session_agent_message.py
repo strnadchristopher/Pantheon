@@ -12,6 +12,10 @@ The sender is committed with the admission (``agent_message_v1``, and ``display_
 are another agent's, not the person's: the model reads them inside a note saying so, their author is a bot for
 memory, and the turn holds none of a viewer's own-input permissions.
 
+New work is not put into a finished or very long thread (``thread_reuse``): the sender is told how to start a new
+one. A note, answer, blocker or report still arrives, when the sender says it is one (``purpose``) or is replying to
+that thread. Words already saved for a thread are delivered even if it finishes meanwhile.
+
 A message is never refused for its timing. One that cannot be admitted now (a restart, a paused recipient) is
 saved in ``agent_outbox`` and sent by ``start``'s loop, also by the next gateway.
 
@@ -37,7 +41,7 @@ import time
 from typing import NamedTuple
 
 from agent.subagents import registry as subagents
-from gateway import agent_outbox as outbox, asks
+from gateway import agent_outbox as outbox, asks, thread_reuse
 from gateway.agent_identity import agent_name, main_agent_name
 from gateway.conclave import NOTICE_HEADER, NOTICE_PRODUCER
 from gateway.owner_identity import host_owner_subject, same_owner
@@ -376,7 +380,30 @@ async def _hand_over(authority, actor, entry, listener, waiting):
     return 'held' if any(item['id'] == entry['id'] for item in left) else 'queued'
 
 
-async def deliver(authority, session_id, to, text, child=None):
+def _new_work(authority, turn, me, recipient, purpose):
+    """Whether this hands work to a thread that takes no more. The person's own words never come this way."""
+    if (purpose in thread_reuse.NOT_WORK or recipient.role != 'thread' or recipient.session_id == me.session_id
+            or (turn.payload.get(INPUT) or {}).get('session_id') == recipient.session_id):  # its answer
+        return False
+    return thread_reuse.spent(authority, recipient.card or thread_reuse.loose(recipient.session_id, recipient.finished))
+
+
+def _start_new(agents, me, recipient):
+    """What the sender of refused work does instead."""
+    lead = next((agent for agent in agents if agent.project_id == recipient.project_id
+                 and agent.role == ('manager' if recipient.project_id else 'main')), None)
+    if me.role == 'main':
+        how = 'Start it with home_project' if recipient.project_id else 'Start it with home_dispatch'
+    elif lead is not None and (me.role, me.project_id) == (lead.role, lead.project_id):
+        how = 'Start it with project_thread'
+    else:
+        how = f'Ask {lead.name if lead else "the main agent"} to start it'
+    return (f'Not sent. {recipient.name}\'s thread is finished or very long, so new work needs a new thread. {how}, and '
+            f'link @session:{recipient.session_id} in the brief. If this is not new work, send it again with purpose '
+            f'set to {", ".join(thread_reuse.NOT_WORK[:-1])} or {thread_reuse.NOT_WORK[-1]}.')
+
+
+async def deliver(authority, session_id, to, text, child=None, purpose=''):
     store = authority_persistence(authority)
     async with async_owner_scope(authority):
         turn, actor, agents, me, check = await (_child_calling(authority, child) if child else
@@ -429,6 +456,8 @@ async def deliver(authority, session_id, to, text, child=None):
                                                session_id=target['session_id'], request_id=request_id)
             if existing is not None:
                 return result(existing.status, note='Already sent in this turn.')
+        if not subagent_id and await asyncio.to_thread(_new_work, authority, turn, me, recipient, purpose):
+            raise ValueError(_start_new(agents, me, recipient))  # a refusal's detail is too short for the way out
         entry = {'id': request_id, 'sender': sender, 'described': described, 'text': text, 'to': target,
                  'at': time.time(), 'due': 0, 'why': ''}
         if me.schedule:
@@ -631,7 +660,7 @@ def _entry(authority, agent):
 
 async def directory(authority, session_id, project='', child=None):
     """Every agent the caller can message, its own project first. Finished threads are listed, last, only when
-    ``project`` names one; they always take a message."""
+    ``project`` names one; they take a message that is not new work."""
     async with async_owner_scope(authority):
         _, _, agents, me, _ = await (_child_calling(authority, child) if child else calling(authority, session_id, sending=True))
         wanted = project.strip().casefold()
@@ -650,12 +679,14 @@ def find(authority, session_id, project):
     return from_tool(authority, directory(authority, session_id, str(project or '')))
 
 
-def send(authority, session_id, to, text, child=None):
+def send(authority, session_id, to, text, child=None, purpose=''):
     """The tool's thread-side entry."""
-    to, text = str(to or '').strip(), str(text or '').strip()
+    to, text, purpose = (str(value or '').strip() for value in (to, text, purpose))
+    if purpose and purpose not in thread_reuse.NOT_WORK:
+        raise ValueError(f'purpose is {", ".join(thread_reuse.NOT_WORK)}, or left out for new work')
     if not to or not text or len(text) > TEXT_LIMIT:
         raise ValueError(f'message needs name (the agent) and text of up to {TEXT_LIMIT} characters')
-    return from_tool(authority, deliver(authority, session_id, to, text, child))
+    return from_tool(authority, deliver(authority, session_id, to, text, child, purpose))
 
 
 def _child(task_id):
@@ -673,9 +704,9 @@ def child_find(task_id, project):
     return from_tool(authority, directory(authority, child['chat'], str(project or ''), child))
 
 
-def child_send(task_id, to, text):
+def child_send(task_id, to, text, purpose=''):
     authority, child = _child(task_id)
-    return send(authority, child['chat'], to, text, child)
+    return send(authority, child['chat'], to, text, child, purpose)
 
 
 def child_read(task_id, wait):

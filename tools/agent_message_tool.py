@@ -12,7 +12,7 @@ from tools.registry import no_cache_check_fn, registry
 
 _ACTIONS = {
     "agents": lambda args, tid: child_find(tid, args.get("name")),
-    "message": lambda args, tid: child_send(tid, args.get("name"), args.get("text")),
+    "message": lambda args, tid: child_send(tid, args.get("name"), args.get("text"), args.get("purpose")),
     "read": lambda args, tid: child_read(tid, args.get("wait")),
 }
 
@@ -46,6 +46,8 @@ registry.register(
                 "action": {"type": "string", "enum": ["agents", "message", "read"]},
                 "name": {"type": "string", "description": "message: agent name, session id, or a subagent's address."},
                 "text": {"type": "string"},
+                "purpose": {"type": "string", "enum": ["fyi", "answer", "blocker", "report"],
+                            "description": "message: what it is, unless it is new work; a finished or very long thread takes no new work."},
                 "wait": {"type": "integer", "description": "read: 0-120."},
             },
             "required": ["action"],

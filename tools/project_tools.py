@@ -223,7 +223,7 @@ def _message_action(args, task_id):
     try:
         if (args.get('action') or '').strip() == 'agents':
             return json.dumps(find_agents(*turn, args.get('name')))
-        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text')))
+        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text'), purpose=args.get('purpose')))
     except (OSError, ValueError) as exc:
         return json.dumps({'success': False, 'error': str(exc)})
 
@@ -288,6 +288,8 @@ PROJECT_SCHEMA = {
                                 "ask", "escalate", "settle"]},
             "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
             "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
+            "purpose": {"type": "string", "enum": ["fyi", "answer", "blocker", "report"],
+                        "description": "message: what it is, unless it is new work; a finished or very long thread takes no new work."},
             "kind": {"type": "string", "enum": ["question", "task"]},
             "why": {"type": "string", "description": "ask: why no agent can settle it."},
             "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},

@@ -337,7 +337,8 @@ async def send(authority, parent, row, generation, request):
     async with async_owner_scope(authority):
         pid, actor = await _authorize(authority, parent, row, generation)
         sid = request.session_id.removeprefix('@session:')
-        request_id = SEND_REQUEST_PREFIX + assignment_digest(row['admission_id'], sid, request.text)
+        request_id = SEND_REQUEST_PREFIX + await asyncio.to_thread(
+            thread_reuse.digest, authority_persistence(authority), row, sid, request.text)
         return await send_to_thread(authority, parent, row, generation, actor, pid, sid, request.text, request_id)
 
 
@@ -350,13 +351,6 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
         if not card or not rpc._own(actor, card) or sid == parent.session_id:
             raise AuthorityRefusal('not_found', detail='Choose a thread from this project.')
-        digest = request_id.rpartition(':')[2]
-        follow_up = THREAD_REQUEST_PREFIX + digest
-        if await asyncio.to_thread(authority_persistence(authority).admissions.find, principal_id=actor.subject,
-                                   session_id=local_session_id(authority.profile_id, actor.subject, follow_up),
-                                   request_id=follow_up):
-            # A repeated call answers as the first did, whatever became of the earlier thread since.
-            return await _follow_up(authority, parent, row, generation, actor, pid, card, text, digest)
         ref = SessionRef(authority.profile_id, sid)
         authority.authorize(actor, ref, 'session:control')
         store = authority_persistence(authority)
@@ -368,12 +362,18 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                                                session_id=sid, request_id=request_id)
             if existing:
                 return {'session_id': sid, 'status': existing.status}
+            decided = await asyncio.to_thread(thread_reuse.destination, store, request_id) or {}
+            if result := thread_reuse.taken(authority, decided):
+                return result
             check_claim(authority, parent, row, generation)
+            decide = partial(thread_reuse.decide, store, request_id)
             join = partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id'])
-            target_generation = authority.executing.get(sid)
+            moving = decided.get('to') == thread_reuse.NEW
+            target_generation = None if moving else authority.executing.get(sid)
             if target_generation is not None:
                 if authority.sessions[sid].controls.first_waiting(target_generation):
                     raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
+                await tracked_write(authority, partial(decide, thread_reuse.OLD))
                 try:
                     result = await correct_running(authority, ref, target_generation, text)
                 except AuthorityRefusal as exc:
@@ -381,12 +381,16 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                         raise
                 else:
                     if result.get('delivered') is not False:
+                        if result['status'] == 'queued':
+                            await tracked_write(authority, partial(decide, thread_reuse.OLD, result))
                         await tracked_write(authority, join)
                         return result
-            if current['status'] in {'todo', 'triage'}:
+            if not moving and current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
             # A turn that ended while this correction was on its way is still that thread's work.
-            if target_generation is not None or not await asyncio.to_thread(thread_reuse.spent, authority, current):
+            if not moving and (decided or target_generation is not None
+                               or not await asyncio.to_thread(thread_reuse.spent, authority, current)):
+                await tracked_write(authority, partial(decide, thread_reuse.OLD))
                 await tracked_write(authority, join)  # before the turn: a finished request must not swallow it
                 receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
                                                  resumes_hold=True)
@@ -394,7 +398,9 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                     await asyncio.to_thread(rpc._read, authority, rpc._change, current,
                                             dict(status='running', detail=None, completed_by=None, completed_seq=None))
                 return {'session_id': sid, 'status': receipt.status}
-        return await _follow_up(authority, parent, row, generation, actor, pid, current, text, digest)
+            await tracked_write(authority, partial(decide, thread_reuse.NEW))
+        return await _follow_up(authority, parent, row, generation, actor, pid, current, text,
+                                request_id.rpartition(':')[2])
 
 
 async def _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, title=''):
@@ -404,6 +410,19 @@ async def _follow_up(authority, parent, row, generation, actor, pid, card, text,
                                   goal=card['goal'] or '', brief=f'{text}\n\n{thread_reuse.earlier(card)}', model=None)
     started = await start_thread(authority, parent, row, generation, actor, pid, task, digest)
     return {**started, **thread_reuse.moved(card)}
+
+
+async def _reopen_to(authority, card, request_id):
+    """Where a reopened card's next pass runs, decided once; None when the card is not finished."""
+    store = authority_persistence(authority)
+    decided = await asyncio.to_thread(thread_reuse.destination, store, request_id)
+    if decided:
+        return decided['to']
+    if card['status'] != 'done':
+        return None
+    spent = await asyncio.to_thread(thread_reuse.spent, authority, card)
+    to = thread_reuse.NEW if spent else thread_reuse.OLD
+    return (await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to)))['to']
 
 
 async def manage_board(authority, parent, row, generation, request):
@@ -431,12 +450,15 @@ async def manage_board(authority, parent, row, generation, request):
                   'done': 'complete'}.get(request.action, request.action)
         check_claim(authority, parent, row, generation)
         # Start and retry resume a card's own unfinished work. Reopening a finished one is new work.
-        if (action == 'reopen' and card['status'] == 'done' and card['session_id'] and rpc._own(actor, card)
-                and await asyncio.to_thread(thread_reuse.spent, authority, card)):
+        if action == 'reopen' and card['session_id'] and rpc._own(actor, card):
             text = (f'Finished work needs another pass.\n\n{request.body}\n\nThe original task, for reference:\n\n'
                     f'{card["body"]}')
-            digest = assignment_digest(row['admission_id'], request.card, text)
-            return await _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, card['title'])
+            digest = await asyncio.to_thread(thread_reuse.digest, authority_persistence(authority), row, request.card, text)
+            async with rpc._lock(authority, (pid, card['id'])):
+                card = await asyncio.to_thread(rpc._read, authority, board.get, pid, request.card)
+                to = await _reopen_to(authority, card, f'board-reopen:{digest}')
+            if to == thread_reuse.NEW:
+                return await _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, card['title'])
         return await rpc._locked_act(caller, BoardActParams(project_id=pid, id=request.card,
                                                            revision=card['revision'], action=action))
 

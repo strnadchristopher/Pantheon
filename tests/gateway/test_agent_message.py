@@ -54,9 +54,9 @@ def use_owner(env, monkeypatch):
     monkeypatch.setattr(project_tools, 'project_turn', lambda task_id: (env.authority, task_id))
 
 
-async def message(sid, name, text):
+async def message(sid, name, text, **more):
     return json.loads(await asyncio.to_thread(
-        project_tools._message_action, {'name': name, 'text': text}, sid))
+        project_tools._message_action, {'name': name, 'text': text, **more}, sid))
 
 
 def admissions(env, sid):
@@ -127,7 +127,7 @@ async def test_the_brake_holds_messages_and_tells_the_main_agent(tmp_path, monke
             if sid == home:
                 told.append(event.text)
             elif len(results) <= messages.MAX_HOPS:
-                results.append(await message(sid, bo if sid == first else ada, f'Again {len(results)}'))
+                results.append(await message(sid, bo if sid == first else ada, f'Again {len(results)}', purpose='fyi'))
                 if len(results) == messages.MAX_HOPS + 1:
                     results.append(await message(sid, bo if sid == first else ada, 'One more'))
             else:
@@ -372,7 +372,7 @@ async def test_every_agent_reaches_every_other_in_any_project(tmp_path, monkeypa
         far, bo = agent_thread(SimpleNamespace(**{**vars(env), 'pid': other}), 'screen')
         with sessions.database(env.authority) as db:
             chief, other_chief = (projects_db.get_project(db, pid).manager_name for pid in (env.pid, other))
-            with write_txn(db):  # a finished thread still takes a message
+            with write_txn(db):  # a finished thread still takes a note
                 project_board.update(db, project_board.get(db, other, 'screen'), status='done')
         plan = {near: [chief, bo, far, other_chief], boss: [ada, other_chief, bo], home: [ada, boss, far]}
         sent, seen = {}, []
@@ -380,7 +380,7 @@ async def test_every_agent_reaches_every_other_in_any_project(tmp_path, monkeypa
         async def model(event):
             sid = event.source.chat_id
             if event.text == 'Start':
-                sent[sid] = [await message(sid, name, f'Hello {index}') for index, name in enumerate(plan[sid])]
+                sent[sid] = [await message(sid, name, f'Hello {index}', purpose='fyi') for index, name in enumerate(plan[sid])]
             else:
                 seen.append((sid, persisted_user_metadata_for_event(event)['agent_message']['session_id'],
                              cli_turn(event.message_id)['api_text']))

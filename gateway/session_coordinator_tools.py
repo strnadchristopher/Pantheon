@@ -108,7 +108,7 @@ def report_tool(owner, handle):
         'is done or no longer needed. ask: raise one specific question, or a task no agent can do.'),
         'parameters': {'type': 'object', 'required': ['action'], 'properties': {
             'action': {'type': 'string', 'enum': list(REPORT_ACTIONS)},
-            **{name: fields[name] for name in ('name', 'text', 'kind', 'why', 'choices', 'ask')}}}}
+            **{name: fields[name] for name in ('name', 'text', 'purpose', 'kind', 'why', 'choices', 'ask')}}}}
 
     scope = str(authority_persistence(owner[0]).scope.profile_dir / '.coordinator-report' / f'{owner[1]}-{owner[2]}')
     registry.register(AGENT_TOOL, REPORT_TOOLSET, schema, handle, override=True, scope=scope)
