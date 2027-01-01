@@ -204,8 +204,9 @@ def answer(store, ask_id, *, choice='', text='', now=None):
     return _change(store, edit)
 
 
-def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, now=None):
-    """End matching open asks without an answer. *before_seq* spares an ask raised in that turn or later."""
+def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, up_to=None, now=None):
+    """End matching open asks without an answer. *before_seq* spares an ask raised in that turn or later, *up_to* one
+    that climbed above that level."""
     if (ask_id is None) == (session_id is None):
         raise ValueError('clear one ask or one session')
     now = time.time() if now is None else now
@@ -214,7 +215,8 @@ def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, no
         ended = []
         for ask in asks.values():
             if ask['state'] == 'open' and (ask['id'] == ask_id or ask['session_id'] == session_id) and (
-                    before_seq is None or ask['seq'] < before_seq):
+                    before_seq is None or ask['seq'] < before_seq) and (
+                    up_to is None or LEVELS.index(ask['level']) <= LEVELS.index(up_to)):
                 _settle(ask, 'cleared', now, reason=reason)
                 ask['cleared_for'] = before_seq if reason == NEW_INPUT else None
                 ended.append(dict(ask))

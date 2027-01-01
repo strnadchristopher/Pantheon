@@ -1,9 +1,13 @@
 """Agent messages, stops and asks across a crash or a restart at each durable boundary, and what closes an ask."""
+import asyncio
 import time
 
 import pytest
 
 from gateway import agent_outbox as outbox, agent_stops as stops, ask_flow, asks, session_agent_message as messages
+from gateway.run import GatewayRunner, _INTERRUPT_REASON_GATEWAY_RESTART
+from gateway.session_contract import SessionRef
+from gateway.session_results import execution_result
 from tests.gateway.test_agent_message import (admissions, agent_thread, circle, finish, message, stored_turn, tool,
                                               use_owner)
 from tests.gateway.test_home_dispatch import rpc
@@ -11,6 +15,7 @@ from tests.gateway.test_project_manager import project_gateway, resolve
 from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.gateway.test_unviewed_completion_notes import _restart
 from tests.waiting import async_wait_until
+from tools import project_tools
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 
@@ -57,43 +62,131 @@ def stopped_pair(env):
     return first, second, stop
 
 
+def cut_short():
+    """The turn ends as a restart ends it, so the next gateway continues it."""
+    execution_result.get()['result'] = {'final_response': '', 'interrupted': True, 'failed': False,
+                                        'interrupt_message': _INTERRUPT_REASON_GATEWAY_RESTART}
+    return ''
+
+
+@pytest.fixture
+def relay(tmp_path, monkeypatch):
+    """``relay(env, model)`` restarts the gateway for real and runs the continuations of *sid* through *model*."""
+    gateways = []
+
+    async def restart(env, model, sid):
+        monkeypatch.setattr(GatewayRunner, '_handle_message', lambda self, event: model(event))
+        _, authority = await _restart(tmp_path, monkeypatch, gateways[-1] if gateways else env.authority)
+        gateways.append(authority)
+        authority._schedule(SessionRef(authority.profile_id, sid))  # the runner's startup does this
+        return authority
+
+    yield restart
+    for authority in gateways:
+        authority._agent_message_watch.cancel()
+
+
 @pytest.mark.asyncio
-async def test_an_fyi_the_recipient_read_is_not_saved_again_when_the_senders_turn_is_replayed(tmp_path, monkeypatch):
+@pytest.mark.parametrize('kind', ['fyi', 'question'])
+async def test_a_continued_turn_that_repeats_its_message_sends_nothing_twice(tmp_path, monkeypatch, relay, kind):
+    """Two real restarts: each continuation is a new admission and makes the same tool call again."""
     async with project_gateway(tmp_path, monkeypatch) as env:
         own(env, monkeypatch)
+        monkeypatch.setattr(project_tools, 'project_turn', lambda task_id: (messages.owner_for_home(tmp_path)[0], task_id))
         (first, _), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
-        notes, sent, gateway = [], [], [env.authority]
-        monkeypatch.setattr('tools.project_tools.project_turn', lambda task_id: (gateway[0], task_id))
+        sent, heard, read = [], [], asyncio.Event()
 
         async def model(event):
-            if event.source.chat_id == first:
-                sent.append(await message(first, bo, 'Noted', kind='fyi'))
-            else:
-                notes.append(await stored_turn(env, event))
-            return finish()
+            if event.source.chat_id == second:
+                note = await stored_turn(env, event) if not sent[1:] else ''
+                heard.append(f'{event.text} {note}')
+                return finish()
+            sent.append(await message(first, bo, 'Noted', kind=kind))
+            if len(sent) == 1:
+                await read.wait()  # the recipient reads it before the restart
+            return finish() if len(sent) == 3 else cut_short()
 
         env.runner._handle_message = model
         await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='a', text='Go')
-        await async_wait_until(lambda: sent and not env.store.admissions.list(session_id=first), what='saved')
-        cut, = admissions(env, first)
+        await async_wait_until(lambda: sent, what='sent')
         await rpc(env.viewer, 'prompt.submit', session_id=second, input_id='b', text='Hi')
-        await async_wait_until(lambda: notes and not env.store.admissions.list(session_id=second), what='read')
+        await async_wait_until(lambda: 'Noted' in ''.join(heard) and 'Hi' in ''.join(heard)
+                               and not env.store.admissions.list(session_id=second), what='read')
         await messages.flush(env.authority)
-        assert 'Noted' in notes[0] and outbox.entries(env.store) == []
+        read.set()
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=first), what='the cut turn')
+        for count in (2, 3):
+            authority = await relay(env, model, first)
+            store = authority.persistence
+            await async_wait_until(lambda: len(sent) == count and not store.admissions.list(session_id=first), what='continued')
+            await messages.flush(authority)
+        turns = store.admissions.list(session_id=first, pending_only=False)
+        assert len({row.admission_id for row in turns}) == 3
+        assert all('Already sent' in again['note'] for again in sent[1:]), sent
+        await async_wait_until(lambda: not store.admissions.list(session_id=second), what='idle')
+        assert outbox.entries(store) == [] and ''.join(heard).count('Noted') == 1
 
-        gateway[0] = await restarted(env, tmp_path, monkeypatch, [])
 
-        async def replayed(*args, **kwargs):  # the tool call of the admission that was cut, run again
-            actor = messages.SessionActor(env.owner.subject, gateway[0].profile_id, messages.CAPABILITIES, 'agent_message')
-            agents = messages.agents_of(gateway[0], actor)
-            return cut, actor, agents, messages._sender(gateway[0], agents, first), lambda: None
-        monkeypatch.setattr(messages, 'calling', replayed)
-        try:
-            again = await message(first, bo, 'Noted', kind='fyi')
-            assert again['success'] and 'Already sent' in again['note'], again
-            assert outbox.entries(gateway[0].persistence) == []
-        finally:
-            gateway[0]._agent_message_watch.cancel()
+@pytest.mark.asyncio
+async def test_a_manager_turn_continued_after_a_restart_still_answers_the_ask_it_was_handed(tmp_path, monkeypatch, relay):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        own(env, monkeypatch)
+        monkeypatch.setattr(project_tools, 'project_turn', lambda task_id: (messages.owner_for_home(tmp_path)[0], task_id))
+        await _resume(env.viewer)
+        boss, (thread, ada) = (await resolve(env))['session_id'], agent_thread(env, 'voice')
+        turns = []
+
+        async def model(event):
+            if event.source.chat_id != boss:
+                return finish()
+            turns.append(event.text)
+            if len(turns) == 1:
+                return cut_short()
+            turns.append(await message(boss, ada, 'Port 9', kind='result'))
+            return finish()
+
+        env.runner._handle_message = model
+        ask = raise_ask(env, thread, 'manager')
+        await ask_flow.drive(env.authority, no_wake)
+        await async_wait_until(lambda: turns and not env.store.admissions.list(session_id=boss), what='the cut turn')
+        authority = await relay(env, model, boss)
+        await async_wait_until(lambda: len(turns) == 3, what='the answer')
+        assert turns[2]['success'] and asks.get(authority.persistence, ask)['state'] == 'cleared', turns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sender, level, climbs_to, state', [
+    ('manager', 'manager', None, 'cleared'), ('manager', 'manager', 'main', 'open'), ('manager', 'manager', 'person', 'open'),
+    ('main', 'manager', 'main', 'cleared'), ('main', 'main', 'person', 'open'), ('main', 'person', None, 'cleared')])
+async def test_an_answer_that_waited_while_its_ask_was_handed_up_does_not_close_it(
+        tmp_path, monkeypatch, sender, level, climbs_to, state):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        own(env, monkeypatch)
+        home, boss = (await _resume(env.viewer))['session_id'], (await resolve(env))['session_id']
+        thread, ada = agent_thread(env, 'voice')
+        sid, ask, sent, heard = home if sender == 'main' else boss, raise_ask(env, thread, level), [], []
+
+        async def model(event):
+            if event.text == 'Go':
+                env.runner._draining = True
+                sent.append(await message(sid, ada, 'Port 9', kind='result', ask=ask))
+                env.runner._draining = False
+            elif event.source.chat_id == thread:
+                heard.append(event.text)
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='go', text='Go')
+        await async_wait_until(lambda: sent and not env.store.admissions.list(session_id=sid), what='the saved answer')
+        assert sent[0]['status'] == 'held' and asks.get(env.store, ask)['state'] == 'open', sent
+        later = time.time()
+        while climbs_to and asks.get(env.store, ask)['level'] != climbs_to:
+            later += asks.HOLD + 1  # nobody settled it: the supervisor hands it up
+            await ask_flow.drive(env.authority, no_wake, now=later)
+        await messages.flush(env.authority, now=time.time() + messages.RETRY_SECONDS + 1)
+        await async_wait_until(lambda: heard, what='the words arrive either way')
+        assert asks.get(env.store, ask)['state'] == state
+        assert outbox.entries(env.store) == []
 
 
 @pytest.mark.asyncio
