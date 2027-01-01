@@ -1,8 +1,8 @@
 """Exchanges between two agents that went round too often without the user, and wait for a manager.
 
 Each stop is one durable record beside the outbox. The stopped messages stay in ``agent_outbox`` (``entry['stop']``)
-while it is open. The record is written before the outbox follows, so ``session_agent_message.flush`` can finish a
-release or a settlement that a crash cut short. A settled stop keeps the words it closed.
+while it is open. The record is written before the outbox follows (``followed``), so ``session_agent_message.flush``
+can finish a release or a settlement that a crash cut short. A settled stop keeps the words it closed.
 """
 import time
 import uuid
@@ -51,7 +51,8 @@ def close(store, stop_id, state, *, by, note='', messages=()):
         stop = held.get(stop_id)
         if stop is None or stop['state'] != 'open':
             return False
-        stop.update(state=state, by=by, note=note, messages=list(messages), ended_at=time.time())
+        stop.update(state=state, by=by, note=note, messages=list(messages), ended_at=time.time(),
+                    followed=False)
         return True
     return change(store, edit, KEY)
 

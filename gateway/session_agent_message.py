@@ -21,10 +21,11 @@ saved in ``agent_outbox`` and sent by ``start``'s loop, also by the next gateway
 
 Two bounds hold agents that keep each other awake. ``hops`` counts deliveries since a person last spoke; it is
 durable, because each message carries its own. Past ``MAX_HOPS`` the exchange of those two stops (``agent_stops``):
-what they send each other waits until someone above both releases or settles it, or the person speaks to one of them
-and it writes again. The project's manager hears of it in one turn. When a manager is one of the two, and when no
-manager acted in ``STOP_WAIT``, it is the main agent's; it has nobody above it, so it also decides its own stops,
-only never from a turn the other one started. It is told in its next turn, and woken only for blocked work.
+what they send each other waits until someone above both releases or settles it. The person can prompt either one as
+always; that alone lifts no stop. The project's manager decides. When a manager is one of the two, and when no manager
+acted in ``STOP_WAIT``, it is the main agent's; it has nobody above it, so it also decides its own stops, only never
+from a turn the other one started. Whoever decides reads of a stop in its next turn; only a message marked ``blocker``
+among the stopped ones starts a turn, and that turn is about the blocker.
 The hourly limit holds even when a person keeps the chain fresh: past it messages are delivered later, as one.
 
 A ``delegate_task`` child sends through its parent's chat, signed with its own ID. Its address is
@@ -34,6 +35,9 @@ A ``delegate_task`` child sends through its parent's chat, signed with its own I
 A scheduled run the main agent or a manager created (``session_checkin``) signs as that agent and names its
 schedule; replies go to the agent's chat. Its sends have durable limits (``outbox.reserve_scheduled``), wait apart
 from the agent's own, and never count as the answer to a thread's ask.
+
+An open ask closes only on its answer: a ``result`` that names the ask, or that its holder sends from the turn the
+ask was handed over in. Any other word from a manager or the main agent leaves it open.
 """
 import asyncio
 from collections import deque
@@ -79,6 +83,7 @@ TICK_SECONDS = 15
 RETRY_SECONDS = 30
 STOP_WAIT = 3600  # how long a manager has to act on a stop; also the least time between two wakes about one pair
 FYI = 'fyi'
+ANSWER = 'result'
 WAKING = ('question', 'blocker', 'result', 'handoff')
 DEFAULT_KIND = 'question'
 FYI_TURN_COUNT, FYI_TURN_CHARS = 20, 24000  # what one turn takes along; the rest waits for the one after
@@ -343,25 +348,41 @@ def _loose_entry(entry):
     return entry.get('kind') != FYI and not entry.get('stop')
 
 
-def _open_ask(store, target, sender):
-    """The ask of *target* that word from *sender* answers. One that reached the person is his to answer; only
-    the main agent passes his answer on."""
-    if sender['role'] not in ('manager', 'main') or sender.get('schedule_id') or not target:
+def ask_request(ask):
+    """The request ID under which *ask* is handed to the agent that holds it at its present level."""
+    return f'{REQUEST_PREFIX}ask:{ask["id"]}:{ask["level"]}'
+
+
+def _answers(store, turn, me, entry, wanted):
+    """The ID of the recipient's open ask that *entry* answers, or None. *wanted*: the ask the sender named. One
+    that reached the person is his to answer: only the main agent passes his answer on, and it names the ask."""
+    sender, to = entry['sender'], entry['to']
+    if (sender['role'] not in ('manager', 'main') or me.schedule or entry['kind'] != ANSWER
+            or to.get('subagent_id') or not to['session_id']):
         return None
-    ask = asks.open_for(store, target)
-    return ask if ask and (sender['role'] == 'main' or ask['level'] == 'manager') else None
+    ask = asks.open_for(store, to['session_id'])
+    if ask is None or (me.role == 'manager' and (ask['level'], ask['project_id']) != ('manager', me.project_id)):
+        return None
+    named = wanted == ask['id'] if wanted else ask['level'] != 'person' and turn.request_id == ask_request(ask)
+    return ask['id'] if named else None
 
 
-def _stop_for(store, turn, me, recipient, entry):
+def _still_asked(store, me, entry, wanted):
+    """What a manager or the main agent is told when its message closed no ask."""
+    if entry.get('ask') or me.role == 'thread' or me.schedule:
+        return ''
+    ask = entry['to']['session_id'] and asks.open_for(store, entry['to']['session_id'])
+    if ask:
+        return f'Its ask {ask["id"]} is still open: "{ask["message"] or ask["text"]}" If this answered it, settle it.'
+    return 'They have no such open ask, so none was closed.' if wanted else ''
+
+
+def _stop_for(store, me, recipient, entry):
     """The stop this message waits behind, or None when it may go. Called with the outbox lock held."""
     hops, two = entry['sender']['hops'], [me, recipient]
     pair = sorted({_party(agent.role, agent.session_id, agent.project_id) for agent in two})
     found = stops.open_for(store, pair)
-    if (found is None and hops <= MAX_HOPS) or _open_ask(store, entry['to']['session_id'], entry['sender']):
-        return None
-    if found and hops == 1 and not agent_notice(turn.payload):  # the person spoke to one of them since
-        stops.close(store, found['id'], 'released', by='the user')
-        outbox.release(store, found['id'])
+    if (found is None and hops <= MAX_HOPS) or entry.get('ask'):
         return None
     if found:
         return found
@@ -372,13 +393,13 @@ def _stop_for(store, turn, me, recipient, entry):
                         why=f'agents passed messages back and forth {hops - 1} times without the user')
 
 
-async def _stop(authority, turn, me, recipient, entry):
+async def _stop(authority, me, recipient, entry):
     """Save *entry* behind its exchange's stop and return what its sender is told, or None when it may go."""
     if me.schedule:
         return None
     store = authority_persistence(authority)
     async with _outbox_lock(authority):
-        stop = await asyncio.to_thread(_stop_for, store, turn, me, recipient, entry)
+        stop = await asyncio.to_thread(_stop_for, store, me, recipient, entry)
         if stop is None:
             return None
         entry.update(stop=stop['id'], why=stop['why'])
@@ -387,7 +408,8 @@ async def _stop(authority, turn, me, recipient, entry):
     return {'stopped': stop['id'], 'note': (
         f'Saved, not delivered: {stop["why"]}, so this exchange is stopped until '
         f'{"a manager" if stop["level"] == "manager" else "the main agent"} releases or settles it. '
-        'Do not send it again or route around it. Go on without an answer, or end your turn.')}
+        'Do not send it again or route around it. Go on without an answer, or end your turn. If you are blocked on it, '
+        'call desktop_project ask.')}
 
 
 def _hold_for(authority, sender):
@@ -424,7 +446,7 @@ async def _hand_over(authority, actor, entry, listener, waiting):
     if entry['why']:
         await asyncio.to_thread(outbox.add, store, entry)
         return 'held'
-    if not waiting:
+    if not waiting and not entry.get('ask'):
         try:
             return (await _admit(authority, actor, entry['to']['session_id'], entry['id'], entry)).status
         except AuthorityRefusal as exc:
@@ -432,7 +454,8 @@ async def _hand_over(authority, actor, entry, listener, waiting):
                 raise
             await asyncio.to_thread(outbox.add, store, {**entry, 'due': time.time() + RETRY_SECONDS})
             return 'held'
-    # Earlier words to the same agent still wait: this one takes them along, in order.
+    # Earlier words to the same agent still wait: this one takes them along, in order. An answer to an ask also
+    # goes by the outbox, so a crash between its delivery and the end of the ask is finished by ``flush``.
     await asyncio.to_thread(outbox.add, store, entry)
     async with _outbox_lock(authority):
         group = [item for item in await asyncio.to_thread(outbox.entries, store) if _pair(item) == pair and _loose_entry(item)]
@@ -442,9 +465,21 @@ async def _hand_over(authority, actor, entry, listener, waiting):
     return 'held' if any(item['id'] == entry['id'] for item in left) else 'queued'
 
 
-async def deliver(authority, session_id, to, text, child=None, kind=None):
+def _already(store, actor, target, request_id):
+    """The status of a message this turn sent before, also by a run that a restart cut, or None."""
+    if any(entry['id'] == request_id for entry in outbox.entries(store)):
+        return 'held'
+    if outbox.receipt(store, request_id):  # after the entries: it is written before one goes
+        return 'queued'
+    if not target['session_id'] or target.get('subagent_id'):
+        return None
+    found = store.admissions.find(principal_id=actor.subject, session_id=target['session_id'], request_id=request_id)
+    return found.status if found is not None else None
+
+
+async def deliver(authority, session_id, to, text, child=None, kind=None, ask=None):
     store = authority_persistence(authority)
-    unmarked, kind = not kind, kind or DEFAULT_KIND
+    unmarked, kind = not (kind or ask), kind or (ANSWER if ask else DEFAULT_KIND)
     async with async_owner_scope(authority):
         turn, actor, agents, me, check = await (_child_calling(authority, child) if child else
                                                 calling(authority, session_id, sending=True))
@@ -490,22 +525,17 @@ async def deliver(authority, session_id, to, text, child=None, kind=None):
                 if exc.reason not in _TRANSIENT:
                     raise
         request_id = request(target['session_id'] or f'manager:{recipient.project_id}')
-        saved = await asyncio.to_thread(outbox.entries, store)
-        if any(entry['id'] == request_id for entry in saved):
-            return result('held', note='Already sent in this turn.')
-        if target['session_id'] and not listener:
-            existing = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
-                                               session_id=target['session_id'], request_id=request_id)
-            if existing is not None:
-                return result(existing.status, note='Already sent in this turn.')
+        if before := await asyncio.to_thread(_already, store, actor, target, request_id):
+            return result(before, note='Already sent in this turn.')
         entry = {'id': request_id, 'sender': sender, 'described': described, 'text': text, 'to': target,
                  'at': time.time(), 'due': 0, 'why': '', 'kind': kind}
         if kind == FYI:
             check()
             await asyncio.to_thread(outbox.add, store, entry)
             return result('held', note='Saved. They read it in their next turn; it does not start one.')
+        entry['ask'] = await asyncio.to_thread(_answers, store, turn, me, entry, ask)
         check()
-        if stopped := await _stop(authority, turn, me, recipient, entry):
+        if stopped := await _stop(authority, me, recipient, entry):
             return result('held', **stopped)
         saved = [item for item in await asyncio.to_thread(outbox.entries, store) if _loose_entry(item)]
         if me.schedule:
@@ -523,8 +553,10 @@ async def deliver(authority, session_id, to, text, child=None, kind=None):
             sent_this_hour(authority, address).append(time.monotonic())  # before the await: parallel calls each count
         status = await _hand_over(authority, actor, entry, listener, [item for item in saved if _pair(item) == _pair(entry)])
         if status != 'held':
-            return result(status, **({'note': 'Unmarked, so it starts a turn for them. Set kind; fyi when they need not act.'}
-                                     if unmarked else {}))
+            notes = ['Unmarked, so it starts a turn for them. Set kind; fyi when they need not act.'] if unmarked else []
+            if still := await asyncio.to_thread(_still_asked, store, me, entry, ask):
+                notes.append(still)
+            return result(status, **({'note': ' '.join(notes)} if notes else {}))
         if not entry['why']:
             return result('held', note='Saved. It is delivered as soon as the recipient can take it; do not send it again.')
         logger.info('Agent messages from %s to %s are held: %s', address, recipient.name, entry['why'])
@@ -536,14 +568,11 @@ async def deliver(authority, session_id, to, text, child=None, kind=None):
 async def _admit(authority, actor, target, request_id, entry):
     if not target:
         raise AuthorityRefusal('runtime_draining')
-    store, sender = authority_persistence(authority), entry['sender']
-    receipt = await authority.submit(
+    sender = entry['sender']
+    return await authority.submit(
         actor, Submission(request_id, SessionRef(authority.profile_id, target),
                           {'text': submission_text(sender, entry['text'])}, 'queue'),
         _agent_message=stamp(sender, entry['text'], entry['described']))
-    # Word from them is what the thread was waiting on; a routine check-in is not.
-    await asyncio.to_thread(_answered, store, target, sender)
-    return receipt
 
 
 # --- saved messages ---------------------------------------------------------------------------------
@@ -569,19 +598,22 @@ async def _send_saved(authority, group):
     text = '\n\n'.join(entry['text'] for entry in group)
     if to.get('subagent_id'):
         text = f'[For your subagent {to["subagent_id"]}, which finished before reading this]\n{text}'
+    how = 'handled'
     entry = {**last, 'text': text, 'sender': {**last['sender'], 'hops': max(item['sender']['hops'] for item in group)}}
     try:
         target = to['session_id'] or (await resolve_manager(authority, actor, to['project_id']))['session_id']
         if await asyncio.to_thread(store.admissions.find, principal_id=actor.subject, session_id=target,
                                    request_id=batch) is None:
             await _admit(authority, actor, target, batch, entry)
+        await asyncio.to_thread(_close_asks, store, group)
     except (AuthorityRefusal, KeyError) as exc:
         reason = getattr(exc, 'reason', None)
         if reason in _TRANSIENT or not await _returned(authority, entry, batch):
             logger.info('Agent message to %s waits: %s', to['name'], reason or exc)
             await asyncio.to_thread(outbox.update, store, ids, due=time.time() + RETRY_SECONDS)
             return
-    await asyncio.to_thread(outbox.remove, store, ids)
+        how = 'returned'
+    await asyncio.to_thread(outbox.remove, store, ids, how)
 
 
 async def _wake(authority, session_id, text, request_id):
@@ -746,25 +778,23 @@ def _message_wire(entry, limit=None):
 def _follow_stops(store):
     """Finish what a crash cut between a stop's record and its messages."""
     for stop in stops.listed(store):
-        if stop['state'] == 'released':
-            if any(entry.get('stop') == stop['id'] for entry in outbox.entries(store)):
-                outbox.release(store, stop['id'])
-        elif stop['state'] == 'settled':
-            outbox.remove(store, [entry['id'] for entry in stop['messages']])
+        if stop['state'] != 'open' and not stop['followed']:
+            _follow_stop(store, stop)
 
 
-def _notice(store, stop):
+def _notice(store, stop, blocker=False):
     lines = '\n'.join('- {from} to {to} ({kind}): {text}'.format(**_message_wire(entry, 400))
                       for entry in _stopped(store, stop))
-    return (f'{NOTICE_HEADER} {" and ".join(stop["between"])} are stopped: {stop["why"]}. What they send each other waits '
+    lead = 'Blocked work needs a decision: a blocker below was not delivered. ' if blocker else ''
+    return (f'{NOTICE_HEADER} {lead}{" and ".join(stop["between"])} are stopped: {stop["why"]}. What they send each other waits '
             f'for a decision above them. desktop_project release with ask "{stop["id"]}" delivers it and lets them go '
             f'on; settle with that id and text (what you decided) closes it undelivered; stopped with that id shows '
             'the full words. Do not address the user.]\n\n' + lines)
 
 
 async def _tell_stops(authority, now=None):
-    """Hand each open stop to whoever decides it. A manager gets one turn. The main agent reads of it in its next
-    turn, and gets one of its own only when work is blocked. Two wakes about one pair are ``STOP_WAIT`` apart."""
+    """Tell whoever decides each open stop, in its next turn. Only a stopped ``blocker`` starts one, once per level,
+    and two about one pair are ``STOP_WAIT`` apart."""
     store, now = authority_persistence(authority), time.time() if now is None else now
     for stop in [stop for stop in await asyncio.to_thread(stops.listed, store) if stop['state'] == 'open']:
         try:
@@ -773,49 +803,46 @@ async def _tell_stops(authority, now=None):
             logger.info('Stop %s could not be handed on: %r', stop['id'], exc)
 
 
+async def _decider(authority, store, stop):
+    """Who decides *stop* at its level, as an outbox recipient; None when there is nobody."""
+    if stop['level'] == 'main':
+        main = await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY)
+        return await asyncio.to_thread(_to_main, store, main) if main else None
+    actor, pid = SessionActor(host_owner_subject(), authority.profile_id, CAPABILITIES, 'agent_message'), stop['projects'][0]
+    try:
+        manager = (await resolve_manager(authority, actor, pid))['session_id']
+    except AuthorityRefusal as exc:
+        if exc.reason in _TRANSIENT:
+            raise
+        return None
+    return {'name': 'Project Manager', 'role': 'manager', 'session_id': manager, 'project_id': pid, 'project': ''}
+
+
 async def _tell_stop(authority, store, stop, now):
     async def note(**fields):
         stop.update(fields)
         await asyncio.to_thread(partial(stops.update, store, stop['id'], **fields))
 
-    actor = SessionActor(host_owner_subject(), authority.profile_id, CAPABILITIES, 'agent_message')
-    rested = now - await asyncio.to_thread(stops.last_wake, store, stop['pair']) >= STOP_WAIT
-    key, text = f'stopped:{stop["id"]}:{stop["level"]}', await asyncio.to_thread(_notice, store, stop)
-    if stop['level'] == 'manager' and now - stop['level_at'] < STOP_WAIT:
-        if 'manager' in stop['told']:
-            return
-        try:
-            manager = (await resolve_manager(authority, actor, stop['projects'][0]))['session_id']
-        except AuthorityRefusal as exc:
-            if exc.reason in _TRANSIENT:
-                raise
-            manager = None  # the project is gone: the main agent decides
-        if manager:
-            logger.info('%s stopped (%s): its manager decides', ' and '.join(stop['between']), stop['id'])
-            if not rested:
-                to = {'name': 'Project Manager', 'role': 'manager', 'session_id': manager,
-                      'project_id': stop['projects'][0], 'project': ''}
-                await asyncio.to_thread(outbox.add, store, _gateway_fyi(key, to, text))
-                await note(told=[*stop['told'], 'manager'])
-            elif await _wake(authority, manager, text, key):
-                await note(told=[*stop['told'], 'manager'], woke_at=now)
-            return
-    if stop['level'] == 'manager':
+    late = stop['level'] == 'manager' and now - stop['level_at'] >= STOP_WAIT
+    to = None if late else await _decider(authority, store, stop)
+    if to is None and stop['level'] == 'manager':  # it did not act, or its project is gone
         await note(level='main', level_at=now)
-        key = f'stopped:{stop["id"]}:main'
-    if 'main-woken' in stop['told']:
+        to = await _decider(authority, store, stop)
+    if to is None:
         return
-    kinds = {entry['kind'] for entry in await asyncio.to_thread(_stopped, store, stop)}
-    blocked = 'blocker' in kinds or (kinds & {'question', 'handoff'} and now - stop['at'] >= STOP_WAIT)
-    if blocked and rested and await _wake_main(authority, text, key):
+    level, key = stop['level'], f'stopped:{stop["id"]}:{stop["level"]}'
+    if f'{level}-woken' in stop['told']:
+        return
+    if (any(entry['kind'] == 'blocker' for entry in await asyncio.to_thread(_stopped, store, stop))
+            and now - await asyncio.to_thread(stops.last_wake, store, stop['pair']) >= STOP_WAIT
+            and await _wake(authority, to['session_id'], await asyncio.to_thread(_notice, store, stop, True),
+                            f'blocked:{stop["id"]}:{level}')):
         await asyncio.to_thread(_drop_unread, store, key)
-        await note(told=[*stop['told'], 'main-woken'], woke_at=now)
-    elif 'main' not in stop['told']:
-        main = await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY)
-        if main:
-            logger.info('%s stopped (%s): the main agent reads it in its next turn', ' and '.join(stop['between']), stop['id'])
-            await asyncio.to_thread(outbox.add, store, _gateway_fyi(key, _to_main(store, main), text))
-            await note(told=[*stop['told'], 'main'])
+        await note(told=[*stop['told'], level, f'{level}-woken'], woke_at=now)
+    elif level not in stop['told']:
+        logger.info('%s stopped (%s): %s reads it in its next turn', ' and '.join(stop['between']), stop['id'], to['name'])
+        await asyncio.to_thread(outbox.add, store, _gateway_fyi(key, to, await asyncio.to_thread(_notice, store, stop)))
+        await note(told=[*stop['told'], level])
 
 
 def _drop_unread(store, *keys):
@@ -831,23 +858,41 @@ def _stop_wire(store, stop, limit=None):
 
 
 def _close_stop(store, stop, action, by, text):
-    """The record first, then the outbox; the senders read what was decided in their next turn."""
-    messages = _stopped(store, stop) if action == 'settle' else []
-    if not stops.close(store, stop['id'], 'settled' if action == 'settle' else 'released', by=by, note=text, messages=messages):
-        return
+    """The record first, then the outbox (``_follow_stop``). Returns the IDs of the messages it held."""
+    messages = _stopped(store, stop)
+    settled = action == 'settle'
+    if stops.close(store, stop['id'], 'settled' if settled else 'released', by=by, note=text,
+                   messages=messages if settled else ()):
+        _follow_stop(store, stops.get(store, stop['id']))
+    return [entry['id'] for entry in messages]
+
+
+def _follow_stop(store, stop):
+    """Make the outbox follow a closed stop. Every step can run twice: a crash between two repeats them all.
+    The senders of settled messages read what was decided in their next turn."""
     _drop_unread(store, *(f'stopped:{stop["id"]}:{level}' for level in ('manager', 'main')))
-    if action == 'release':
+    if stop['state'] == 'released':
         outbox.release(store, stop['id'])
-        return
-    outbox.remove(store, [entry['id'] for entry in messages])
-    for entry in {_source(entry['sender']): entry for entry in messages}.values():
+    for entry in {_source(entry['sender']): entry for entry in stop['messages']}.values():
         sender = entry['sender']
-        pid = is_project_manager(store, sender['session_id']) if sender['role'] == 'manager' else None
-        role = coordinator_role(store, sender['session_id']) or 'thread'
-        to = {'name': sender['agent_name'], 'role': role, 'session_id': sender['session_id'],
-              'project_id': pid or is_project_manager(store, sender['session_id']), 'project': ''}
+        pid = is_project_manager(store, sender['session_id'])
+        to = {'name': sender['agent_name'], 'role': coordinator_role(store, sender['session_id']) or 'thread',
+              'session_id': sender['session_id'], 'project_id': pid, 'project': ''}
         outbox.add(store, _gateway_fyi(f'settled:{stop["id"]}:{_source(sender)}', to, (
-            f'Your stopped messages to {entry["to"]["name"]} were not delivered. {by} settled it: {text}')))
+            f'Your stopped messages to {entry["to"]["name"]} were not delivered. {stop["by"]} settled it: {stop["note"]}')))
+    outbox.remove(store, [entry['id'] for entry in stop['messages']])
+    stops.update(store, stop['id'], followed=True)
+
+
+def _delivery(store, ids):
+    """``(state, note)``: where a release's messages are now. The release itself stands either way."""
+    left = {entry['id'] for entry in outbox.entries(store)}
+    how = [('waiting' if key in left else outbox.receipt(store, key)) for key in ids]
+    if 'waiting' in how:
+        return 'waiting', f'{how.count("waiting")} of {len(ids)} saved messages could not go yet; they are sent as soon as they can.'
+    if 'returned' in how:
+        return 'returned', 'Not delivered: the recipient\'s chat no longer exists, so the main agent got the words.'
+    return ('queued', 'The saved messages were handed over as the recipient\'s next turn.') if ids else ('none', 'No message was waiting.')
 
 
 async def act_on_stop(authority, session_id, args):
@@ -882,10 +927,15 @@ async def act_on_stop(authority, session_id, args):
                                                                'carry on the loop. Settle it, or release it in a later turn.')
         check()
         async with _outbox_lock(authority):
-            await asyncio.to_thread(_close_stop, store, stop, action, me.name, text[:TEXT_LIMIT])
+            ids = await asyncio.to_thread(_close_stop, store, stop, action, me.name, text[:TEXT_LIMIT])
     if action == 'release':
-        await flush(authority)
-        return {'success': True, 'ask': stop_id, 'note': f'Delivered. They stop again after {MAX_HOPS} more without the user.'}
+        try:
+            await flush(authority)
+        except AuthorityRefusal as exc:  # released all the same: the next pass sends them
+            logger.info('Released messages of %s wait: %s', stop_id, exc.reason)
+        state, note = await asyncio.to_thread(_delivery, store, ids)
+        return {'success': True, 'ask': stop_id, 'state': 'released', 'delivery': state,
+                'note': f'Released. {note} They stop again after {MAX_HOPS} more without the user.'}
     return {'success': True, 'ask': stop_id, 'note': 'Closed undelivered; the words stay readable with stopped. Each sender '
                                                    'reads your decision in its next turn. Message one only if it must act now.'}
 
@@ -945,9 +995,11 @@ def start(authority):
     authority._agent_message_watch = asyncio.create_task(_watch(authority), name='agent-messages')
 
 
-def _answered(store, target, sender):
-    if ask := _open_ask(store, target, sender):
-        asks.clear(store, ask_id=ask['id'], reason=f'{sender["agent_name"]} answered')
+def _close_asks(store, group):
+    """End the asks these delivered messages answer."""
+    for entry in group:
+        if entry.get('ask'):
+            asks.clear(store, ask_id=entry['ask'], reason=f'{entry["sender"]["agent_name"]} answered')
 
 
 def _entry(authority, agent):
@@ -987,14 +1039,16 @@ def find(authority, session_id, project):
     return from_tool(authority, directory(authority, session_id, str(project or '')))
 
 
-def send(authority, session_id, to, text, child=None, kind=None):
+def send(authority, session_id, to, text, child=None, kind=None, ask=None):
     """The tool's thread-side entry."""
     to, text = str(to or '').strip(), str(text or '').strip()
     if not to or not text or len(text) > TEXT_LIMIT:
         raise ValueError(f'message needs name (the agent) and text of up to {TEXT_LIMIT} characters')
     if kind and kind not in (*WAKING, FYI):
         raise ValueError(f'message kind is {", ".join(WAKING)} or {FYI}')
-    return from_tool(authority, deliver(authority, session_id, to, text, child, kind))
+    if ask and kind not in (None, '', ANSWER):
+        raise ValueError(f'A message that answers an ask is kind {ANSWER}')
+    return from_tool(authority, deliver(authority, session_id, to, text, child, kind, ask))
 
 
 def _child(task_id):

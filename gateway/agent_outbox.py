@@ -7,6 +7,9 @@ admission.
 An entry of kind ``fyi`` never becomes a turn. It waits for its recipient's next one, which claims it (``turn``) and
 carries it in its own user message; it leaves once that turn is known to have stored or finished with it. An entry
 with a ``stop`` waits for a manager (``gateway.agent_stops``).
+
+Every entry that leaves keeps a receipt under its ``id``, written first. A sender's turn that a restart runs again
+finds it, so words already read, batched or settled are not saved a second time.
 """
 import json
 import time
@@ -15,6 +18,8 @@ from persistence.core.errors import AuthorityRefusal
 
 KEY = 'agent_message_outbox:v1:held'
 SENT_KEY = 'agent_message_outbox:v1:scheduled'
+RECEIPT_KEY = 'agent_message_outbox:v1:receipts'
+RECEIPT_SECONDS = 30 * 86400
 #: Scheduled messages: (how many, within seconds), to one agent and to all of them.
 EACH_LIMITS = ((2, 3600), (12, 86400))
 ALL_LIMIT = (6, 3600)
@@ -48,8 +53,17 @@ def entries(store):
 
 
 def add(store, entry):
-    """Save *entry*; the same message twice is saved once."""
-    change(store, lambda held: held.setdefault(entry['id'], entry))
+    """Save *entry*; the same message twice is saved once, also after it left."""
+    def edit(held):
+        # In this order: a receipt is written before its entry goes, so an absent entry without one is new.
+        if entry['id'] not in held and not receipt(store, entry['id']):
+            held[entry['id']] = entry
+    change(store, edit)
+
+
+def receipt(store, key):
+    """How message *key* left the outbox (``handled`` or ``returned``), or None."""
+    return (load(store.state_meta.get(RECEIPT_KEY)).get(key) or {}).get('how')
 
 
 def update(store, ids, **fields):
@@ -60,8 +74,19 @@ def update(store, ids, **fields):
     change(store, edit)
 
 
-def remove(store, ids):
+def remove(store, ids, how='handled'):
     """Take *ids* out and return the entries this call removed, so two readers never both get one."""
+    now, there = time.time(), load(store.state_meta.get(KEY))
+    leaving = [key for key in ids if key in there]
+    if not leaving:
+        return []
+
+    def note(receipts):
+        for key in [key for key, old in receipts.items() if now - old['at'] > RECEIPT_SECONDS]:
+            del receipts[key]
+        for key in leaving:
+            receipts.setdefault(key, {'at': now, 'how': how})
+    change(store, note, RECEIPT_KEY)
     return change(store, lambda held: [held.pop(key) for key in ids if key in held])
 
 

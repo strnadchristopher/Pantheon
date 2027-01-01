@@ -55,9 +55,9 @@ def use_owner(env, monkeypatch):
     monkeypatch.setattr(project_tools, 'project_turn', lambda task_id: (env.authority, task_id))
 
 
-async def message(sid, name, text, kind=None):
+async def message(sid, name, text, kind=None, ask=None):
     return json.loads(await asyncio.to_thread(
-        project_tools._message_action, {'name': name, 'text': text, 'kind': kind}, sid))
+        project_tools._message_action, {'name': name, 'text': text, 'kind': kind, 'ask': ask}, sid))
 
 
 def admissions(env, sid):
@@ -231,10 +231,10 @@ async def test_a_loop_stops_until_its_manager_decides_also_after_a_restart(tmp_p
         results = await circle(env, first, second, {first: bo, second: ada})
         stop = results[-1]['stopped']
         assert results[-1]['status'] == 'held' and 'without the user' in results[-1]['note']
-        await async_wait_until(lambda: env.heard, what='the manager is told')
-        assert [sid for sid, _ in env.heard] == [boss] and stop in env.heard[0][1] and 'Again 4' in env.heard[0][1]
         await messages.flush(env.authority)
-        assert len(env.heard) == 1 and admissions(env, home) == [], 'one turn for the manager, none for the main agent'
+        assert env.heard == admissions(env, boss) == admissions(env, home) == [], 'a loop alone starts no turn'
+        notice, = [entry for entry in outbox.entries(env.store) if entry['kind'] == 'fyi']
+        assert notice['to']['session_id'] == boss and stop in notice['text'] and 'Again 4' in notice['text']
 
         runner, gateway[0] = await _restart(tmp_path, monkeypatch, env.authority)
         said, heard = {}, []
@@ -261,15 +261,15 @@ async def test_a_loop_stops_until_its_manager_decides_also_after_a_restart(tmp_p
         store = gateway[0].persistence
         try:
             await messages.flush(gateway[0], now=time.time() + 60)
-            assert heard == [] and [entry['stop'] for entry in outbox.entries(store)] == [stop]
+            assert heard == [] and [entry['stop'] for entry in outbox.entries(store) if 'stop' in entry] == [stop]
             await rpc(viewer, 'prompt.submit', session_id=first, input_id='no', text='Decide')
             await async_wait_until(lambda: said, what='a party tried')
             assert not said['party']['success'], said
             if decision == 'person':
                 await rpc(viewer, 'prompt.submit', session_id=first, input_id='more', text='Go on')
-                await async_wait_until(lambda: heard, what='the person reopened it')
-                assert said['again']['success'] and heard[0][1].endswith('Again 4\n\nFresh')
-                assert outbox.entries(store) == []
+                await async_wait_until(lambda: 'again' in said, what='his prompt ran')
+                assert said['again']['stopped'] == stop and heard == [], 'his prompt runs, and lifts no stop'
+                assert [entry['text'] for entry in outbox.entries(store) if entry.get('stop')] == ['Again 4', 'Fresh']
                 return
             await rpc(viewer, 'prompt.submit', session_id=boss, input_id='decide', text='Settle the loop')
             await async_wait_until(lambda: 'after' in said, what='the decision')
@@ -309,13 +309,10 @@ async def test_a_stop_above_the_managers_wakes_the_main_agent_only_for_blocked_w
             assert env.heard == []
             notice, = [entry for entry in outbox.entries(env.store) if entry['kind'] == 'fyi']
             assert notice['to']['session_id'] == home and stop in notice['text']
-            # Nobody acted for an hour and a question still waits: now it is blocked work.
-            await messages.flush(env.authority, now=time.time() + messages.STOP_WAIT + 1)
-            await async_wait_until(lambda: env.heard, what='the main agent is woken later')
         for later in (60, 7200, 90000):
             await messages.flush(env.authority, now=time.time() + later)
         await async_wait_until(lambda: not env.store.admissions.list(session_id=home), what='settled')
-        assert len(env.heard) == 1, 'one wake for one stop'
+        assert len(env.heard) == (last == 'blocker'), 'one wake for blocked work, none for a loop'
 
 
 @pytest.mark.asyncio

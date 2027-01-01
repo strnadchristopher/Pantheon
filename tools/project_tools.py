@@ -223,7 +223,8 @@ def _message_action(args, task_id):
     try:
         if (args.get('action') or '').strip() == 'agents':
             return json.dumps(find_agents(*turn, args.get('name')))
-        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text'), kind=args.get('kind')))
+        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text'), kind=args.get('kind'),
+                                             ask=args.get('ask')))
     except (OSError, ValueError) as exc:
         return json.dumps({'success': False, 'error': str(exc)})
 
@@ -296,7 +297,7 @@ PROJECT_SCHEMA = {
                      "description": "ask: question or task. message: any but task."},
             "why": {"type": "string", "description": "ask: why no agent can settle it."},
             "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
-            "ask": {"type": "string", "description": "escalate, settle, release, stopped: its id."},
+            "ask": {"type": "string", "description": "escalate, settle, release, stopped: its id. message: the ask this answers."},
             "repo": {"type": "string", "description": "GitHub owner/repository"},
             "base_branch": {"type": "string"},
             "number": {"type": "integer"},

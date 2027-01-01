@@ -14,7 +14,7 @@ import time
 
 from gateway import agent_stops as stops, asks
 from gateway.owner_identity import host_owner_subject
-from gateway.session_agent_message import (CAPABILITIES, MAX_HOPS, HOURLY_LIMIT, REQUEST_PREFIX, act_on_stop, agents_of, calling,
+from gateway.session_agent_message import (CAPABILITIES, MAX_HOPS, HOURLY_LIMIT, act_on_stop, agents_of, ask_request, calling,
                                            from_tool, hops_of, sent_this_hour, stamp, submission_text)
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
@@ -34,7 +34,7 @@ _HANDED = (
     '[{name} (@session:{session_id}) needs something before it can go on. It is not from the user.\n'
     'Ask {ask_id} ({kind}): {text}\nWhy it could not settle this: {why}\n{wording}'
     'Settle it without the user if any agent can: decide it, do it, or find the answer, then send it with '
-    'desktop_project message to "{session_id}" (kind result). If it is already done, check that and call desktop_project settle '
+    'desktop_project message to "{session_id}" (kind result, ask {ask_id}). If it is already done, check that and call desktop_project settle '
     'with this ask id and what you found. {up} Do not address the user in this reply; one short line is enough.]')
 _UP = {
     'manager': 'Only if it truly needs the user (a choice that is his, or something no agent can do), call '
@@ -126,7 +126,7 @@ async def _hand(authority, store, actor, agents, asker, ask):
         target = next((agent.session_id for agent in agents if agent.role == 'main'), None)
         if target is None:
             return False
-    request_id = f'{REQUEST_PREFIX}ask:{ask["id"]}:{ask["level"]}'
+    request_id = ask_request(ask)
     if await asyncio.to_thread(store.admissions.find, principal_id=actor.subject, session_id=target,
                                request_id=request_id) is None:
         sent = sent_this_hour(authority, f'ask:{ask["session_id"]}')  # its messages never use up its asks
