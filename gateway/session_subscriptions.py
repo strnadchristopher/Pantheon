@@ -1,12 +1,45 @@
 """Subscription policy for the fork Desktop's authenticated canonical sessions."""
 import asyncio
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 
+from agent import auto_route
 from gateway.session_policy import pin_reasoning_effort
 from hermes_cli import fork_subscriptions as subscriptions
 from persistence.core.errors import AuthorityRefusal
+
+
+_THREAD_BRIEF: ContextVar[str | None] = ContextVar('agent_thread_brief', default=None)
+THREAD_ROUTE = '_agent_thread_route'
+
+
+@contextmanager
+def agent_thread_creation(brief: str):
+    """Owner-local marker, never accepted from a client or written to a creation receipt."""
+    token = _THREAD_BRIEF.set(brief)
+    try:
+        yield
+    finally:
+        _THREAD_BRIEF.reset(token)
+
+
+def thread_route(config, brief, explicit=None):
+    tier, reason = (None, 'Manager picked the model') if explicit else auto_route.assess_thread(brief)
+    claude, claude_effort = auto_route.TIERS[tier or 'hard']['claude']
+    provider, model = subscriptions.thread_subscription(config, claude_model=claude,
+                                                        openai_model=subscriptions.SOL, explicit=explicit)
+    if explicit:
+        return auto_route.RouteChoice(provider, model, '', None, reason)
+    if provider == subscriptions.OPENAI_ROUTE:
+        reason += '; no eligible Claude login'
+        effort = 'low' if tier == 'quick' else 'high'
+    else:
+        reason += '; Claude login with quota room'
+        effort = claude_effort
+    return auto_route.RouteChoice(provider, model, effort, tier, reason)
 
 
 def is_pinned(config):
@@ -33,7 +66,11 @@ def stage_desktop_route(policy, config, params):
     if not bound.enabled or params.get("source") not in ("desktop", "gui"):
         return policy
     provider = params.get("provider")
-    if provider in subscriptions.ROUTES and params.get("model"):
+    brief = _THREAD_BRIEF.get()
+    choice = thread_route(config, brief, params.get('model')) if brief is not None else None
+    if choice is not None:
+        provider, model, effort = choice.provider, choice.model, choice.effort
+    elif provider in subscriptions.ROUTES and params.get("model"):
         model = params["model"]
         effort = params.get("reasoning")
         provider = capable_seat(config, provider, model)
@@ -45,6 +82,9 @@ def stage_desktop_route(policy, config, params):
         raise AuthorityRefusal("invalid_params", detail="Subscription routes use the owner's account binding")
     frozen = policy.config()
     frozen["model"] = {"provider": provider, "default": model, "fork_subscription_pinned": True}
+    if choice is not None:
+        frozen[THREAD_ROUTE] = {"provider": provider, "model": model, "effort": effort,
+                                "tier": choice.tier, "reason": choice.reason}
     frozen["fork_subscriptions"] = config["fork_subscriptions"]
     frozen.setdefault("agent", {})["service_tier"] = "normal"
     if effort:
@@ -64,13 +104,16 @@ def capable_seat(config, provider, model):
     return choice.seat
 
 
-def task_model_params(authority, model):
+def task_model_params(authority, model, *, delegated=False):
     """Resolve an optional thread model against the owner's configured subscription inventory."""
     from gateway.session_policy import profile_config
     config = profile_config(authority)
     bound = subscriptions.bindings(config)
     if not bound.enabled:
         return {'model': model}
+    if delegated:
+        # Preserve the manager's request identity. Only canonical creation chooses the actual login.
+        return {'provider': subscriptions.AUTO, 'model': model}
     provider, _, name = model.partition(':')
     if provider not in subscriptions.ROUTES:
         catalog = subscriptions._cached_catalog(bound, refresh=False, non_blocking=True)

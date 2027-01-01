@@ -528,6 +528,67 @@ def _rank_auto(data: dict, models: dict[str, list[str]]) -> tuple[str, str, str]
     return route, preferred if preferred in models[route] else models[route][0], effort
 
 
+def rank_thread_accounts(data: dict, candidates: dict[str, str], *, now: float) -> str | None:
+    """Choose a subscription for an agent-started thread; leave personal Auto unchanged.
+
+    The quota feed has utilization percentages, not comparable plan capacities. Use percentages to
+    avoid saturated windows, not as a measure of tokens. Favor imminent resets only with room in
+    both windows. Unknown Claude readings are ineligible, not exhausted; verified Codex may be used
+    unless it is known spent (some Codex plans do not report both windows).
+    """
+    rows = {row['id']: row for row in data['accounts']}
+    eligible = {}
+    for key in CLAUDE_SEATS:
+        if key not in candidates:
+            continue
+        row = rows.get(key, {})
+        windows = [row.get(name, {}) for name in ('five_hour', 'weekly')]
+        if not all(window.get('status') == 'known' and window['remaining_pct'] > 5 for window in windows):
+            continue
+        headroom = min(window['remaining_pct'] for window in windows)
+        resets = [window['resets_at'] for window, horizon in zip(windows, (1800, 3600))
+                  if window.get('resets_at') is not None and 0 < window['resets_at'] - now <= horizon]
+        upcoming = min(resets) - now if resets and headroom >= 25 else None
+        eligible[key] = (upcoming is not None, -(upcoming or 0), headroom)
+    if eligible:
+        return max(eligible, key=eligible.__getitem__)
+    if OPENAI_ROUTE in candidates and not any(_spent(rows.get(CODEX, {}), window)
+                                              for window in ('five_hour', 'weekly')):
+        return OPENAI_ROUTE
+    return None
+
+
+def thread_subscription(config: dict, *, claude_model: str, openai_model: str,
+                        explicit: str | None = None) -> tuple[str, str]:
+    """Select the exact offered model on a subscription, never an API or local inference route."""
+    from agent.auto_route import offered_id
+    from hermes_cli.seat_capability import can_run
+
+    data = summary(config)
+    snapshot = _cached_catalog(data.bound, refresh=False, non_blocking=True)
+    if snapshot is None:
+        raise AuthorityRefusal('model_resolution_failed', detail='Subscription models are loading; retry shortly.')
+    provider, _, requested = (explicit or '').rpartition(':')
+    supported = (*CLAUDE_SEATS, OPENAI_ROUTE)
+    if provider and provider not in supported:
+        raise AuthorityRefusal('model_resolution_failed', detail='Choose a verified subscription model.')
+    candidates = {}
+    for route in ((provider,) if provider else supported):
+        wanted = requested if explicit else (openai_model if route == OPENAI_ROUTE else claude_model)
+        offered = snapshot.verified_models.get(route, ())
+        model = offered_id(wanted, offered)
+        if model and (route == OPENAI_ROUTE or can_run(route, model)):
+            candidates[route] = model
+    if explicit and not candidates:
+        raise AuthorityRefusal('model_resolution_failed', detail='The selected model is not verified on a subscription login.')
+    route = rank_thread_accounts(data, candidates, now=time.time())
+    if route is None:
+        detail = ('No subscription with verified room offers the selected model.' if explicit else
+                  'No Claude login has verified room and the OpenAI subscription has no available route.')
+        raise AuthorityRefusal('model_resolution_failed', detail=detail)
+    return route, candidates[route]
+
+
 def _reviewed_controls(raw) -> SwitchboardControls:
     raw = _mapping(raw)
     if raw.get("status") != "reviewed":

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -81,6 +82,14 @@ def mark_auto(authority, session_id: str) -> None:
         from gateway.session_policy import profile_config
         config = profile_config(authority)
         helper_model.warm(config, _quota(config))
+
+
+def record_thread_route(authority, session_id: str, route: dict) -> None:
+    """Project the immutable creation route into the existing routing audit."""
+    try:
+        assist.update(_home(authority), session_id, auto_state='routed' if route['tier'] else 'manual', **route)
+    except (OSError, sqlite3.Error):
+        logger.warning('Could not project the thread route for %s', session_id, exc_info=True)
 
 
 def mark_manual(authority, session_id: str) -> None:
