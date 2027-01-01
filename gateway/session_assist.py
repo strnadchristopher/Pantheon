@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import logging
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -84,10 +85,28 @@ def mark_auto(authority, session_id: str) -> None:
         helper_model.warm(config, _quota(config))
 
 
-def record_thread_route(authority, session_id: str, route: dict) -> None:
-    """Project the immutable creation route into the existing routing audit."""
+def record_thread_route(authority, session_id: str) -> None:
+    """Replay a committed creation audit without changing a later manual route."""
+    from gateway.session_subscriptions import THREAD_ROUTE
+    from hermes_cli.sqlite_util import write_txn
     try:
-        assist.update(_home(authority), session_id, auto_state='routed' if route['tier'] else 'manual', **route)
+        receipt = authority_persistence(authority).bindings.receipts_batch([session_id]).get(session_id)
+        if receipt is None:
+            return
+        from gateway.session_policy import restore_policy
+        route = restore_policy(receipt.policy).config().get(THREAD_ROUTE)
+        if route is None:
+            return
+        with assist.connect(_home(authority), write=True) as conn, write_txn(conn):
+            conn.execute(
+                'INSERT INTO sessions (session_id, auto_state, provider, model, effort, tier, reason, updated_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET '
+                'auto_state=excluded.auto_state, provider=excluded.provider, model=excluded.model, '
+                'effort=excluded.effort, tier=excluded.tier, reason=excluded.reason, updated_at=excluded.updated_at '
+                'WHERE sessions.auto_state IS NULL',
+                (session_id, 'routed' if route['tier'] else 'manual', route['provider'], route['model'],
+                 route['effort'], route['tier'], route['reason'], time.time()),
+            )
     except (OSError, sqlite3.Error):
         logger.warning('Could not project the thread route for %s', session_id, exc_info=True)
 
@@ -95,6 +114,8 @@ def record_thread_route(authority, session_id: str, route: dict) -> None:
 def mark_manual(authority, session_id: str) -> None:
     """A model the user picked ends Auto for this chat, before or after routing."""
     home = _home(authority)
+    if not assist.try_get(home, session_id).get('auto_state'):
+        record_thread_route(authority, session_id)
     if assist.try_get(home, session_id).get('auto_state'):
         assist.update(home, session_id, auto_state='manual')
 
@@ -550,9 +571,14 @@ async def prepare_submit(connection, ref, params: dict) -> dict:
 
 def _seat_correction(authority, session_id):
     """``(seat, model, note)`` when the chat's seat cannot run its model and another seat can, else None."""
-    from gateway.session_policy import profile_config
+    from gateway.session_policy import policy_for_source, profile_config
+    from gateway.session_subscriptions import THREAD_ROUTE
     from hermes_cli import fork_subscriptions as subscriptions
     from hermes_cli.seat_capability import seat_for, switch_note
+    live = authority.sessions.get(session_id)
+    policy = policy_for_source(authority.runner, live.source) if live and live.source else None
+    if policy is not None and THREAD_ROUTE in policy.config(secrets=False):
+        return None  # Delegated turns validate the pinned login instead of finding a different seat.
     provider, model, _ = _frozen_route(authority, session_id)
     if provider not in subscriptions.CLAUDE_SEATS or not model:
         return None

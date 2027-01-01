@@ -163,8 +163,12 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     )
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
-    from hermes_cli.fork_subscriptions import pinned_runtime
+    from gateway.session_subscriptions import THREAD_ROUTE, thread_login_fixed
+    from hermes_cli.fork_subscriptions import pinned_runtime, thread_runtime
     from hermes_cli.seat_capability import seat_for, switch_note
+    if THREAD_ROUTE in frozen:
+        return thread_runtime(provider, frozen, model, for_turn=fallback,
+                              fixed_login=thread_login_fixed(frozen, provider, model)), None
     # The gateway is the seat authority on every turn (resume, a config default, phone, messaging, a
     # worker): a seat known not to run the model is never used; the turn runs on one that can.
     seat = seat_for(frozen, model, provider)

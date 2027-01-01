@@ -38,19 +38,28 @@ def try_seat_failover(agent: Any, classified: Any, retry_state: Any) -> bool:
     model = str(getattr(agent, "model", "") or "")
     from hermes_cli import seat_capability
     seat_capability.record_refusal(seat, model)
+    from gateway.session_subscriptions import active_thread_config, thread_login_fixed
     try:
-        config = _config()
-        choice = seat_capability.seat_for(config, model, seat)
-        if choice is None or not choice.switched:
-            return False
-        runtime = subscriptions.pinned_runtime(choice.seat, config, model)
+        if (config := active_thread_config()) is not None:
+            configured_provider = (config.get('model') or {}).get('provider')
+            runtime = subscriptions.thread_runtime(
+                seat, config, model, for_turn=True, exclude=(seat,),
+                fixed_login=thread_login_fixed(config, configured_provider, model),
+            )
+        else:
+            config = _config()
+            choice = seat_capability.seat_for(config, model, seat)
+            if choice is None or not choice.switched:
+                return False
+            runtime = subscriptions.pinned_runtime(choice.seat, config, model)
     except Exception:  # health: allow BLE001 -- no capable seat: the turn reports the refusal as before
         logger.info("seat failover from %s for %s found no usable seat", seat, model, exc_info=True)
         return False
     if not runtime or not _install(agent, runtime):
         return False
-    note = seat_capability.switch_note(choice.seat, model)
-    logger.info("seat failover: %s refused %s; continuing on %s", seat, model, choice.seat)
+    target = runtime['requested_provider']
+    note = seat_capability.switch_note(target, model)
+    logger.info("seat failover: %s refused %s; continuing on %s", seat, model, target)
     from agent.fallback_notice import announce_fallback_switch
     announce_fallback_switch(agent, note)
     agent._seat_switch_note = note

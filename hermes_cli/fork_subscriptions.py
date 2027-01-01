@@ -352,7 +352,16 @@ def _claude(key, seat, now):
     if not snapshot or snapshot.unavailable_reason:
         return _row(key, now)
     windows = {item.label: _window(item.used_percent, item.reset_at) for item in snapshot.windows if item.scope == "account"}
-    return _row(key, now, windows.get("Current session", UNSUPPORTED), windows.get("Current week", UNSUPPORTED))
+    row = _row(key, now, windows.get("Current session", UNSUPPORTED), windows.get("Current week", UNSUPPORTED))
+    # DirectSDK's current account-usage contract exposes this only as a display line. The raw
+    # value takes precedence if the adapter supplies it; absence or an unknown format is not off.
+    extra = _mapping(_mapping(snapshot.raw).get('extra_usage')).get('is_enabled')
+    if type(extra) is not bool and snapshot.source == 'claude_code_get_usage':
+        extra = next((not (line == 'Extra usage: off' or line.startswith('Extra usage: off ('))
+                      for line in snapshot.details if line.startswith('Extra usage: ')), None)
+    if type(extra) is not bool:
+        extra = None
+    return {**row, 'extra_usage_enabled': extra}
 
 
 def _agy_window(bucket):
@@ -433,6 +442,9 @@ def _collect(bound, now):
 def _refresh(bound, home, now, done):
     try:
         summary = _collect(bound, now)
+        from hermes_cli.models import _store_cache_entry
+        rows = [row for row in summary['accounts'] if row['id'] in (*CLAUDE_SEATS, CODEX)]
+        _store_cache_entry(_quota_cache_key(bound), {'at': now, 'quota': {'accounts': rows}})
         with _LOCK:
             _CACHE[home] = (bound, now, summary)
     finally:
@@ -457,7 +469,7 @@ def _cached(bound, home, now, *, wait):
     return cached[2] if cached and cached[0] == bound else None
 
 
-def summary(config: dict, *, refresh=False, wait=False) -> QuotaSummary:
+def summary(config: dict, *, refresh=False, wait=False, thread_policy=False) -> QuotaSummary:
     bound, home, now = bindings(config), Path(get_hermes_home()).resolve(), time.time()
     if not bound.enabled:
         return QuotaSummary({"enabled": False, "ttl_s": TTL, "accounts": []}, bound)
@@ -466,7 +478,11 @@ def summary(config: dict, *, refresh=False, wait=False) -> QuotaSummary:
         data = {"enabled": True, "ttl_s": TTL, "accounts": [
             _agy_row(None) if key == ANTIGRAVITY and bound.antigravity
             else _row(key, None, UNSUPPORTED if key == CODEX else UNKNOWN) for key in LABELS]}
-    return QuotaSummary(_with_age(data, time.time()), bound)
+    aged = _with_age(data, time.time())
+    if not thread_policy:
+        for row in aged['accounts']:
+            row.pop('extra_usage_enabled', None)
+    return QuotaSummary(aged, bound)
 
 
 def _with_age(data, now):
@@ -528,13 +544,29 @@ def _rank_auto(data: dict, models: dict[str, list[str]]) -> tuple[str, str, str]
     return route, preferred if preferred in models[route] else models[route][0], effort
 
 
+def _thread_claude_has_room(row: dict) -> bool:
+    windows = (row.get('five_hour') or {}, row.get('weekly') or {})
+    return row.get('extra_usage_enabled') is False and all(
+        window.get('status') == 'known' and window['remaining_pct'] > 5 for window in windows
+    )
+
+
+def _thread_openai_has_room(row: dict) -> bool:
+    # Some subscription plans publish only one window. Unsupported is not the same as unread.
+    windows = (row.get('five_hour') or {}, row.get('weekly') or {})
+    known = [window for window in windows if window.get('status') == 'known']
+    return bool(known) and all(window['remaining_pct'] > 5 for window in known) and all(
+        window.get('status') in ('known', 'unsupported') for window in windows
+    )
+
+
 def rank_thread_accounts(data: dict, candidates: dict[str, str], *, now: float) -> str | None:
     """Choose a subscription for an agent-started thread; leave personal Auto unchanged.
 
     The quota feed has utilization percentages, not comparable plan capacities. Use percentages to
     avoid saturated windows, not as a measure of tokens. Favor imminent resets only with room in
-    both windows. Unknown Claude readings are ineligible, not exhausted; verified Codex may be used
-    unless it is known spent (some Codex plans do not report both windows).
+    both windows. Unknown readings are ineligible, not exhausted. A verified Codex plan that reports
+    only one window can be used if that window has room and the other is unsupported.
     """
     rows = {row['id']: row for row in data['accounts']}
     eligible = {}
@@ -542,9 +574,9 @@ def rank_thread_accounts(data: dict, candidates: dict[str, str], *, now: float) 
         if key not in candidates:
             continue
         row = rows.get(key, {})
-        windows = [row.get(name, {}) for name in ('five_hour', 'weekly')]
-        if not all(window.get('status') == 'known' and window['remaining_pct'] > 5 for window in windows):
+        if not _thread_claude_has_room(row):
             continue
+        windows = [row[name] for name in ('five_hour', 'weekly')]
         headroom = min(window['remaining_pct'] for window in windows)
         resets = [window['resets_at'] for window, horizon in zip(windows, (1800, 3600))
                   if window.get('resets_at') is not None and 0 < window['resets_at'] - now <= horizon]
@@ -552,19 +584,24 @@ def rank_thread_accounts(data: dict, candidates: dict[str, str], *, now: float) 
         eligible[key] = (upcoming is not None, -(upcoming or 0), headroom)
     if eligible:
         return max(eligible, key=eligible.__getitem__)
-    if OPENAI_ROUTE in candidates and not any(_spent(rows.get(CODEX, {}), window)
-                                              for window in ('five_hour', 'weekly')):
+    if OPENAI_ROUTE in candidates and _thread_openai_has_room(rows.get(CODEX, {})):
         return OPENAI_ROUTE
     return None
+
+
+def _thread_candidates(snapshot, supported, model_for):
+    from agent.auto_route import offered_id
+    from hermes_cli.seat_capability import can_run
+
+    return {route: model for route in supported
+            if (model := offered_id(model_for(route), snapshot.verified_models.get(route, ())))
+            and (route == OPENAI_ROUTE or can_run(route, model))}
 
 
 def thread_subscription(config: dict, *, claude_model: str, openai_model: str,
                         explicit: str | None = None) -> tuple[str, str]:
     """Select the exact offered model on a subscription, never an API or local inference route."""
-    from agent.auto_route import offered_id
-    from hermes_cli.seat_capability import can_run
-
-    data = summary(config)
+    data = summary(config, thread_policy=True)
     snapshot = _cached_catalog(data.bound, refresh=False, non_blocking=True)
     if snapshot is None:
         raise AuthorityRefusal('model_resolution_failed', detail='Subscription models are loading; retry shortly.')
@@ -572,13 +609,9 @@ def thread_subscription(config: dict, *, claude_model: str, openai_model: str,
     supported = (*CLAUDE_SEATS, OPENAI_ROUTE)
     if provider and provider not in supported:
         raise AuthorityRefusal('model_resolution_failed', detail='Choose a verified subscription model.')
-    candidates = {}
-    for route in ((provider,) if provider else supported):
-        wanted = requested if explicit else (openai_model if route == OPENAI_ROUTE else claude_model)
-        offered = snapshot.verified_models.get(route, ())
-        model = offered_id(wanted, offered)
-        if model and (route == OPENAI_ROUTE or can_run(route, model)):
-            candidates[route] = model
+    candidates = _thread_candidates(snapshot, (provider,) if provider else supported,
+                                    lambda route: requested if explicit else
+                                    (openai_model if route == OPENAI_ROUTE else claude_model))
     if explicit and not candidates:
         raise AuthorityRefusal('model_resolution_failed', detail='The selected model is not verified on a subscription login.')
     route = rank_thread_accounts(data, candidates, now=time.time())
@@ -587,6 +620,70 @@ def thread_subscription(config: dict, *, claude_model: str, openai_model: str,
                   'No Claude login has verified room and the OpenAI subscription has no available route.')
         raise AuthorityRefusal('model_resolution_failed', detail=detail)
     return route, candidates[route]
+
+
+def _quota_cache_key(bound):
+    return 'fork-thread-quota:' + hashlib.sha256(repr(bound).encode()).hexdigest()
+
+
+def _thread_quota(bound):
+    """Read the profile's shared snapshot, including in a freshly started worker."""
+    from hermes_cli.models import _load_provider_models_cache
+
+    cached = _mapping(_load_provider_models_cache().get(_quota_cache_key(bound)))
+    now = time.time()
+    if isinstance(cached.get('at'), (int, float)) and 0 <= now - cached['at'] < TTL:
+        data = _mapping(cached.get('quota'))
+        try:
+            return _with_age(data, now)
+        except (KeyError, TypeError, ValueError):
+            pass  # Unreadable cache is unknown quota, not allowance.
+    return {'accounts': []}
+
+
+class ThreadSubscriptionUnavailable(AuthorityRefusal):
+    """A typed refusal with safe copy for the board's stringified failure report."""
+
+    def __init__(self, detail: str):
+        super().__init__('model_resolution_failed', detail=detail)
+
+    def __str__(self) -> str:
+        return f'{self.reason}: {self.detail}'
+
+
+def thread_runtime(provider: str | None, config: dict, model: str, *, for_turn: bool,
+                   exclude=(), fixed_login=False) -> dict:
+    """Keep the selected login if eligible; move only to a verified login with the same model."""
+    original = provider
+    bound = bindings(config)
+    if not bound.enabled or provider not in (*CLAUDE_SEATS, OPENAI_ROUTE):
+        raise ThreadSubscriptionUnavailable('Agent-started threads require a subscription route.')
+    if for_turn:
+        data = _thread_quota(bound)
+        snapshot = _cached_catalog(bound, refresh=False, non_blocking=True)
+        compatible = (provider,) if fixed_login or provider == OPENAI_ROUTE else CLAUDE_SEATS
+        candidates = _thread_candidates(snapshot, (route for route in compatible if route not in exclude),
+                                        lambda _: model) if snapshot is not None else {}
+        # The already-saved model is exact: do not silently change its context variant on retry.
+        candidates = {key: value for key, value in candidates.items() if value == model}
+        now = time.time()
+        selected = (provider if provider in candidates and rank_thread_accounts(data, {provider: model}, now=now)
+                    else rank_thread_accounts(data, candidates, now=now))
+        if selected is None:
+            raise ThreadSubscriptionUnavailable(
+                'No eligible subscription offers this model with fresh quota and paid extra usage off. '
+                'Refresh subscription usage, then retry the saved message.')
+        provider = selected
+    try:
+        runtime = pinned_runtime(provider, config, model)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ThreadSubscriptionUnavailable('The selected subscription is unavailable.') from exc
+    if runtime is None:
+        raise ThreadSubscriptionUnavailable('The selected subscription is unavailable.')
+    if original != provider:
+        from hermes_cli.seat_capability import switch_note
+        runtime['seat_note'] = switch_note(provider, model)
+    return runtime
 
 
 def _reviewed_controls(raw) -> SwitchboardControls:

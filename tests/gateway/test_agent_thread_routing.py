@@ -5,9 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.error_classifier import FailoverReason
+from agent.seat_failover import try_seat_failover
 from gateway import project_board_sessions, session_assist
 from gateway.run import _profile_runtime_scope
-from hermes_cli import fork_subscriptions as subscriptions, session_assist_db
+from gateway.session_mutations import retire_live_sessions
+from gateway.session_subscriptions import THREAD_ROUTE
+from gateway.session_worker_construct import route_runtime
+from hermes_cli import fork_subscriptions as subscriptions, seat_capability, session_assist_db
+from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
 from tests.gateway import test_fork_subscriptions
 from tests.gateway.test_fork_subscriptions import quota_snapshot
@@ -32,7 +38,7 @@ HARD = 'Design a new responsive UI for the settings screen.'
     ('In `numbers.py`, fix the off-by-one in the row count.', 'quick'),
     ('Add recovery at the worker boundary.\n\nNotes\n\nSteps\n\nTEST\nVerify the existing component still boots.', 'hard'),
     ('Do the thing.', 'hard'),
-    ('x' * 12000, 'hard'),
+    pytest.param('x' * 12000, 'hard', id='oversized'),
 ])
 def test_local_assessment(brief, tier):
     from agent import auto_route
@@ -51,6 +57,8 @@ async def test_task_creation_pins_route_without_changing_personal_auto(tmp_path,
         monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(verified_models=models))
         bound = subscriptions.bindings(fork_config)
         quota = quota_snapshot(5, 20, weekly=(4, 8), max_used=8, max_weekly=88)
+        for row in quota['accounts']:
+            row['extra_usage_enabled'] = False
         monkeypatch.setattr(subscriptions, 'summary', lambda *a, **k: subscriptions.QuotaSummary(quota, bound))
 
         async def create(key, *, transport=None, **options):
@@ -67,6 +75,22 @@ async def test_task_creation_pins_route_without_changing_personal_auto(tmp_path,
         assert 'quota room' in session_assist.info_fields(authority, sid)['route_reason']
         assert (await create('design', transport='home-dispatch', brief=HARD))[1:] == ('claude-1', OPUS)
         assert (await create('no-brief', transport='project_manager'))[1:] == ('claude-1', OPUS)
+        def projection_crash(*args):
+            raise RuntimeError('projection interrupted after commit')
+
+        with monkeypatch.context() as crash:
+            crash.setattr(session_assist, 'record_thread_route', projection_crash)
+            with pytest.raises(RuntimeError, match='projection interrupted'):
+                await create('projection-crash', brief=ROUTINE)
+        missed = local_session_id(authority.profile_id, gw.owner.subject, 'projection-crash')
+        assert store.bindings.receipt(missed)
+        retire_live_sessions(authority, [missed])  # cold restore from the durable receipt
+        assert not session_assist_db.get(store.scope.profile_dir, missed)
+        assert (await create('projection-crash', brief=ROUTINE))[0] == missed
+        assert session_assist_db.get(store.scope.profile_dir, missed)['model'] == SONNET
+        session_assist.mark_manual(authority, missed)
+        assert (await create('projection-crash', brief=ROUTINE))[0] == missed
+        assert session_assist_db.get(store.scope.profile_dir, missed)['auto_state'] == 'manual'
         manual, route, model_id = await create('explicit', brief=HARD, model=SONNET)
         assert (route, model_id) == ('claude-1', SONNET)
         audit = session_assist_db.try_get(store.scope.profile_dir, manual)
@@ -85,11 +109,110 @@ async def test_task_creation_pins_route_without_changing_personal_auto(tmp_path,
             await create('all-spent', brief=ROUTINE)
 
 
+@pytest.mark.asyncio
+async def test_disabled_subscription_bindings_refuse_delegation_but_allow_personal(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as gw:
+        (gw.store.scope.profile_dir / 'config.yaml').write_text(json.dumps({
+            'model': {'provider': 'openai', 'default': 'paid-profile-model'},
+            'fork_subscriptions': {'enabled': False},
+        }))
+        with _profile_runtime_scope(gw.store.scope.profile_dir, hydrate_secrets=False):
+            with pytest.raises(AuthorityRefusal, match='model_resolution_failed'):
+                await project_board_sessions.create_task_chat(gw.authority, gw.owner, 'agent', None, brief=ROUTINE)
+            manual = await project_board_sessions.create_task_chat(gw.authority, gw.owner, 'person', None)
+        receipt = gw.store.bindings.receipt(manual.session_id)
+        assert json.loads(receipt.policy['config_json'])['model']['provider'] == 'openai'
+
+
 def test_near_reset_does_not_choose_a_nearly_spent_login():
-    week = lambda used, reset: subscriptions._window(used, reset)
-    rows = [subscriptions._row('claude-1', 1000, week(20, 5000), week(10, 90000)),
-            subscriptions._row('claude-2', 1000, week(30, 1100), week(92, 2000))]
+    week = subscriptions._window
+    rows = [{**subscriptions._row('claude-1', 1000, week(20, 5000), week(10, 90000)), 'extra_usage_enabled': False},
+            {**subscriptions._row('claude-2', 1000, week(30, 1100), week(92, 2000)), 'extra_usage_enabled': False}]
     models = {seat: SONNET for seat in ('claude-1', 'claude-2')}
     assert subscriptions.rank_thread_accounts({'accounts': rows}, models, now=1000) == 'claude-1'
     rows[1]['weekly'] = week(30, 2000)
     assert subscriptions.rank_thread_accounts({'accounts': rows}, models, now=1000) == 'claude-2'
+
+
+@pytest.mark.parametrize(('raw', 'source', 'details', 'expected'), [
+    (None, 'claude_code_get_usage', ('Extra usage: off (disabled)',), False),
+    (None, 'claude_code_get_usage', ('Extra usage: 2 / 100',), True),
+    (None, 'claude_code_get_usage', (), None),
+    (None, 'other', ('Extra usage: off',), None),
+    ({'extra_usage': {'is_enabled': True}}, 'claude_code_get_usage', ('Extra usage: off',), True),
+])
+def test_native_claude_usage_requires_confirmed_overage_off(monkeypatch, raw, source, details, expected):
+    windows = [SimpleNamespace(label=label, used_percent=10, reset_at=None, scope='account')
+               for label in ('Current session', 'Current week')]
+    snapshot = SimpleNamespace(unavailable_reason=None, raw=raw, source=source, details=details, windows=windows)
+    profile = SimpleNamespace(fetch_account_usage=lambda **_: snapshot)
+    monkeypatch.setattr(subscriptions, '_claude_profile', lambda _: (profile, None, None))
+    row = subscriptions._claude('claude-2', None, 1000)
+    assert row['extra_usage_enabled'] is expected
+    assert subscriptions._thread_claude_has_room(row) is (expected is False)
+
+
+@pytest.mark.parametrize('alternate', ['eligible', 'nearly-spent', 'overage', 'stale', 'absent'])
+@pytest.mark.parametrize('phase', ['turn', 'refusal'])
+def test_delegated_seat_change_uses_verified_cached_quota(tmp_path, monkeypatch, fork_config, alternate, phase):
+    from gateway import session_policy
+    from hermes_cli import models
+
+    monkeypatch.setattr(models, '_provider_models_cache_path', lambda: tmp_path / 'provider_models_cache.json')
+    current, other = 'claude-1', 'claude-2'
+    config = {**fork_config, 'model': {'provider': current}, THREAD_ROUTE: {'provider': current, 'model': SONNET}}
+    used, extra = {'eligible': (10, False), 'nearly-spent': (96, False), 'overage': (10, True),
+                   'stale': (10, False), 'absent': (10, False)}[alternate]
+    now = subscriptions.time.time()
+    rows = [subscriptions._row(current, now, subscriptions._window(99), subscriptions._window(99))]
+    if alternate != 'absent':
+        row = subscriptions._row(other, now if alternate != 'stale' else now - subscriptions.TTL - 1,
+                                 subscriptions._window(used), subscriptions._window(used))
+        rows.append({**row, 'extra_usage_enabled': extra})
+    models._store_cache_entry(subscriptions._quota_cache_key(subscriptions.bindings(config)),
+                              {'at': now, 'quota': {'accounts': rows}})
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(
+        verified_models={current: [SONNET], other: [SONNET], subscriptions.OPENAI_ROUTE: [subscriptions.SOL]},
+    ))
+    monkeypatch.setattr(subscriptions, '_collect', lambda *a: pytest.fail('must not probe quota during a turn'))
+    monkeypatch.setattr(seat_capability, 'seat_for', lambda *a: pytest.fail('must not use capability-only selector'))
+    monkeypatch.setattr(subscriptions, 'pinned_runtime', lambda seat, *_: {
+        'requested_provider': seat, 'api_key': 'synthetic-login-selector',
+    })
+    policy = SimpleNamespace(request_json='{}', config=lambda **_: config)
+    monkeypatch.setattr(session_policy, 'active_policy', lambda: policy)
+    monkeypatch.setattr(seat_capability, 'record_refusal', lambda *a: None)
+    if phase == 'turn':
+        if alternate == 'eligible':
+            runtime, fallback = route_runtime(policy, config, SONNET, None)
+            assert runtime['requested_provider'] == other
+            assert fallback is None
+        else:
+            with pytest.raises(AuthorityRefusal, match='model_resolution_failed') as exc:
+                route_runtime(policy, config, SONNET, None)
+            assert 'Refresh subscription usage' in str(exc.value)
+    else:
+        agent = SimpleNamespace(requested_provider=current, model=SONNET, _swap_credential=lambda _: True)
+        refusal = SimpleNamespace(reason=FailoverReason.model_entitlement)
+        assert try_seat_failover(agent, refusal, SimpleNamespace()) is (alternate == 'eligible')
+        assert agent.requested_provider == (other if alternate == 'eligible' else current)
+
+
+def test_explicit_thread_login_never_switches(monkeypatch, fork_config):
+    current, other = 'claude-1', 'claude-2'
+    config = {**fork_config, 'model': {'provider': current}, THREAD_ROUTE: {
+        'provider': current, 'model': SONNET, 'fixed_login': True,
+    }}
+    window, row = subscriptions._window, subscriptions._row
+    monkeypatch.setattr(subscriptions, '_thread_quota', lambda _: {'accounts': [
+        {**row(current, 10, window(96), window(10)), 'extra_usage_enabled': False},
+        {**row(other, 10, window(10), window(10)), 'extra_usage_enabled': False},
+    ]})
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(
+        verified_models={current: [SONNET], other: [SONNET]},
+    ))
+    monkeypatch.setattr(subscriptions, 'pinned_runtime', lambda seat, *_: {'requested_provider': seat})
+    policy = SimpleNamespace(request_json='{}')
+    assert route_runtime(policy, config, SONNET, None, fallback=False)[0]['requested_provider'] == current
+    with pytest.raises(AuthorityRefusal, match='model_resolution_failed'):
+        route_runtime(policy, config, SONNET, None)
