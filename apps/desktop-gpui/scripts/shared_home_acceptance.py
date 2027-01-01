@@ -140,12 +140,19 @@ def long_history(window, out, log):
 
     left, top, right, bottom = apply_rect(opened['anchors']['transcript-viewport'])
 
+    def notch(button):
+        for pressed in (True, False):
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, pressed, 0)
+        window.ids.lib.XFlush(window.ids.display)
+
     def wheel():
         window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-        for pressed in (True, False):
-            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 4, pressed, 0)
-        window.ids.lib.XFlush(window.ids.display)
-        time.sleep(0.05)
+        notch(4)
+        # Sideways notches move nothing, and one of them lands between a page joining and its first paint.
+        settle = time.monotonic() + 0.05
+        while time.monotonic() < settle:
+            notch(6)
+            time.sleep(0.001)
 
     def rows(frame):
         """Where each drawn message sits, by its place counted from the newest."""

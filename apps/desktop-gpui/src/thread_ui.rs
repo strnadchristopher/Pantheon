@@ -32,6 +32,7 @@ impl Workspace {
         let release_outside = selection.clone();
         let keys = list_state.clone();
         let app = cx.entity();
+        let workspace = app.clone();
         div()
             .id(("thread", key as usize))
             .relative()
@@ -115,6 +116,12 @@ impl Workspace {
                     .size_full()
                     .into_any_element(),
                     list: list_state.clone(),
+                    joined: Box::new(move |cx| {
+                        workspace
+                            .read(cx)
+                            .tile_ref(key)
+                            .map_or(0, |tile| tile.older.prepended)
+                    }),
                 },
             ))
             .when(faded, |thread| {
