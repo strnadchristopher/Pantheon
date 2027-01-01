@@ -6,9 +6,9 @@ import pytest
 
 from gateway import session_home_dispatch as home
 from hermes_cli import session_assist_db
+from tests.gateway.test_agent_message import finish
 from tests.gateway.test_agent_thread_routing import HARD, OPUS, ROUTINE, SONNET
 from tests.gateway.test_home_dispatch import _tool, rpc
-from tests.gateway.test_project_board_status import finish
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.gateway.thread_routing_fixtures import seed_thread_subscription
