@@ -660,6 +660,11 @@ def thread_runtime(provider: str | None, config: dict, model: str, *, for_turn: 
         raise ThreadSubscriptionUnavailable('Agent-started threads require a subscription route.')
     if for_turn:
         data = _thread_quota(bound)
+        if not data['accounts'] and not exclude:
+            # Headless admission cannot rely on the quota UI. Reuse its bounded
+            # refresh, but never accept the stale summary it may return on timeout.
+            _cached(bound, Path(get_hermes_home()).resolve(), time.time(), wait=True)
+            data = _thread_quota(bound)
         snapshot = _cached_catalog(bound, refresh=False, non_blocking=True)
         compatible = (provider,) if fixed_login or provider == OPENAI_ROUTE else CLAUDE_SEATS
         candidates = _thread_candidates(snapshot, (route for route in compatible if route not in exclude),

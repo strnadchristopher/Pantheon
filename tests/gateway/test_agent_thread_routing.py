@@ -11,7 +11,8 @@ from gateway import project_board_sessions, session_assist
 from gateway.run import _profile_runtime_scope
 from gateway.session_mutations import retire_live_sessions
 from gateway.session_subscriptions import THREAD_ROUTE
-from gateway.session_worker_construct import route_runtime
+from gateway.run_turn_prepare import _resolve_policy_agent_runtime
+from gateway.session_worker_construct import route_runtime, worker_route
 from hermes_cli import fork_subscriptions as subscriptions, seat_capability, session_assist_db
 from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
@@ -216,3 +217,60 @@ def test_explicit_thread_login_never_switches(monkeypatch, fork_config):
     assert route_runtime(policy, config, SONNET, None, fallback=False)[0]['requested_provider'] == current
     with pytest.raises(AuthorityRefusal, match='model_resolution_failed'):
         route_runtime(policy, config, SONNET, None)
+
+
+@pytest.mark.parametrize('entry', ['gateway', 'worker'])
+@pytest.mark.parametrize('state', ['missing', 'expired', 'paid-overage', 'unverified-model'])
+def test_headless_turn_admission_refreshes_quota(tmp_path, monkeypatch, fork_config, entry, state):
+    from gateway import session_policy
+    from hermes_cli import models, runtime_provider
+    from hermes_constants import get_hermes_home
+
+    seat = 'claude-2'
+    frozen = {**fork_config, 'model': {'provider': seat, 'default': SONNET},
+              'fallback_providers': [{'provider': 'openai', 'model': 'paid-fixture'}],
+              THREAD_ROUTE: {'provider': seat, 'model': SONNET}}
+    policy = SimpleNamespace(request_json='{}', effective=lambda *_: (frozen, SONNET))
+    bound = subscriptions.bindings(frozen)
+    window = subscriptions._window(10)
+    probes = []
+
+    def quota(binding, now):
+        assert binding == bound
+        assert get_hermes_home() == tmp_path
+        probes.append(now)
+        return {'accounts': [{**subscriptions._row(seat, now, window, window),
+                              'extra_usage_enabled': state == 'paid-overage'}]}
+
+    def no_paid_fallback(*args, **kwargs):
+        pytest.fail('delegated turn must not run the paid fallback')
+
+    monkeypatch.setattr(session_policy, 'route_launch_key', lambda *_: None)
+    monkeypatch.setattr(runtime_provider, 'resolve_runtime_with_fallback', no_paid_fallback)
+    monkeypatch.setattr(subscriptions, '_collect', quota)
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(
+        verified_models={seat: [OPUS if state == 'unverified-model' else SONNET]},
+    ))
+    monkeypatch.setattr(subscriptions, 'pinned_runtime', lambda route, *_: {
+        'provider': subscriptions.DIRECTSDK, 'requested_provider': route, 'api_key': 'synthetic-selector',
+        'base_url': 'http://127.0.0.1', 'api_mode': 'anthropic_messages',
+    })
+
+    def admit():
+        if entry == 'worker':
+            return worker_route(policy, {'api_key': None, 'fallback_model': frozen['fallback_providers']})
+        return _resolve_policy_agent_runtime(SimpleNamespace(), policy)[1]
+
+    with _profile_runtime_scope(tmp_path, hydrate_secrets=False):
+        if state == 'expired':
+            then = subscriptions.time.time() - subscriptions.TTL - 1
+            models._store_cache_entry(subscriptions._quota_cache_key(bound), {'at': then, 'quota': {
+                'accounts': [subscriptions._row(seat, then, window, window)],
+            }})
+        if state in ('paid-overage', 'unverified-model'):
+            with pytest.raises(subscriptions.ThreadSubscriptionUnavailable):
+                admit()
+        else:
+            assert admit()['requested_provider'] == seat
+            assert admit()['requested_provider'] == seat  # second turn, no new quota request
+        assert len(probes) == 1
