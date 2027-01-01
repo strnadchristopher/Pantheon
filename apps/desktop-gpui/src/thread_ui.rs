@@ -710,17 +710,8 @@ impl Workspace {
                         Some((&tile.selection, tile.messages.len(), &**cx)),
                         native,
                     ))
-                    // The lines a finished reply ends with have their room from its first words, so
-                    // finishing moves nothing. The steps still running use that room meanwhile.
                     .when(main_chat, |reply| {
-                        reply.child(
-                            div()
-                                .w_full()
-                                .h(px(crate::ui::DURATION_ROW + crate::ui::ACTIONS_ROW))
-                                .when(tile.has_working_item() && !tile.interrupting, |room| {
-                                    room.child(self.steps_row(tile, palette, cx))
-                                }),
-                        )
+                        reply.child(self.reply_room(tile, palette, cx))
                     })
             }
             crate::workspace::ThreadItem::Outbox(index) => {
@@ -743,18 +734,18 @@ impl Workspace {
                 None => return div().into_any_element(),
             },
         };
-        let inner = match entering {
-            // Moved in place: the row has its full height from the first frame.
-            Some(entrance) => div()
-                .w_full()
-                .relative()
-                .top(px(entrance.offset))
-                .opacity(entrance.opacity)
-                .child(inner)
-                .into_any_element(),
-            None => inner.into_any_element(),
-        };
-        self.thread_row(inner)
+        self.thread_row(entering_row(inner, entering))
+    }
+
+    /// The lines a finished reply ends with have their room from its first words, so finishing
+    /// moves nothing. The steps still running use that room meanwhile.
+    fn reply_room(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
+        div()
+            .w_full()
+            .h(px(crate::ui::DURATION_ROW + crate::ui::ACTIONS_ROW))
+            .when(tile.has_working_item() && !tile.interrupting, |room| {
+                room.child(self.steps_row(tile, palette, cx))
+            })
     }
 
     /// Whether the reply being written shows any words yet, rather than the working line.
@@ -1084,6 +1075,23 @@ impl Workspace {
                 })
             })
             .clone()
+    }
+}
+
+/// A row of the main chat while it arrives. Moved in place: it has its full height from the first frame.
+fn entering_row(
+    inner: Div,
+    entering: Option<hermes_desktop_gpui::main_chat::Entrance>,
+) -> AnyElement {
+    match entering {
+        Some(entrance) => div()
+            .w_full()
+            .relative()
+            .top(px(entrance.offset))
+            .opacity(entrance.opacity)
+            .child(inner)
+            .into_any_element(),
+        None => inner.into_any_element(),
     }
 }
 
