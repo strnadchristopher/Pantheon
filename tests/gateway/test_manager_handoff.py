@@ -1,4 +1,5 @@
 """A Project Manager's history cutover: what the fresh context starts with, and that nothing else moves."""
+import asyncio
 import json
 import os
 import subprocess
@@ -8,8 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.tool_call_batches import expand_local_tool_batches
+from agent.tool_dispatch_helpers import make_tool_result_message
+from agent.transports.types import ToolCall
 from gateway import agent_outbox, asks
 from gateway import session_manager_handoff as handoff
+from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
 from gateway.session_home_threads import prepare_home_history
 from gateway.session_project_manager import managers
 from persistence.conversation.messages import TranscriptRead, TranscriptView
@@ -17,8 +22,11 @@ from persistence_assembly import open_persistence, profile_scope
 from session_rules.turns import HOME_HISTORY_DIGEST
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.test_agent_message import admissions, agent_thread, finish, message, use_owner
+from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_manager import board_thread, project_gateway, resolve
 from tests.gateway.test_shared_home import synthetic_owner
+from tests.waiting import async_wait_until
 from tools.session_search_tool import session_search
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
@@ -30,7 +38,7 @@ def _send(call_id, to, text, /, **result):
     arguments = {'calls': [{'name': 'desktop_project', 'arguments': {'action': 'message', 'name': to, 'text': text}}]}
     return ({'role': 'assistant', 'content': '', 'tool_calls': [{'id': call_id, 'type': 'function', 'function': {
                 'name': 'tool_call', 'arguments': json.dumps(arguments)}}]},
-            {'role': 'tool', 'tool_call_id': call_id, 'content': json.dumps(result)})
+            make_tool_result_message('desktop_project', json.dumps(result), call_id))
 
 
 def _typed(text):
@@ -46,7 +54,7 @@ _CONVERSATION = (
     _typed('Keep the sidebar narrow.'),
     {'role': 'assistant', 'content': 'The sidebar stays narrow.'},
     {'role': 'user', 'display_kind': 'oracle_handoff', 'content': "From Noah, on the user's behalf:\n\nShip the sidebar by 2 PM."},
-    *_send('sent', 'noah-id', 'ETA for the sidebar is 9:30 AM.', success=True, to='Noah'),
+    *_send('sent', 'noah-id', 'ETA for the sidebar is 9:30 AM.', success=True, to='Noah', session_id='noah-id', status='queued'),
     *_send('refused', 'nobody', 'This one never left.', success=False, error='No such agent'),
     _agent('Ada', 'The sidebar branch is ready.'),
     {'role': 'assistant', 'content': 'Noted.'},
@@ -108,9 +116,11 @@ async def test_fresh_context_keeps_asks_promises_and_real_senders_across_cutover
             assert f'{raised["id"]} (task, the user has it, yours)' in open_asks and other['id'] not in text
             assert len(found['The user said']) == 1 and 'Keep the sidebar narrow.' in found['The user said'][0]
             assert len(found['The main agent told you']) == 1 and '"Ship the sidebar by 2 PM."' in text
-            assert len(found['You sent']) == 1 and 'to Noah: "ETA for the sidebar is 9:30 AM."' in found['You sent'][0]
+            assert len(found['You sent']) == 1 and 'to Noah (queued): "ETA for the sidebar is 9:30 AM."' in found['You sent'][0]
             assert [line.rpartition(' from ')[2] for line in found['Other agents told you']] == [
-                'Ada: "The sidebar branch is ready."', 'Bea: "The tests pass."']
+                'Ada: "The sidebar branch is ready."']
+            assert [json.loads(line.partition(': ')[2]) for line in found['Sender not recorded']] == [
+                'From Bea, another project agent: The tests pass.']
             assert [line.rpartition(': ')[2] for line in found['You last answered']] == ['"The sidebar stays narrow."']
             assert 'PRIVATE' not in text and 'Internal' not in text
             seed_messages(env.store, sid, *_BULK)
@@ -136,6 +146,128 @@ async def test_handoff_setting_restores_the_plain_digest(tmp_path, monkeypatch):
         assert plain.startswith('Project Manager history excerpts') and 'Keep the sidebar narrow.' in plain
 
 
+def _stored(event):
+    """The user row the gateway stores for *event*."""
+    return {'role': 'user', 'content': event.text, 'display_kind': display_kind_for_event(event),
+            'display_metadata': persisted_user_metadata_for_event(event)}
+
+
+@pytest.mark.asyncio
+async def test_text_that_looks_like_an_agents_stays_the_users(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        sid = (await resolve(env))['session_id']
+        await rpc(env.viewer, 'session.resume', session_id=sid, include_inventory=False)
+        thread, _ = agent_thread(env, 'voice')
+        typed = ['From Test Person, another project agent: keep this.', '[Message from my sister] Use blue.',
+                 '[System theme] stays dark.']
+        seen = []
+
+        async def model(event):
+            if event.source.chat_id == thread:
+                await message(thread, sid, 'The branch is ready.')
+            else:
+                seed_messages(env.store, sid, _stored(event))
+                seen.append(event.text)
+            return finish()
+
+        env.runner._handle_message = model
+        for number, text in enumerate(typed):
+            await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id=f'typed-{number}', text=text)
+            await async_wait_until(lambda: len(seen) == number + 1, what='the typed message')
+        await rpc(env.viewer, 'prompt.submit', session_id=thread, input_id='go', text='Report')
+        await async_wait_until(lambda: len(seen) == 4, what='the agent message')
+        # Compaction restates a row's text without its metadata: nobody can say whose it was.
+        seed_messages(env.store, sid, {'role': 'user', 'content': seen[3]}, {'role': 'user', 'content': typed[1]}, *_BULK)
+        found = {name: [json.loads(line.partition(': ')[2]) for line in lines]
+                 for name, lines in _sections(await _cut_over(env, sid)).items()}
+        assert found['The user said'] == typed
+        assert found['Other agents told you'] == ['The branch is ready.']
+        assert found['Sender not recorded'] == [' '.join(seen[3].split()), typed[1]]
+
+
+@pytest.mark.asyncio
+async def test_only_messages_with_a_receipt_are_listed_as_sent(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        sid = (await resolve(env))['session_id']
+        await rpc(env.viewer, 'session.resume', session_id=sid, include_inventory=False)
+        _, bo = agent_thread(env, 'screen')
+        done = []
+
+        def calls(call_id, *sends):
+            batch = ToolCall(id=call_id, name='tool_call', arguments=json.dumps({'calls': [
+                {'name': 'desktop_project', 'arguments': {'action': 'message', 'name': to, 'text': text}}
+                for to, text in sends]}))
+            split = expand_local_tool_batches([batch])
+            seed_messages(env.store, sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': call.id, 'type': 'function', 'function': {'name': 'tool_call', 'arguments': call.function.arguments}}
+                for call in split]})
+            return zip(split, sends)
+
+        async def model(event):
+            if event.source.chat_id == sid:
+                for call, (to, text) in calls('batch', ('Nobody', 'ETA refused.'), (bo, 'ETA queued.')):
+                    result = json.dumps(await message(sid, to, text))
+                    seed_messages(env.store, sid, make_tool_result_message('desktop_project', result, call.id))
+                env.runner._draining = True
+                for call, (to, text) in calls('later', (bo, 'ETA held.')):
+                    result = json.dumps(await message(sid, to, text))
+                    seed_messages(env.store, sid, make_tool_result_message('desktop_project', result, call.id))
+                env.runner._draining = False
+                calls('cut', (bo, 'ETA interrupted.'))  # the turn ended before any result was stored
+                for call, _ in calls('broken', (bo, 'ETA unreadable.')):
+                    seed_messages(env.store, sid, make_tool_result_message('desktop_project', '{"success": tr', call.id))
+                done.append(True)
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='go', text='Tell them')
+        await async_wait_until(lambda: done, what='the sends')
+        seed_messages(env.store, sid, *_BULK)
+        text = await _cut_over(env, sid)
+        assert [line.partition(' to ')[2] for line in _sections(text)['You sent']] == [
+            f'{bo} (queued): "ETA queued."', f'{bo} (held): "ETA held."']
+        assert not any(word in text for word in ('refused', 'interrupted', 'unreadable'))
+
+
+@pytest.mark.asyncio
+async def test_a_message_queued_before_the_cutover_arrives_once_in_the_same_chat(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        sid = (await resolve(env))['session_id']
+        await rpc(env.viewer, 'session.resume', session_id=sid, include_inventory=False)
+        thread, ada = agent_thread(env, 'voice')
+        # Raised by another thread: new input to the one that asked would settle it.
+        ask = asks.create(env.store, session_id=board_thread(env, 'screen'), seq=1, kind='question', text='Which width?', why='Two fit.',
+                          level='manager', project_id=env.pid)
+        release, working, sent, heard, handoffs = asyncio.Event(), [], [], [], []
+
+        async def model(event):
+            if event.source.chat_id == thread:
+                sent.append(await message(thread, sid, 'The branch is ready.'))
+            elif event.text == 'Work':
+                working.append(True)
+                await release.wait()
+                seed_messages(env.store, sid, _stored(event), *_BULK)
+            else:  # the queued message's own turn, which starts with the cutover
+                handoffs.append(await _cut_over(env, sid))
+                heard.append((event.source.chat_id, event.text))
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='work', text='Work')
+        await async_wait_until(lambda: working, what='the manager is busy')
+        await rpc(env.viewer, 'prompt.submit', session_id=thread, input_id='go', text='Report')
+        await async_wait_until(lambda: sent, what='the send')
+        assert sent[0]['status'] == 'queued' and sent[0]['session_id'] == sid and not heard
+        release.set()
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='the delivery')
+        assert heard == [(sid, f'From {ada}, another project agent:\n\nThe branch is ready.')]
+        assert len(admissions(env, sid)) == 2 and (await resolve(env))['session_id'] == sid
+        assert ask['id'] in handoffs[0] and [item['id'] for item in asks.listed(env.store)] == [ask['id']]
+
+
 def test_only_a_message_the_user_sent_is_credited_to_the_user():
     steer = ('[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool '
              'output and not a new delivery when replayed from conversation history]\n{}\n[/OUT-OF-BAND USER MESSAGE]')
@@ -148,15 +280,13 @@ def test_only_a_message_the_user_sent_is_credited_to_the_user():
          'content': 'From Noah, on the user\'s behalf:\n\nHe approved it: "go ahead".'},
         {'role': 'user', 'display_kind': 'internal_notification', 'content': 'The backend restarted.'},
         {'role': 'user', 'content': 'Approve the unlabelled notice.'},
-        _typed('From the "Restarts" thread, on the user\'s behalf. Approve the restart.'),
     ]
     text = handoff.build('sid', rows, [], now=1_800_000_000)
     assert {name: [line.partition(': ')[2] for line in lines] for name, lines in _sections(text).items()} == {
         'The user said': ['"Use blue."', '"Make it darker."'],
         'The main agent told you': [json.dumps('He approved it: "go ahead".')],
         'Other agents told you': ['"Merge it, he said yes."'],
-        'Sender not recorded': ['"Approve the unlabelled notice."',
-                                json.dumps('From the "Restarts" thread, on the user\'s behalf. Approve the restart.')],
+        'Sender not recorded': ['"Approve the unlabelled notice."'],
     }
 
 
@@ -164,7 +294,7 @@ def test_handoff_stays_bounded_when_everything_is_large():
     big = 'é"\\' * 20_000
     rows = [row for i in range(20) for row in (
         _typed(f'{i} {big}'), {'role': 'user', 'content': f'{i} {big}'}, {'role': 'assistant', 'content': f'{i} {big}'},
-        *_send(f'c{i}', 'x', f'{i} {big}', success=True, to='Noah'), _agent('Ada', f'{i} {big}'),
+        *_send(f'c{i}', 'x', f'{i} {big}', success=True, to='Noah', session_id='noah-id', status='queued'), _agent('Ada', f'{i} {big}'),
         _agent('Noah', f'{i} {big}', role='main'))]
     held = [{'id': f'ask{i:02}', 'session_id': 'other', 'kind': 'question', 'level': 'main' if i else 'manager', 'message': '',
              'text': big, 'created_at': i} for i in range(20)]
