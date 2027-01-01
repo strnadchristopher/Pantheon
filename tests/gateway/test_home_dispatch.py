@@ -24,6 +24,7 @@ from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_shared_home import _local, _resume, _viewer, synthetic_owner
+from tests.gateway.thread_routing_fixtures import seed_thread_subscription
 from tests.waiting import async_wait_until
 from tools.registry import registry
 from tools.schemas import get_tool_definitions
@@ -83,6 +84,7 @@ async def test_home_dispatch_session_link_resolves_and_opens_while_queued(tmp_pa
 
     try:
         parent = (await _resume(viewer))['session_id']
+        seed_thread_subscription(authority.persistence.scope.profile_dir, monkeypatch)
 
         def schedule_home(self, ref):
             if ref.session_id == parent:
@@ -93,6 +95,7 @@ async def test_home_dispatch_session_link_resolves_and_opens_while_queued(tmp_pa
         async def model(event):
             launch = await asyncio.to_thread(_tool, authority, runner, event,
                                              dict(title='Merge 12 PRs', brief='Process the sample queue.'))
+            assert 'session_ref' in launch, launch
             reply = f"I started a session to merge all 12 PRs: {launch['session_ref']}"
             seed_messages(authority.persistence, parent, {'role': 'assistant', 'content': reply})
             return reply
@@ -160,6 +163,7 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             pid = projects_db.create_project(db, name='Release packaging', primary_path=str(home / 'packaging'),
                                              instructions='Keep fixture artifacts local.')
         parent = (await _resume(viewer))['session_id']
+        seed_thread_subscription(authority.persistence.scope.profile_dir, monkeypatch)
         brief = 'Verify packaging using the sample only. Keep changes within the project.'
 
         async def model(event):

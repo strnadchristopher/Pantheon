@@ -16,6 +16,7 @@ from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
 from gateway.session_restart_resume import dropped, input_seq, is_waiting, marker
+from gateway.session_subscriptions import ThreadRoutingClass
 from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
@@ -39,27 +40,45 @@ def database(authority):
 
 
 async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
-                           model=None):
+                           model=None, brief=None, routing_class: ThreadRoutingClass | None = None):
     """Create a native task chat without attaching the caller as a viewer. Its agent gets a name to be reached by."""
-    from gateway.session_local import commit_local_session, stage_local_session
+    from gateway.session_assist import record_thread_route
+    from gateway.session_local import _authorize_local_create, commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
-    from gateway.session_subscriptions import task_model_params, warm_desktop_route
+    from gateway.session_subscriptions import agent_thread_creation, task_model_params, warm_desktop_route, warm_thread_route
+    from persistence.authority.bindings import local_session_id
 
     params = dict(source='gui', request_id=request_id)
+    # Recognize older agent callers too. The manual board RPC is not an agent transport.
+    delegated = brief is not None or actor.transport_id in {'project_manager', 'home-dispatch'}
     if model:
-        params.update(await asyncio.to_thread(task_model_params, authority, model))
+        params.update(await asyncio.to_thread(task_model_params, authority, model, delegated=delegated))
     if project is not None:
         params['project_id'] = project.id
         if project.primary_path:
             params.update(cwd=project.primary_path, cwd_explicit=True)
-    await asyncio.to_thread(warm_desktop_route, params)
-    staged = stage_local_session(authority, actor, params, client_local=client_local,
-                                 desktop_local=desktop_local, project_chat=True)
+    if not delegated:
+        await asyncio.to_thread(warm_desktop_route, params)
+        staged = stage_local_session(authority, actor, params, client_local=client_local,
+                                     desktop_local=desktop_local, project_chat=True)
+    else:
+        _authorize_local_create(authority, actor, params)
+        authority._require_admission_open()
+        if isinstance(request_id, str) and 0 < len(request_id) <= 256:
+            sid = local_session_id(authority.profile_id, actor.subject, request_id)
+            if authority_persistence(authority).sessions.get(sid) is None:
+                await asyncio.to_thread(warm_thread_route)
+        # No await in the scope; exact retries bypass selection in stage_local_session.
+        with agent_thread_creation(brief or '', routing_class):
+            staged = stage_local_session(authority, actor, params, client_local=client_local,
+                                         desktop_local=desktop_local, project_chat=True)
     if isinstance(staged, dict):
         await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
                                                epoch=authority.epoch, receipt=staged))
         staged = restore_local_session(authority, staged['session_id'])
+    if delegated:
+        await tracked_write(authority, partial(record_thread_route, authority, staged.session_id))
     await tracked_write(authority, partial(assign_agent, authority, staged.session_id))
     return staged
 

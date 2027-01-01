@@ -1,16 +1,76 @@
 """Subscription policy for the fork Desktop's authenticated canonical sessions."""
 import asyncio
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
+from agent import auto_route
 from gateway.session_policy import pin_reasoning_effort
 from hermes_cli import fork_subscriptions as subscriptions
 from persistence.core.errors import AuthorityRefusal
 
 
+ThreadRoutingClass = Literal['routine', 'hard', 'design']
+THREAD_ROUTING_CLASS_DESCRIPTION = (
+    'Use routine for small, well-specified checks or mechanical changes; hard for ambiguous or complex work; '
+    'design for UI or visual design. Omit to infer from the brief.'
+)
+_DECLARED_TIERS = {'routine': 'quick', 'hard': 'hard', 'design': 'design'}
+_THREAD_CREATION: ContextVar[tuple[str, ThreadRoutingClass | None] | None] = ContextVar(
+    'agent_thread_creation', default=None)
+THREAD_ROUTE = '_agent_thread_route'
+
+
+@contextmanager
+def agent_thread_creation(brief: str, routing_class: ThreadRoutingClass | None = None):
+    """Owner-local marker, never accepted from a client or written to a creation receipt."""
+    token = _THREAD_CREATION.set((brief, routing_class))
+    try:
+        yield
+    finally:
+        _THREAD_CREATION.reset(token)
+
+
+def thread_route(config, brief, explicit=None, *, routing_class: ThreadRoutingClass | None = None):
+    if explicit:
+        tier, reason = None, 'Manager picked the model'
+    elif routing_class is not None:
+        tier, reason = _DECLARED_TIERS[routing_class], f'Declared {routing_class} work'
+    else:
+        tier, reason = auto_route.assess_thread(brief)
+        reason = f'Inferred: {reason}'
+    claude, claude_effort = auto_route.TIERS[tier or 'hard']['claude']
+    provider, model = subscriptions.thread_subscription(config, claude_model=claude,
+                                                        openai_model=subscriptions.SOL, explicit=explicit)
+    if explicit:
+        return auto_route.RouteChoice(provider, model, '', None, reason)
+    if provider == subscriptions.OPENAI_ROUTE:
+        reason += '; OpenAI subscription fallback: no eligible Claude login'
+        effort = 'low' if tier == 'quick' else 'high'
+    else:
+        reason += '; Claude login with quota room'
+        effort = claude_effort
+    return auto_route.RouteChoice(provider, model, effort, tier, reason)
+
+
+def active_thread_config():
+    """The turn's owner-stamped launch policy, in gateway and managed workers alike."""
+    from gateway.session_policy import active_policy
+    policy = active_policy()
+    config = policy.config(secrets=False) if policy is not None else {}
+    return config if THREAD_ROUTE in config else None
+
+
+def thread_login_fixed(config, provider, model):
+    route = config[THREAD_ROUTE]
+    return bool(route.get('fixed_login') or route.get('model') != model or route.get('provider') != provider)
+
+
 def is_pinned(config):
-    return (config.get("model") or {}).get("provider") in subscriptions.ROUTES
+    return THREAD_ROUTE in config or (config.get("model") or {}).get("provider") in subscriptions.ROUTES
 
 
 def wants_auto(params):
@@ -27,13 +87,27 @@ def warm_desktop_route(params):
             subscriptions.summary(load_profile_config(), wait=True)
 
 
+def warm_thread_route():
+    """Refresh stale or absent quota before selection; only call off the owner loop."""
+    from gateway.session_local import load_profile_config, profile_env_scope
+    with profile_env_scope():
+        subscriptions.summary(load_profile_config(), wait=True, thread_policy=True)
+
+
 def stage_desktop_route(policy, config, params):
     """Pin Auto once, on creation, while keeping the client's idempotency request intact."""
+    thread = _THREAD_CREATION.get()
     bound = subscriptions.bindings(config)
     if not bound.enabled or params.get("source") not in ("desktop", "gui"):
+        if thread is not None:
+            raise AuthorityRefusal('model_resolution_failed', detail='Agent-started threads need a verified subscription binding.')
         return policy
     provider = params.get("provider")
-    if provider in subscriptions.ROUTES and params.get("model"):
+    choice = (thread_route(config, thread[0], params.get('model'), routing_class=thread[1])
+              if thread is not None else None)
+    if choice is not None:
+        provider, model, effort = choice.provider, choice.model, choice.effort
+    elif provider in subscriptions.ROUTES and params.get("model"):
         model = params["model"]
         effort = params.get("reasoning")
         provider = capable_seat(config, provider, model)
@@ -45,6 +119,10 @@ def stage_desktop_route(policy, config, params):
         raise AuthorityRefusal("invalid_params", detail="Subscription routes use the owner's account binding")
     frozen = policy.config()
     frozen["model"] = {"provider": provider, "default": model, "fork_subscription_pinned": True}
+    if choice is not None:
+        frozen[THREAD_ROUTE] = {"provider": provider, "model": model, "effort": effort,
+                                "tier": choice.tier, "reason": choice.reason,
+                                "fixed_login": bool((params.get('model') or '').rpartition(':')[0])}
     frozen["fork_subscriptions"] = config["fork_subscriptions"]
     frozen.setdefault("agent", {})["service_tier"] = "normal"
     if effort:
@@ -64,8 +142,11 @@ def capable_seat(config, provider, model):
     return choice.seat
 
 
-def task_model_params(authority, model):
+def task_model_params(authority, model, *, delegated=False):
     """Resolve an optional thread model against the owner's configured subscription inventory."""
+    if delegated:
+        # Preserve the manager's request identity. Only canonical creation chooses the actual login.
+        return {'provider': subscriptions.AUTO, 'model': model}
     from gateway.session_policy import profile_config
     config = profile_config(authority)
     bound = subscriptions.bindings(config)

@@ -38,6 +38,7 @@ from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_board_status import finish, start
 from tests.gateway.test_shared_home import _local, _resume, synthetic_owner
+from tests.gateway.thread_routing_fixtures import seed_thread_subscription
 from tests.waiting import async_wait_until
 from tools.registry import registry
 from tools.react_to_message_tool import check_react_requirements
@@ -166,6 +167,7 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         monkeypatch.setattr(supervisor, '_WINDOW', 3600)  # notes only: this test drives no update turn
         parent = (await resolve(env))['session_id']
         await rpc(env.viewer, 'session.resume', session_id=parent, include_inventory=False)
+        seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
         monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
         release = asyncio.Event()
         answered = asyncio.Event()
@@ -263,6 +265,7 @@ async def test_agents_know_their_names_and_the_manager_knows_its_agents(tmp_path
     async with project_gateway(tmp_path, monkeypatch) as env:
         resolved = await resolve(env)
         parent, boss = resolved['session_id'], resolved['manager_name']
+        restore_config = seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
         monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
         launches, heard, told = [], [], []
 
@@ -305,6 +308,7 @@ async def test_agents_know_their_names_and_the_manager_knows_its_agents(tmp_path
         # The sidebars and the phone ask for the slim row; it carries the name too.
         assert _compact_list_row(rows[sid])['agent_name'] == agent
         # A thread from before agents had names stays unnamed, and hears no name.
+        restore_config()
         old = board_thread(env, 'legacy')
         assert 'You are' not in sessions.project_guidance(env.authority, old)
 
