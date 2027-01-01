@@ -420,6 +420,30 @@ impl Tile {
         self.push_view_message(row.audience, row);
     }
 
+    /// The notice that started this turn, unless it is one the main agent's chat leaves out.
+    pub(super) fn push_turn_notice(&mut self, event: &Event, home: bool) {
+        let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") else {
+            return;
+        };
+        let mut notice = Message::plain(
+            "system",
+            event
+                .text("text")
+                .or_else(|| event.text("display_text"))
+                .unwrap_or("")
+                .to_owned(),
+        );
+        notice.display_kind = Some(kind.into());
+        notice.display_metadata = serde_json::json!({"display_text": event.text("display_text")});
+        if hermes_desktop_gpui::transcript::is_machine_notice(&notice)
+            && !(home
+                && self.turn_view().is_main()
+                && hermes_desktop_gpui::main_chat::is_notice(&notice))
+        {
+            self.push_turn_message(notice);
+        }
+    }
+
     pub(super) fn shows_submission(&self) -> bool {
         self.transcript_view()
             .is_none_or(|view| view == self.submit_view())

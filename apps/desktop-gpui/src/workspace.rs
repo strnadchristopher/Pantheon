@@ -1417,26 +1417,7 @@ The quick brown fox jumps over the lazy dog.
                 if let Some(message) = echoed {
                     tile.push_turn_message(message);
                 }
-                if let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") {
-                    let mut notice = Message::plain(
-                        "system",
-                        event
-                            .text("text")
-                            .or_else(|| event.text("display_text"))
-                            .unwrap_or("")
-                            .to_owned(),
-                    );
-                    notice.display_kind = Some(kind.into());
-                    notice.display_metadata =
-                        serde_json::json!({"display_text": event.text("display_text")});
-                    if hermes_desktop_gpui::transcript::is_machine_notice(&notice)
-                        && !(home
-                            && tile.turn_view().is_main()
-                            && hermes_desktop_gpui::main_chat::is_notice(&notice))
-                    {
-                        tile.push_turn_message(notice);
-                    }
-                }
+                tile.push_turn_notice(&event, home);
                 tile.running = true;
                 tile.sync_activity_projection();
                 tile.turn_clock.start(observation);
