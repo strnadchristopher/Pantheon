@@ -22,6 +22,7 @@ from tests.gateway.test_home_dispatch import _stop, _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.waiting import async_wait_until
+from tests.gateway.thread_routing_fixtures import seed_thread_subscription
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 OPEN_PR = json.dumps({'number': 7, 'repo': 'example/test', 'state': 'OPEN', 'detail': 'open, clean, checks: success'})
@@ -34,6 +35,7 @@ async def manager_with_thread(tmp_path, monkeypatch):
         monkeypatch.setattr(supervisor, '_WINDOW', 3600)
         parent = (await resolve(env))['session_id']
         await rpc(env.viewer, 'session.resume', session_id=parent, include_inventory=False)
+        seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
         monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
         results, received, calls = [], [], []
 
@@ -269,6 +271,7 @@ async def test_home_work_for_a_finished_assignment_starts_one_linked_assignment(
         if not reported:
             monkeypatch.setattr(home, '_start_supervisor', lambda authority: None)
         parent = (await _resume(env.viewer))['session_id']
+        seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
         results, received, calls = [], [], []
 
         async def model(event):
