@@ -27,6 +27,7 @@ from gateway.session_home_overview import snapshot
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import active_projects, resolve as resolve_manager, short_line
 from gateway.session_runtime_workers import tracked_write
+from gateway.session_subscriptions import THREAD_ROUTING_CLASS_DESCRIPTION, ThreadRoutingClass
 from hermes_cli.project_board import title as board_title, whole_line
 from persistence.authority.admissions import steer_replayed
 from persistence.authority.bindings import local_session_id
@@ -57,6 +58,7 @@ class Task(BaseModel):
         'A self-contained assignment with the goal, essential context, constraints, and success criteria.'))
     project: str = Field(default='', max_length=200, description=(
         'For project work, use home_project to contact its manager.'))
+    routing_class: ThreadRoutingClass | None = Field(default=None, description=THREAD_ROUTING_CLASS_DESCRIPTION)
 
 
 class Steer(BaseModel):
@@ -469,7 +471,8 @@ async def _dispatch(authority, parent, row, generation, principal, task):
         if existing is not None:
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': existing.status}
         title = validate_title(short_title(task.title))
-        child = await create_task_chat(authority, actor, request_id, project)
+        child = await create_task_chat(authority, actor, request_id, project, brief=task.brief,
+                                       routing_class=task.routing_class)
         if child.session_id != sid or child == parent:
             raise AuthorityRefusal('admission_conflict')
         _check_claim(authority, parent, row, generation)

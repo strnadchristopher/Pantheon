@@ -20,6 +20,7 @@ from gateway.session_coordinator_tools import (AGENT_TOOL, RECAP_INSTRUCTION, as
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import board_snapshot, get_project, is_project_manager, short_line
 from gateway.session_runtime_workers import tracked_write
+from gateway.session_subscriptions import THREAD_ROUTING_CLASS_DESCRIPTION, ThreadRoutingClass
 from hermes_cli import project_board as board
 from hermes_cli.sqlite_util import write_txn
 from persistence.authority.bindings import local_session_id
@@ -70,6 +71,7 @@ class Thread(ToolInput):
     brief: str = Field(min_length=1, max_length=24000)
     goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE)
     model: str | None = Field(default=None, max_length=200, description='Optional model ID or provider:model.')
+    routing_class: ThreadRoutingClass | None = Field(default=None, description=THREAD_ROUTING_CLASS_DESCRIPTION)
 
 
 class Send(ToolInput):
@@ -290,7 +292,8 @@ async def start_thread(authority, parent, row, generation, actor, pid, task, dig
             if existing is not None:
                 return _started(sid, cid, existing, await asyncio.to_thread(agent_name, authority, sid))
             project = await asyncio.to_thread(get_project, authority, pid)
-            child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model)
+            child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model,
+                                                    brief=task.brief, routing_class=task.routing_class)
             if not (await asyncio.to_thread(store.sessions.get, sid)).title:
                 available_title = await asyncio.to_thread(store.sessions.next_title_in_lineage, title)
                 await tracked_write(authority, partial(title_new_session, authority, child, available_title,
