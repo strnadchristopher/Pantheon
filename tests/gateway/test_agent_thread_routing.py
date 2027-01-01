@@ -337,6 +337,47 @@ def test_headless_turn_admission_refreshes_quota(tmp_path, monkeypatch, fork_con
         assert len(probes) == (0 if state == 'unverified-model' else 1)
 
 
+@pytest.mark.parametrize('first', ['create', 'turn'])
+@pytest.mark.parametrize('result', ['stale', 'no-reading'])
+def test_back_to_back_admissions_share_probe_cooldown(tmp_path, monkeypatch, fork_config, first, result):
+    seat = 'claude-2'
+    now = subscriptions.time.time()
+    probes = []
+    monkeypatch.setattr(subscriptions, 'time', SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(
+        verified_models={seat: [SONNET]},
+    ))
+    monkeypatch.setattr(subscriptions, 'pinned_runtime', lambda *a: pytest.fail('stale quota is ineligible'))
+
+    def quota(bound, observed):
+        probes.append(observed)
+        window = subscriptions._window(10, observed - 1)
+        return {'accounts': [] if result == 'no-reading' else [
+            {**subscriptions._row(seat, observed, window, window), 'extra_usage_enabled': False},
+        ]}
+
+    def admit(entry):
+        if entry == 'create':
+            subscriptions.summary(fork_config, wait=True, thread_policy=True)
+            with pytest.raises(AuthorityRefusal):
+                subscriptions.thread_subscription(fork_config, claude_model=SONNET, openai_model=subscriptions.SOL)
+        else:
+            with pytest.raises(subscriptions.ThreadSubscriptionUnavailable):
+                subscriptions.thread_runtime(seat, fork_config, SONNET, for_turn=True, refresh_quota=True)
+
+    monkeypatch.setattr(subscriptions, '_collect', quota)
+    with _profile_runtime_scope(tmp_path, hydrate_secrets=False):
+        admit(first)
+        # A managed worker has no in-process cache from the gateway.
+        monkeypatch.setattr(subscriptions, '_CACHE', {})
+        admit('turn' if first == 'create' else 'create')
+        admit(first)
+        assert len(probes) == 1
+        now += 31
+        admit(first)
+        assert len(probes) == 2
+
+
 @pytest.mark.asyncio
 async def test_stalled_admission_quota_does_not_hold_the_gateway_loop(tmp_path, monkeypatch, fork_config):
     from gateway import session_policy

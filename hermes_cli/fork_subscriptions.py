@@ -439,7 +439,10 @@ def _collect(bound, now):
         return {"enabled": True, "ttl_s": TTL, "accounts": [future.result() for future in futures]}
 
 
-def _refresh(bound, home, now, done):
+_THREAD_PROBE_COOLDOWN = 30
+
+
+def _refresh(bound, home, now, done, *, force=False):
     try:
         summary = _collect(bound, now)
         from hermes_cli.models import _store_cache_entry
@@ -448,9 +451,15 @@ def _refresh(bound, home, now, done):
         with _LOCK:
             _CACHE[home] = (bound, now, summary)
     finally:
-        with _LOCK:
-            _REFRESHING.pop(home, None)
-            done.set()
+        try:
+            if force:
+                from hermes_cli.models import _store_cache_entry
+                # A failed probe is throttled too, without changing the quota snapshot.
+                _store_cache_entry(_quota_cache_key(bound) + ':probe', {'at': time.time()})
+        finally:
+            with _LOCK:
+                _REFRESHING.pop(home, None)
+                done.set()
 
 
 def _cached(bound, home, now, *, wait, force=False):
@@ -460,8 +469,11 @@ def _cached(bound, home, now, *, wait, force=False):
             return cached[2]
         done = _REFRESHING.get(home)
         if done is None:
+            if force and _thread_probe_cooling(bound, now):
+                return None
             done = _REFRESHING[home] = Event()
-            spawn_context_thread(target=_refresh, args=(bound, home, now, done), name="fork-subscription-usage").start()
+            spawn_context_thread(target=_refresh, args=(bound, home, now, done), kwargs={'force': force},
+                                 name="fork-subscription-usage").start()
     if wait:
         done.wait(21)
         with _LOCK:
@@ -632,6 +644,13 @@ def thread_subscription(config: dict, *, claude_model: str, openai_model: str,
 
 def _quota_cache_key(bound):
     return 'fork-thread-quota:' + hashlib.sha256(repr(bound).encode()).hexdigest()
+
+
+def _thread_probe_cooling(bound, now):
+    from hermes_cli.models import _load_provider_models_cache
+    cached = _mapping(_load_provider_models_cache().get(_quota_cache_key(bound) + ':probe'))
+    at = cached.get('at')
+    return isinstance(at, (int, float)) and 0 <= now - at < _THREAD_PROBE_COOLDOWN
 
 
 def _thread_quota(bound):
