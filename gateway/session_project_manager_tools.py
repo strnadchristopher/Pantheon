@@ -39,7 +39,7 @@ _update = ContextVar('project_manager_update', default=False)
 
 _GUIDANCE = """You coordinate this one project. Answer quick questions in place. Start a new thread for each
 new piece of substantive work, even on a topic an old thread covered. Use project_send only for answers, corrections
-and follow-ups to work still in progress, and say which thread received them. Include the exact @session: link for
+and follow-ups to work still in progress, set its kind, and say which thread received them. Include the exact @session: link for
 each new or reused thread. Do not do the substantive work yourself or poll for progress. Board changes arrive automatically.
 When the user answers a waiting thread's question, use project_send to forward the answer and its context.
 Confirm in a few words or just react. If project_send says the thread has a structured prompt, link the
@@ -75,6 +75,7 @@ class Thread(ToolInput):
 class Send(ToolInput):
     session_id: str = Field(min_length=1, max_length=160)
     text: str = Field(min_length=1, max_length=24000)
+    kind: thread_reuse.Kind | None = Field(default=None, description=thread_reuse.KIND_HELP)
 
 
 class Board(ToolInput):
@@ -339,14 +340,15 @@ async def send(authority, parent, row, generation, request):
         sid = request.session_id.removeprefix('@session:')
         request_id = SEND_REQUEST_PREFIX + await asyncio.to_thread(
             thread_reuse.digest, authority_persistence(authority), row, sid, request.text)
-        return await send_to_thread(authority, parent, row, generation, actor, pid, sid, request.text, request_id)
+        return await send_to_thread(authority, parent, row, generation, actor, pid, sid, request.text, request_id,
+                                    request.kind or '')
 
 
-async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id):
+async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id, kind=''):
     """Hand a project thread the user's words from a coordinator's own viewer turn, which the caller has
     authorized: into the running turn, or as the next one. A thread that is finished or very long
     (``thread_reuse``) is left alone, and the words start a new thread."""
-    from gateway.session_busy_controls import correct_running
+    from gateway.session_queued_controls import send_or_steer, sent_status
     async with async_owner_scope(authority):
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
         if not card or not rpc._own(actor, card) or sid == parent.session_id:
@@ -361,44 +363,26 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
             existing = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                                session_id=sid, request_id=request_id)
             if existing:
-                return {'session_id': sid, 'status': existing.status}
-            decided = await asyncio.to_thread(thread_reuse.destination, store, request_id) or {}
-            if result := thread_reuse.taken(authority, decided):
-                return result
+                return {'session_id': sid, 'status': sent_status(existing)}
             check_claim(authority, parent, row, generation)
-            decide = partial(thread_reuse.decide, store, request_id)
-            join = partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id'])
-            moving = decided.get('to') == thread_reuse.NEW
-            target_generation = None if moving else authority.executing.get(sid)
-            if target_generation is not None:
-                if authority.sessions[sid].controls.first_waiting(target_generation):
-                    raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
-                await tracked_write(authority, partial(decide, thread_reuse.OLD))
-                try:
-                    result = await correct_running(authority, ref, target_generation, text)
-                except AuthorityRefusal as exc:
-                    if exc.reason != 'stale_generation':
-                        raise
-                else:
-                    if result.get('delivered') is not False:
-                        if result['status'] == 'queued':
-                            await tracked_write(authority, partial(decide, thread_reuse.OLD, result))
-                        await tracked_write(authority, join)
-                        return result
-            if not moving and current['status'] in {'todo', 'triage'}:
+            to = await asyncio.to_thread(thread_reuse.destination, store, request_id)
+            running = None if to == thread_reuse.NEW else authority.executing.get(sid)
+            if running is not None and authority.sessions[sid].controls.first_waiting(running):
+                raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
+            if running is None and to != thread_reuse.NEW and current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
-            # A turn that ended while this correction was on its way is still that thread's work.
-            if not moving and (decided or target_generation is not None
-                               or not await asyncio.to_thread(thread_reuse.spent, authority, current)):
-                await tracked_write(authority, partial(decide, thread_reuse.OLD))
-                await tracked_write(authority, join)  # before the turn: a finished request must not swallow it
-                receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
-                                                 resumes_hold=True)
-                if receipt.status in {'queued', 'started'}:
+            if to is None:
+                to = (thread_reuse.OLD if running is not None
+                      else await asyncio.to_thread(thread_reuse.settle, authority, current, kind))
+                to = await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
+            if to == thread_reuse.OLD:
+                # Before the words: a finished request must not swallow them.
+                await tracked_write(authority, partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id']))
+                status = await send_or_steer(authority, actor, Submission(request_id, ref, {'text': text}, 'queue'), running)
+                if running is None and status in {'queued', 'started'}:
                     await asyncio.to_thread(rpc._read, authority, rpc._change, current,
                                             dict(status='running', detail=None, completed_by=None, completed_seq=None))
-                return {'session_id': sid, 'status': receipt.status}
-            await tracked_write(authority, partial(decide, thread_reuse.NEW))
+                return {'session_id': sid, 'status': status}
         return await _follow_up(authority, parent, row, generation, actor, pid, current, text,
                                 request_id.rpartition(':')[2])
 
@@ -417,12 +401,11 @@ async def _reopen_to(authority, card, request_id):
     store = authority_persistence(authority)
     decided = await asyncio.to_thread(thread_reuse.destination, store, request_id)
     if decided:
-        return decided['to']
+        return decided
     if card['status'] != 'done':
         return None
-    spent = await asyncio.to_thread(thread_reuse.spent, authority, card)
-    to = thread_reuse.NEW if spent else thread_reuse.OLD
-    return (await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to)))['to']
+    to = await asyncio.to_thread(thread_reuse.verdict, authority, card, 'handoff')
+    return await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
 
 
 async def manage_board(authority, parent, row, generation, request):

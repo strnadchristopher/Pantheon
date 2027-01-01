@@ -76,7 +76,8 @@ def assign_agent(authority, session_id):
 MESSAGING_NOTE = (
     'You can message any agent in any project: desktop_project agents lists them, message writes to one. Do it '
     'unprompted to ask the owner of related work, flag a conflict or hand over a finding. Never ask the user to pass '
-    'a message on. Each message costs its recipient a turn, so send no status, thanks or FYI.')
+    'a message on. Set kind: question, blocker, result (they asked for it) and handoff (work for them) each start a '
+    'turn for the recipient; fyi, for anything else worth knowing, waits for their next turn. Send no thanks.')
 
 
 def agent_note(name):

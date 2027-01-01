@@ -261,9 +261,7 @@ async def durable_steer(connection, ref, params):
     ``submission_id`` before anything else, then handed to the running turn as ``prompt.steer_queued``
     hands over a queued row. A turn that cannot take it leaves it queued, so it runs next: once saved, a
     steer is never refused. An exact retry answers the same admission and steers nothing twice."""
-    from gateway.session_persistence import authority_persistence
-    from gateway.session_queued_controls import steer_own, steer_when_adopted
-    from persistence.authority.admissions import steer_replayed
+    from gateway.session_queued_controls import join_running
     authority, generation = connection.authority, params['execution_generation']
     queued = {key: params[key] for key in ('text', 'submission_id', 'voice_aside', 'attachments')
               if params.get(key) is not None}
@@ -271,13 +269,7 @@ async def durable_steer(connection, ref, params):
         raise AuthorityRefusal('invalid_params', field='attachments')
     receipt = await connection.submit(ref, {'session_id': ref.session_id, **queued, 'queued': True})
     admission_id = receipt['admission_id']
-    if receipt['status'] == 'queued' and authority._handle(ref).execution_generation == generation:
-        try:
-            await steer_own(connection, ref, admission_id)
-        except AuthorityRefusal:
-            steer_when_adopted(connection, ref, admission_id, generation)
-    row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=admission_id)
-    steered = row is not None and steer_replayed({'status': row.status, 'outcome': row.outcome})
+    steered = await join_running(connection, ref, admission_id, receipt['status'], generation)
     return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
             'authority_epoch': authority.epoch, 'admission_id': admission_id,
             'disposition': 'steered' if steered else 'next_turn',

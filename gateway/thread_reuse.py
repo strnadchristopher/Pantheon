@@ -3,6 +3,7 @@
 Every model call rereads the whole conversation, so a thread kept for topic after topic costs more with each one.
 This limits agents only. The person's own messages and board actions never ask."""
 import json
+from typing import Literal
 
 from gateway import agent_outbox, asks
 from gateway.project_board_archive import _work_waits
@@ -23,36 +24,33 @@ CALL_LIMIT = 100
 KEY = 'thread_reuse:v1:destinations'
 OLD, NEW = 'old', 'new'
 _KEPT = 500  # a handoff is only repeated within its own turn
-#: What a message may be and still reach a finished or very long thread. Anything else is new work.
-NOT_WORK = ('fyi', 'answer', 'blocker', 'report')
+#: Kinds (``session_agent_message``) that reach any thread. A ``correction`` needs work that is not finished; a
+#: ``handoff`` is new work, and so is a message whose sender named no kind.
+NEVER_WORK = frozenset({'question', 'blocker', 'result', 'fyi'})
+#: The kinds a coordinator's tool takes.
+Kind = Literal['result', 'correction', 'question', 'handoff']
+KIND_HELP = ('result: an answer it waits for. correction: a change to work it has not finished. question: you ask about '
+             'its work. handoff: new work.')
 
 
 def digest(store, row, target, text):
     """What names one handoff: the same words for *target* from the same turn, also once a restart continued it."""
-    return assignment_digest(original_id(store, row), target, text)
-
-
-def taken(authority, decided):
-    """The answer of a running turn that took this handoff. A restart may have lost the words, so they go again."""
-    result = decided.get('result')
-    return result if result and result['authority_epoch'] == authority.epoch else None
+    return assignment_digest(original_id(store, row['admission_id'], row['payload']), target, text)
 
 
 def destination(store, request_id):
-    """``{'to': OLD or NEW}`` for a handoff already decided, with ``result`` once a running turn took it; else None."""
+    """``OLD`` or ``NEW`` for a handoff already decided, else None."""
     return json.loads(store.state_meta.get(KEY) or '{}').get(request_id)
 
 
-def decide(store, request_id, to, result=None):
-    """Save where *request_id* goes. The first decision stands; *result* is what a repeated call answers."""
+def decide(store, request_id, to):
+    """Save where *request_id* goes and return it. The first decision stands."""
     def edit(held):
-        entry = held.setdefault(request_id, {'to': to})
-        if result is not None:
-            entry['result'] = result
+        decided = held.setdefault(request_id, to)
         for key in list(held)[:-_KEPT]:
             del held[key]
-        return entry
-    return agent_outbox._change(store, edit, KEY)
+        return decided
+    return agent_outbox.change(store, edit, KEY)
 
 
 def model_calls(authority, sid):
@@ -63,20 +61,37 @@ def model_calls(authority, sid):
     return sum(record.api_call_count for record in records if record)
 
 
-def spent(authority, card):
-    """Whether *card*'s thread takes no more work: it is finished, or idle and past the limit. Never while its own work
-    goes on: a turn or background job under way, a question waiting, or an open pull request taking review fixes."""
+def verdict(authority, card, kind):
+    """Where words of *kind* ('' when the sender named none) for *card*'s thread belong: ``OLD``, ``NEW``, or None when
+    only the sender can tell. A thread whose turn or background job is under way takes anything. One that is finished,
+    or idle and past the limit, takes no new work, also while a question waits or its pull request is open: those keep
+    only the words about them coming."""
     sid, store = card['session_id'], authority_persistence(authority)
-    ask = asks.open_for(store, sid)
+    if kind in NEVER_WORK or _work_waits(store.admissions.list(session_id=sid)):
+        return OLD
+    done = card['status'] == 'done'
+    if not done and (kind == 'correction' or will_wake(authority, sid) or model_calls(authority, sid) <= CALL_LIMIT):
+        return OLD
     # Every thread that stops without calling its work complete holds an ask that does not climb: nobody is asked.
-    if (card['status'] == 'needs_you' or _work_waits(store.admissions.list(session_id=sid)) or ask and asks.climbs(ask)
-            or card['pr'] and not project_pull_request.terminal_link(card['pr'])):
-        return False
-    return card['status'] == 'done' or not will_wake(authority, sid) and model_calls(authority, sid) > CALL_LIMIT
+    ask = asks.open_for(store, sid)
+    unfinished = (card['status'] == 'needs_you' or ask and asks.climbs(ask)
+                  or card['pr'] and not project_pull_request.terminal_link(card['pr']))
+    if unfinished and kind != 'handoff':
+        return OLD if kind == 'correction' else None
+    return NEW
+
+
+def settle(authority, card, kind):
+    """``verdict`` for a coordinator's tool, which is told to name the kind when it matters."""
+    to = verdict(authority, card, kind)
+    if to is None:
+        raise ValueError(f'Not sent. That thread is very long and has unfinished work. Send it again with kind. {KIND_HELP} '
+                         'A handoff starts a new thread.')
+    return to
 
 
 def loose(sid, finished):
-    """A Home assignment outside projects, which has no card, as ``spent`` reads one."""
+    """A Home assignment outside projects, which has no card, as ``verdict`` reads one."""
     return {'session_id': sid, 'status': 'done' if finished else 'running', 'pr': None}
 
 

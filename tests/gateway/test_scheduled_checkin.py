@@ -169,7 +169,7 @@ async def test_held_check_ins_stay_apart_from_the_agents_own_words_and_go_out_un
         async def model(event):
             env.heard.append((event.source.chat_id, event.text))
             if event.source.chat_id == env.main and 'Tell it' in event.text:
-                env.own = await message(env.main, env.thread, 'My own words', purpose='fyi')
+                env.own = await message(env.main, env.thread, 'My own words', kind='result')
             return finish()
         env.runner._handle_message = model
         await rpc(env.viewer, 'prompt.submit', session_id=env.main, input_id='go', text='Tell it')
@@ -212,7 +212,7 @@ def test_the_run_gets_the_tool_and_is_told_so(monkeypatch):
     assert REPORT_TOOLSET not in made[0]['enabled_toolsets'] and REPORT_TOOLSET in made[1]['enabled_toolsets']
     assert 'desktop_project' not in scheduler_prompt._build_job_prompt(job)
     assert 'desktop_project works here' in scheduler_prompt._build_job_prompt(marked)
-    assert set(REPORT_ACTIONS) == {'agents', 'message', 'ask', 'escalate', 'settle'}
+    assert set(REPORT_ACTIONS) == {'agents', 'message', 'ask', 'escalate', 'settle', 'stopped', 'release'}
 
 
 class _Model(BaseHTTPRequestHandler):

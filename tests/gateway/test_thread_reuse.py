@@ -1,16 +1,20 @@
 """New work from an agent lands in a new thread; a thread's own unfinished work, and the person, still reach the old one."""
 import asyncio
+import dataclasses
 from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from gateway import asks, project_board_sessions as sessions, session_home_dispatch as home
+from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
+from agent.interrupt_control import InterruptControlMixin
+from gateway import agent_outbox as outbox, asks, session_agent_message as messages, project_board_sessions as sessions, session_home_dispatch as home
 from gateway import session_project_manager_supervisor as supervisor, session_project_manager_tools as manager, thread_reuse
 from gateway.session_ancillary import physical_target
 from gateway.session_authority import SessionAuthority, admission_row
 from gateway.session_contract import SessionRef
+from gateway.session_restart_resume import latest_attempt
 from gateway.session_results import execution_result
 from hermes_cli import project_board
 from hermes_cli.sqlite_util import write_txn
@@ -21,6 +25,7 @@ from tests.gateway.test_agent_message import agent_thread, finish, message, use_
 from tests.gateway.test_home_dispatch import _stop, _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, synthetic_owner
+from tests.gateway.test_unviewed_completion_notes import _restart
 from tests.waiting import async_wait_until
 from tests.gateway.thread_routing_fixtures import seed_thread_subscription
 
@@ -91,6 +96,10 @@ async def manager_with_thread(tmp_path, monkeypatch):
                               received=received, calls_made=calls_made)
 
 
+class Agent(InterruptControlMixin):
+    _execution_thread_id = None
+
+
 def texts(ctx, sid):
     return [text for target, text in ctx.received if target == sid]
 
@@ -144,11 +153,15 @@ async def test_the_main_agents_message_to_a_finished_thread_starts_a_new_one(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('state,calls,reused', [
-    ('idle', 100, True), ('idle', 101, False),
-    ('asked', 900, True), ('needs_you', 900, True), ('open_pr', 900, True), ('background', 900, True),
+@pytest.mark.parametrize('state,calls,kind,reused', [
+    ('idle', 100, None, True), ('idle', 101, None, False), ('idle', 101, 'correction', True),
+    ('background', 900, 'handoff', True),
+    *((state, 900, kind, kind != 'handoff') for state in ('asked', 'needs_you', 'open_pr')
+      for kind in ('result', 'correction', 'handoff')),
+    *((state, 900, None, None) for state in ('asked', 'needs_you', 'open_pr')),
 ])
-async def test_a_long_thread_takes_only_its_own_unfinished_work(tmp_path, monkeypatch, state, calls, reused):
+async def test_a_long_thread_takes_only_its_own_unfinished_work(tmp_path, monkeypatch, state, calls, kind, reused):
+    """*reused* None: an unmarked message could be either, so the sender is asked rather than guessed for."""
     async with manager_with_thread(tmp_path, monkeypatch) as ctx:
         if state == 'open_pr':
             ctx.card(ctx.sid, status='pr_open', pr=OPEN_PR)
@@ -160,7 +173,10 @@ async def test_a_long_thread_takes_only_its_own_unfinished_work(tmp_path, monkey
         if state == 'background':
             ctx.env.authority.compute_owners = {ctx.sid}
         ctx.calls_made(ctx.sid, calls)
-        result = await ctx.tool('project_send', session_id=ctx.sid, text='Use the blue fixture.')
+        result = await ctx.tool('project_send', session_id=ctx.sid, text='Use the blue fixture.', **({'kind': kind} if kind else {}))
+        if reused is None:
+            assert 'kind' in result['error'] and len(texts(ctx, ctx.sid)) == 1
+            return
         assert (result['session_id'] == ctx.sid) is reused, result
         assert ('new_thread' in result) is not reused
         await ctx.settled(result['session_id'])
@@ -195,7 +211,7 @@ async def test_a_repeated_send_keeps_its_destination_when_the_old_card_reopens_i
                 monkeypatch.setattr(manager, 'check_claim', lambda *_: None)
                 again = {**row, 'admission_id': 'continuation',
                          'payload': {**row['payload'], 'restart_resume_v1': {'of': row['admission_id']}}}
-                assert real(store, again) == row['admission_id']
+                assert real(store, again['admission_id'], again['payload']) == row['admission_id']
                 row = again
             return await manager.send(*args, row, authority.executing[ctx.parent], request)
         result = await ctx.turn(send_twice)
@@ -209,57 +225,164 @@ async def test_a_repeated_send_keeps_its_destination_when_the_old_card_reopens_i
 async def test_a_running_turn_takes_a_correction_once_however_long_its_thread_is(tmp_path, monkeypatch):
     async with manager_with_thread(tmp_path, monkeypatch) as ctx:
         ctx.calls_made(ctx.sid, 900)
-        authority, inner, release = ctx.env.authority, ctx.env.runner._handle_message, asyncio.Event()
+        authority, inner = ctx.env.authority, ctx.env.runner._handle_message
+        release, adopted = asyncio.Event(), asyncio.Event()
 
         async def model(event):
             if event.source.chat_id == ctx.sid:
+                authority.adopt_agent(ctx.sid, authority.executing[ctx.sid], agent)
+                adopted.set()
                 await release.wait()
             return await inner(event)
         ctx.env.runner._handle_message = model
-        steered, steer_agent = [], authority.steer_agent
-
-        def steer(ref, generation, text, *args):
-            steered.append((ref.session_id, text))
-            return steer_agent(ref, generation, text, *args)
-        monkeypatch.setattr(authority, 'steer_agent', steer)
+        agent = Agent()
         try:
             await rpc(ctx.env.viewer, 'prompt.submit', session_id=ctx.sid, input_id='mine', text='Keep going.')
-            await async_wait_until(lambda: authority.executing.get(ctx.sid) is not None, what='the thread runs')
+            await asyncio.wait_for(adopted.wait(), 10)
             one, again = await ctx.tool('project_send', repeat=2, session_id=ctx.sid, text='Use the blue fixture.')
+            assert agent._pending_steer == 'Use the blue fixture.'
         finally:
             release.set()
         assert one['status'] == 'queued' and one == again and 'new_thread' not in one
-        assert steered == [(ctx.sid, 'Use the blue fixture.')]
         await ctx.settled(ctx.sid)
         assert {sid for sid, _ in ctx.received} == {ctx.sid}
 
 
 @pytest.mark.asyncio
-async def test_an_agents_message_hands_no_new_work_to_a_finished_thread(tmp_path, monkeypatch):
+@pytest.mark.parametrize('coordinator', ['manager', 'home'])
+@pytest.mark.parametrize('read', [True, False])
+async def test_a_correction_replayed_after_a_restart_is_never_delivered_twice(tmp_path, monkeypatch, coordinator, read):
+    """The gateway died after the running turn was handed the words and before the coordinator saved its tool result."""
     async with project_gateway(tmp_path, monkeypatch) as env:
         use_owner(env, monkeypatch)
-        (first, _), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
-        with sessions.database(env.authority) as db, write_txn(db):
-            project_board.update(db, project_board.get(db, env.pid, 'screen'), status='done')
-        results, heard = [], []
+        monkeypatch.setattr(home, 'host_owner_subject', lambda: env.owner.subject)
+        monkeypatch.setattr(home, '_start_supervisor', lambda authority: None)
+        monkeypatch.setattr(home, '_check_claim', lambda *_: None)
+        monkeypatch.setattr(manager, 'check_claim', lambda *_: None)
+        parent = (await (resolve(env) if coordinator == 'manager' else _resume(env.viewer)))['session_id']
+        sid, _ = agent_thread(env, 'voice')
+        agent, running, heard = Agent(), asyncio.Event(), []
 
         async def model(event):
-            if event.source.chat_id == first:
-                for purpose in ('', 'chore', *thread_reuse.NOT_WORK):
-                    results.append(await message(first, bo, f'Words {purpose}', purpose=purpose))
-            else:
+            if event.source.chat_id == sid:
+                env.authority.adopt_agent(sid, env.authority.executing[sid], agent)
+                running.set()
+                await asyncio.Event().wait()
+            return finish()
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='ask', text='Tell it')
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=parent), what='the coordinator turn')
+        turn = admission_row(env.store.admissions.list(session_id=parent, pending_only=False)[-1])
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='work', text='Work')
+        await asyncio.wait_for(running.wait(), 10)
+        work, = env.store.admissions.list(session_id=sid)
+        task = {'principal': env.owner.subject, 'request_id': work.request_id, 'title': 'Work', 'phase': 'started'}
+
+        async def correct(authority, row):
+            args = authority, SessionRef(authority.profile_id, parent), row, None
+            if coordinator == 'home':
+                return await home._steer_assignment(*args, env.owner.subject, sid, task, 'Use the blue one.', 'correction')
+            actor = messages.SessionActor(env.owner.subject, authority.profile_id,
+                                          manager._CAPABILITIES | {'session:control'}, 'test')
+            digest = thread_reuse.digest(authority.persistence, row, sid, 'Use the blue one.')
+            return await manager.send_to_thread(*args, actor, env.pid, sid, 'Use the blue one.',
+                                                manager.SEND_REQUEST_PREFIX + digest, 'correction')
+        assert (await correct(env.authority, turn))['status'] == 'queued'
+        assert 'Use the blue one.' in str(agent._pending_steer)
+        if read:
+            rows = [{'role': 'tool', 'content': 'Looked.'}]
+            apply_pending_steer_to_tool_results(agent, rows, 1)
+            seed_messages(env.store, sid, rows[-1])
+
+        runner, authority = await _restart(tmp_path, monkeypatch, env.authority)
+
+        async def later(event):
+            heard.append((event.source.chat_id, event.text))
+            return finish()
+        runner._handle_message = later
+        again = {**turn, 'admission_id': 'continuation',
+                 'payload': {**turn['payload'], 'restart_resume_v1': {'of': turn['admission_id']}}}
+        try:
+            one, two = await correct(authority, again), await correct(authority, again)
+            assert one['status'] == two['status'] == 'queued' and 'new_thread' not in one
+            rows = [row for row in authority.persistence.admissions.list(session_id=sid, pending_only=False)
+                    if row.request_id.startswith(('home-steer:', manager.SEND_REQUEST_PREFIX))]
+            assert [(row.status, row.outcome) for row in rows] == [('terminal', 'steered') if read else ('queued', None)]
+            if coordinator == 'home':
+                followed, _ = home._read_task(authority.persistence, sid, {**task, 'request_id': rows[0].request_id})
+                # The interrupted turn read the words, so the turn continuing it holds the outcome.
+                carrier = authority.persistence.admissions.get(admission_id=work.admission_id)
+                continued, _ = latest_attempt(authority.persistence, carrier)
+                assert followed.admission_id == (continued if read else rows[0]).admission_id
+        finally:
+            if watch := getattr(authority, '_agent_message_watch', None):
+                watch.cancel()
+
+
+@pytest.mark.asyncio
+async def test_an_agents_message_hands_no_new_work_to_a_finished_thread(tmp_path, monkeypatch):
+    """Only a handoff, or a message that says no kind, is new work. Writing back to whoever wrote is no exception."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        (first, ada), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        kept, results, heard, back = ('question', 'blocker', 'result', 'fyi'), {}, [], []
+
+        def finished(cid, status='done'):
+            with sessions.database(env.authority) as db, write_txn(db):
+                project_board.update(db, project_board.get(db, env.pid, cid), status=status)
+
+        async def model(event):
+            sid = event.source.chat_id
+            if sid == first and event.text == 'Start':
+                finished('screen')
+                for kind in (None, 'handoff', 'correction', *kept):
+                    results[kind] = await message(first, bo, f'Words {kind}', kind=kind)
+            elif sid == second and not back:
+                await async_wait_until(lambda: not env.store.admissions.list(session_id=first), what='the sender ends')
+                finished('voice')
+                back.append(await message(second, ada, 'Now also build the other page.'))
+                back.append(await message(second, ada, 'It is port 9.', kind='result'))
+            elif sid == second:
                 heard.append(event.text)
             return finish()
         env.runner._handle_message = model
         await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Start')
-        await async_wait_until(lambda: len(results) == 6, what='every message')
-        refused, unknown, *kept = results
-        assert not refused['success'] and 'needs a new thread' in refused['error']
-        assert f'@session:{second}' in refused['error'] and 'purpose' in refused['error']
-        assert not unknown['success']
-        assert all(item['success'] for item in kept), kept
-        await async_wait_until(lambda: all(f'Words {kind}' in ' '.join(heard) for kind in thread_reuse.NOT_WORK),
-                               what='the notes arrive')
+        await async_wait_until(lambda: len(results) == 7 and len(back) == 2, what='every message')
+        for kind in (None, 'handoff', 'correction'):
+            assert not results[kind]['success'] and 'needs a new thread' in results[kind]['error'], kind
+        assert f'@session:{second}' in results[None]['error'] and 'kind' in results[None]['error']
+        assert all(results[kind]['success'] for kind in kept), results
+        assert results['fyi']['status'] == 'held', 'an FYI passes and wakes nobody, by the one field'
+        assert not back[0]['success'] and back[1]['success'], back
+
+
+@pytest.mark.asyncio
+async def test_a_message_repeated_by_the_turn_that_continues_its_sender_is_sent_once(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        (first, _), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        calling, turns, sent = messages.calling, [], []
+
+        async def continued(*args, **kwargs):
+            turn, *rest = await calling(*args, **kwargs)
+            turns.append(turn)
+            if len(turns) > 1:
+                turn = dataclasses.replace(turn, admission_id='continuation', payload={
+                    **turn.payload, 'restart_resume_v1': {'of': turn.admission_id}})
+            return (turn, *rest)
+        monkeypatch.setattr(messages, 'calling', continued)
+
+        async def model(event):
+            if event.source.chat_id == first:
+                for _ in range(2):
+                    sent.append(await message(first, bo, 'Which port?', kind='question'))
+            return finish()
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Start')
+        await async_wait_until(lambda: len(sent) == 2, what='both sends')
+        assert sent[0]['success'] and sent[1]['note'] == 'Already sent in this turn.', sent
+        assert len(env.store.admissions.list(session_id=second, pending_only=False)) == 1
+        assert outbox.entries(env.store) == []
 
 
 @pytest.mark.asyncio

@@ -1,14 +1,14 @@
 ---
-title: "Project Board — Coordinate threads and manage a Pantheon project board from the Project Manager or main agent"
+title: "Project Board — Use when managing a project board"
 sidebar_label: "Project Board"
-description: "Coordinate threads and manage a Pantheon project board from the Project Manager or main agent"
+description: "Use when managing a project board"
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by website/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. */}
 
 # Project Board
 
-Coordinate threads and manage a Pantheon project board from the Project Manager or main agent.
+Use when managing a project board. Coordinates its threads.
 
 ## Skill metadata
 
@@ -64,7 +64,7 @@ Let the gateway report finished and blocked work. Combine related outcomes in on
 
 ## Talk to other agents
 
-Every agent (threads, Project Managers, the main agent and its assignments outside projects) can message any other directly, in any project. `desktop_project agents` lists who is working, on what, and whether they are mid-turn; pass a project as `name` to see only that one, finished threads included. `desktop_project message` writes to one by name or session ID.
+Every agent (threads, Project Managers, the main agent and its assignments outside projects) can message any other directly, in any project. `desktop_project agents` lists who is working, on what, and whether they are mid-turn; pass a project as `name` to see only that one, finished threads included. `desktop_project message` writes to one by name or session ID. A finished thread, or an idle and very long one, takes no new work this way: start a new thread that links to it. Questions, blockers, results and FYIs still reach it when `kind` says so; an unmarked message counts as new work.
 
 Do it unprompted when it saves work or a mistake: ask the owner of related work, flag a conflict, hand over a finding. Put everything the recipient needs in the one message, and say what you want back. Never ask the user to carry a message.
 

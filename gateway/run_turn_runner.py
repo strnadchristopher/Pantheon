@@ -682,6 +682,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     notes = [*notes, guidance]
                 if guidance := job_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
                     notes = [*notes, guidance]
+        if self._approval_owner is not None:
+            from gateway.session_agent_message import turn_notes
+            notes = [*notes, *turn_notes(*self._approval_owner[:2])]
         arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn,
                          spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
