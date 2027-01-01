@@ -16,6 +16,10 @@ The sender marks the ``kind``. ``WAKING`` kinds start a turn. An ``fyi`` never d
 recipient's next turn, whatever starts it, carries it in its new user message (``waiting_notes``). An unmarked
 message wakes: a question that waits unseen stalls work, while an FYI that wakes costs one turn.
 
+New work is not put into a finished or very long thread (``thread_reuse``): a ``handoff``, or an unmarked message, is
+refused and its sender told how to start a new one. Every other kind still arrives. Words already saved for a thread
+are delivered even if it finishes meanwhile.
+
 A message is never refused for its timing. One that cannot be admitted now (a restart, a paused recipient) is
 saved in ``agent_outbox`` and sent by ``start``'s loop, also by the next gateway.
 
@@ -49,7 +53,7 @@ import time
 from typing import NamedTuple
 
 from agent.subagents import registry as subagents
-from gateway import agent_outbox as outbox, agent_stops as stops, asks
+from gateway import agent_outbox as outbox, agent_stops as stops, asks, thread_reuse
 from gateway.agent_identity import agent_name, main_agent_name
 from gateway.conclave import NOTICE_HEADER, NOTICE_PRODUCER, agent_notice
 from gateway.owner_identity import host_owner_subject, same_owner
@@ -85,7 +89,7 @@ RETRY_SECONDS = 30
 STOP_WAIT = 3600  # how long a manager has to act on a stop; also the least time between two wakes about one pair
 FYI = 'fyi'
 ANSWER = 'result'
-WAKING = ('question', 'blocker', 'result', 'handoff')
+WAKING = ('question', 'blocker', 'result', 'correction', 'handoff')
 DEFAULT_KIND = 'question'
 FYI_TURN_COUNT, FYI_TURN_CHARS = 20, 24000  # what one turn takes along; the rest waits for the one after
 READ_WAIT = 120
@@ -483,6 +487,21 @@ def _already(store, actor, target, request_id):
     return found.status if found is not None else None
 
 
+def _start_new(agents, me, recipient):
+    """What the sender of refused work does instead."""
+    lead = next((agent for agent in agents if agent.project_id == recipient.project_id
+                 and agent.role == ('manager' if recipient.project_id else 'main')), None)
+    if me.role == 'main':
+        how = 'Start it with home_project' if recipient.project_id else 'Start it with home_dispatch'
+    elif lead is not None and (me.role, me.project_id) == (lead.role, lead.project_id):
+        how = 'Start it with project_thread'
+    else:
+        how = f'Ask {lead.name if lead else "the main agent"} to start it'
+    return (f'Not sent. {recipient.name}\'s thread is finished or very long, so new work needs a new thread. {how}, and '
+            f'link @session:{recipient.session_id} in the brief. If this is not new work, send it again with its kind: '
+            'question, blocker, result, fyi, or correction for work it has not finished.')
+
+
 async def deliver(authority, session_id, to, text, child=None, kind=None, ask=None):
     store = authority_persistence(authority)
     unmarked, kind = not (kind or ask), kind or (ANSWER if ask else DEFAULT_KIND)
@@ -535,6 +554,10 @@ async def deliver(authority, session_id, to, text, child=None, kind=None, ask=No
         request_id = request(target['session_id'] or f'manager:{recipient.project_id}')
         if before := await asyncio.to_thread(_already, store, actor, target, request_id):
             return result(before, note='Already sent in this turn.')
+        if recipient.role == 'thread' and not subagent_id and recipient.session_id != me.session_id and await asyncio.to_thread(
+                thread_reuse.verdict, authority, recipient.card or thread_reuse.loose(recipient.session_id, recipient.finished),
+                '' if unmarked else kind) != thread_reuse.OLD:
+            raise ValueError(_start_new(agents, me, recipient))  # a refusal's detail is too short for the way out
         entry = {'id': request_id, 'sender': sender, 'described': described, 'text': text, 'to': target,
                  'at': time.time(), 'due': 0, 'why': '', 'kind': kind}
         if kind == FYI:
@@ -1028,7 +1051,7 @@ def _entry(authority, agent):
 
 async def directory(authority, session_id, project='', child=None):
     """Every agent the caller can message, its own project first. Finished threads are listed, last, only when
-    ``project`` names one; they always take a message."""
+    ``project`` names one; they take a message that is not new work."""
     async with async_owner_scope(authority):
         _, _, agents, me, _ = await (_child_calling(authority, child) if child else calling(authority, session_id, sending=True))
         wanted = project.strip().casefold()

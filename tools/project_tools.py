@@ -278,8 +278,9 @@ PROJECT_SCHEMA = {
         "agents: who else is working, on what, in which project (name: one project, finished threads included). "
         "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
         "project) to ask about their work, flag a conflict or hand over a finding; "
-        "any answer arrives later as its own turn, so do not wait. Set kind: question, blocker, result or handoff "
-        "starts a turn for them, fyi waits for their next one. "
+        "any answer arrives later as its own turn, so do not wait. Set kind: question, blocker, result, correction (to work "
+        "they have not finished) or handoff (new work, not for a finished or very long thread) starts a turn for them, "
+        "fyi waits for their next one. "
         "ask: you are blocked on one specific question, or a task (kind) you are certain no agent can do; it goes "
         "to your manager first, never for finished work or a review. escalate: hand up an ask you were given. "
         "settle: an ask is already done or no longer needed. "
@@ -293,7 +294,7 @@ PROJECT_SCHEMA = {
                                 "ask", "escalate", "settle", "stopped", "release"]},
             "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
             "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
-            "kind": {"type": "string", "enum": ["question", "task", "blocker", "result", "handoff", "fyi"],
+            "kind": {"type": "string", "enum": ["question", "task", "blocker", "result", "correction", "handoff", "fyi"],
                      "description": "ask: question or task. message: any but task."},
             "why": {"type": "string", "description": "ask: why no agent can settle it."},
             "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},

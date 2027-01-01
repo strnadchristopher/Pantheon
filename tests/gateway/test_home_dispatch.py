@@ -219,6 +219,7 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             await release.wait()
             if not fails:
                 authority.adopt_agent(sid, authority.executing[sid], task_agent)
+                await async_wait_until(lambda: getattr(task_agent, '_pending_steer', None), what='the correction reaches the agent')
                 messages = [{'role': 'tool', 'content': 'The sample is ready.'}]
                 apply_pending_steer_to_tool_results(task_agent, messages, 1)
                 assert messages[-1]['role'] == 'user' and messages[-1]['display_kind'] == 'steer'
@@ -274,8 +275,8 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             await rpc(viewer, 'prompt.submit', session_id=parent, input_id='steer', text=steer_text)
             await async_wait_until(lambda: corrections, what='Home steers the active assignment')
             assert corrections[0]['status'] == 'queued'
-            assert corrections[0]['execution_generation'] == admission.generation
-            assert len(store.admissions.list(session_id=sid, pending_only=False)) == 1
+            # Its own durable row, which the running turn takes once it has an agent.
+            assert [row.status for row in store.admissions.list(session_id=sid, pending_only=False)] == ['started', 'queued']
 
         phases = ['started', 'finished']
         if fails:

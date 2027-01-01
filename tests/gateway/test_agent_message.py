@@ -161,7 +161,9 @@ async def test_an_fyi_wakes_nobody_and_rides_the_next_turn_once_in_order(tmp_pat
         await async_wait_until(lambda: len(notes) == 2 and not env.store.admissions.list(session_id=second), what='the next')
         assert notes[0] == notes[1] and notes[1].index('Tell One') < notes[1].index('Tell Two')
         assert ada in notes[1] and 'not from the user' in notes[1]
-        # An unmarked message wakes, and nothing read is read again.
+        # An unmarked message wakes a thread that is not finished, and nothing read is read again.
+        with sessions.database(env.authority) as db, write_txn(db):
+            project_board.update(db, project_board.get(db, env.pid, 'screen'), status='needs_you')
         await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='c', text='Ask')
         await async_wait_until(lambda: len(notes) == 3 and not env.store.admissions.list(session_id=second), what='woken')
         assert 'Tell' not in notes[2] and notes[2].count('Ask One') == notes[2].count('Ask Two') == 1
@@ -244,7 +246,7 @@ async def test_a_loop_stops_until_its_manager_decides_also_after_a_restart(tmp_p
             if sid == first and event.text == 'Decide':
                 said['party'] = await tool(sid, action='release', ask=stop)
             elif sid == first and event.text == 'Go on':
-                said['again'] = await message(sid, bo, 'Fresh')
+                said['again'] = await message(sid, bo, 'Fresh', kind='question')
             elif sid == boss:
                 said['listed'] = await tool(sid, action='stopped')
                 said['read'] = await tool(sid, action='stopped', ask=stop)
@@ -605,7 +607,7 @@ async def test_every_agent_reaches_every_other_in_any_project(tmp_path, monkeypa
         far, bo = agent_thread(SimpleNamespace(**{**vars(env), 'pid': other}), 'screen')
         with sessions.database(env.authority) as db:
             chief, other_chief = (projects_db.get_project(db, pid).manager_name for pid in (env.pid, other))
-            with write_txn(db):  # a finished thread still takes a message
+            with write_txn(db):  # a finished thread still takes a question
                 project_board.update(db, project_board.get(db, other, 'screen'), status='done')
         plan = {near: [chief, bo, far, other_chief], boss: [ada, other_chief, bo], home: [ada, boss, far]}
         sent, seen = {}, []
@@ -613,7 +615,7 @@ async def test_every_agent_reaches_every_other_in_any_project(tmp_path, monkeypa
         async def model(event):
             sid = event.source.chat_id
             if event.text == 'Start':
-                sent[sid] = [await message(sid, name, f'Hello {index}') for index, name in enumerate(plan[sid])]
+                sent[sid] = [await message(sid, name, f'Hello {index}', kind='question') for index, name in enumerate(plan[sid])]
             else:
                 seen.append((sid, persisted_user_metadata_for_event(event)['agent_message']['session_id'],
                              cli_turn(event.message_id)['api_text']))
