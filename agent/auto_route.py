@@ -117,6 +117,13 @@ _THREAD_ROUTINE = re.compile(
     r'(?:off[- ]by[- ]one|wrong default|missing import|wrong field name|single[- ]file)\b)', re.IGNORECASE | re.MULTILINE)
 _THREAD_WORK = re.compile(r'^[ \t]*(?:[-*][ \t]+|\d+[.)][ \t]+)?(?:implement|build|ship|investigate|'
                           r'refactor|rewrite|deploy|migrate|design|redesign)\b[ \t]+\S', re.IGNORECASE | re.MULTILINE)
+_THREAD_FOLLOWUP_WORK = re.compile(
+    r'(?:^|[.!?;:]\s*|\b(?:and|then|also|next|finally)\s+)'
+    r'(?=[ \t]*(?:[-*][ \t]+|\d+[.)][ \t]+)?(?:then\s+|also\s+)?'
+    r'((?:add|implement|build|ship|change|update|fix|patch|rewrite|refactor|remove|replace|deploy|migrate|design|'
+    r'create|introduce|modify|extend|wire|enable|disable|integrate|write|delete|rename|correct)\s+[^\n.!?;]+))',
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def assess_thread(brief: str) -> tuple[str, str]:
@@ -133,8 +140,9 @@ def assess_thread(brief: str) -> tuple[str, str]:
         return 'hard', 'Complex work or implementation'
     # A QA bullet near the end of a large assignment isn't its main task.
     goal = _THREAD_GOAL.search(brief)
-    opening = '\n'.join(line for line in brief.splitlines()[:6] if line.strip())
-    if _THREAD_ROUTINE.search(goal[1] if goal else opening):
+    if any(not _THREAD_ROUTINE.match(action[1]) for action in _THREAD_FOLLOWUP_WORK.finditer(brief)):
+        return 'hard', 'Complex work or implementation'
+    if _THREAD_ROUTINE.match(goal[1] if goal else brief.lstrip()):
         return 'quick', 'Scoped check, lookup or mechanical edit'
     return 'hard', 'Scope unclear; defaulted to Opus'
 
