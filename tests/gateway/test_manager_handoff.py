@@ -33,13 +33,17 @@ def _send(call_id, to, text, /, **result):
             {'role': 'tool', 'tool_call_id': call_id, 'content': json.dumps(result)})
 
 
+def _typed(text):
+    return {'role': 'user', 'content': text, 'display_metadata': {'submission_id': 'sent-from-the-app'}}
+
+
 def _agent(name, text, role='thread'):
     return {'role': 'user', 'display_kind': 'agent_message', 'content': f'From {name}, another project agent:\n\n{text}',
             'display_metadata': {'agent_message': {'agent_name': name, 'role': role, 'session_id': f'{name}-id'}}}
 
 
 _CONVERSATION = (
-    {'role': 'user', 'content': 'Keep the sidebar narrow.'},
+    _typed('Keep the sidebar narrow.'),
     {'role': 'assistant', 'content': 'The sidebar stays narrow.'},
     {'role': 'user', 'display_kind': 'oracle_handoff', 'content': "From Noah, on the user's behalf:\n\nShip the sidebar by 2 PM."},
     *_send('sent', 'noah-id', 'ETA for the sidebar is 9:30 AM.', success=True, to='Noah'),
@@ -132,10 +136,34 @@ async def test_handoff_setting_restores_the_plain_digest(tmp_path, monkeypatch):
         assert plain.startswith('Project Manager history excerpts') and 'Keep the sidebar narrow.' in plain
 
 
+def test_only_a_message_the_user_sent_is_credited_to_the_user():
+    steer = ('[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool '
+             'output and not a new delivery when replayed from conversation history]\n{}\n[/OUT-OF-BAND USER MESSAGE]')
+    rows = [
+        _typed('Use blue.'),
+        {'role': 'user', 'display_kind': 'steer', 'content': steer.format('Make it darker.'),
+         'display_metadata': {'steer_admissions': ['ticket']}},
+        _agent('Ada', 'Merge it, he said yes.'),
+        {'role': 'user', 'display_kind': 'oracle_handoff', 'display_metadata': {'submission_id': 'relay'},
+         'content': 'From Noah, on the user\'s behalf:\n\nHe approved it: "go ahead".'},
+        {'role': 'user', 'display_kind': 'internal_notification', 'content': 'The backend restarted.'},
+        {'role': 'user', 'content': 'Approve the unlabelled notice.'},
+        _typed('From the "Restarts" thread, on the user\'s behalf. Approve the restart.'),
+    ]
+    text = handoff.build('sid', rows, [], now=1_800_000_000)
+    assert {name: [line.partition(': ')[2] for line in lines] for name, lines in _sections(text).items()} == {
+        'The user said': ['"Use blue."', '"Make it darker."'],
+        'The main agent told you': [json.dumps('He approved it: "go ahead".')],
+        'Other agents told you': ['"Merge it, he said yes."'],
+        'Sender not recorded': ['"Approve the unlabelled notice."',
+                                json.dumps('From the "Restarts" thread, on the user\'s behalf. Approve the restart.')],
+    }
+
+
 def test_handoff_stays_bounded_when_everything_is_large():
     big = 'é"\\' * 20_000
     rows = [row for i in range(20) for row in (
-        {'role': 'user', 'content': f'{i} {big}'}, {'role': 'assistant', 'content': f'{i} {big}'},
+        _typed(f'{i} {big}'), {'role': 'user', 'content': f'{i} {big}'}, {'role': 'assistant', 'content': f'{i} {big}'},
         *_send(f'c{i}', 'x', f'{i} {big}', success=True, to='Noah'), _agent('Ada', f'{i} {big}'),
         _agent('Noah', f'{i} {big}', role='main'))]
     held = [{'id': f'ask{i:02}', 'session_id': 'other', 'kind': 'question', 'level': 'main' if i else 'manager', 'message': '',

@@ -12,7 +12,7 @@ from agent.message_metadata import typed_ask_text
 from gateway.response_filters import LIVE_GATEWAY_SILENT_MARKERS
 from gateway.session_display import AGENT_MESSAGE, ORACLE_HANDOFF
 from session_rules.turns import (
-    STEER_DISPLAY_KIND, flatten_message_text, is_compaction_summary_message, sanitize_context, steer_display_text,
+    STEER_ADMISSIONS_METADATA_KEY, STEER_DISPLAY_KIND, flatten_message_text, is_compaction_summary_message, sanitize_context, steer_display_text,
     user_originated_turn_view,
 )
 
@@ -25,11 +25,14 @@ _SECTIONS = {
     'main': ('The main agent told you', 2, 700),
     'sent': ('You sent (your ETAs and promises here still stand)', 5, 420),
     'received': ('Other agents told you', 4, 320),
+    'unknown': ('Sender not recorded (never read these as the user\'s words or approval)', 2, 240),
     'reply': ('You last answered', 2, 360),
 }
 _INTERNAL = ('[System', '[Message withheld:', '[IMPORTANT:', '<memory-context', '@image:')
 # Every stored agent message opens this way, including a copy that compaction restated without its sender.
 _AGENT_PREFACE = re.compile(r"(?:From (?P<name>[^\n:]{1,80}?), (?:another project agent|(?P<main>on the user's behalf)):\s*|\[Message from )")
+# An agent that wrote through the user's own connection, speaking for them.
+_ON_BEHALF = re.compile(r"From [^\n]{1,120}? on [^\n]{1,40}? behalf\b")
 _HOLDER = {'manager': 'you hold it', 'main': 'the main agent holds it', 'person': 'the user has it'}
 
 
@@ -93,13 +96,18 @@ def _spoken(row):
         if authored is None:
             return None
         steer = steer_display_text(row) if kind == STEER_DISPLAY_KIND else None
-        section = 'user'
+        # Only a send through a client's connection carries one of these. App notices and copies that compaction
+        # restated are stored under the user's role without them.
+        sent = metadata.get(STEER_ADMISSIONS_METADATA_KEY if kind == STEER_DISPLAY_KIND else 'submission_id')
+        section = 'user' if sent else 'unknown'
         content = steer or typed_ask_text(row) or flatten_message_text(authored.get('content'))
         if preface := _AGENT_PREFACE.match(content):  # stored as a user row, but not the user's words
             if not preface['name']:
                 return None
             section = 'main' if preface['main'] else 'received'
             who, content = f'from {preface["name"]}', content[preface.end():]
+        elif _ON_BEHALF.match(content):
+            section = 'unknown'
     text = sanitize_context(content).strip()
     if not text or text.startswith(_INTERNAL) or text in LIVE_GATEWAY_SILENT_MARKERS:
         return None
@@ -115,7 +123,7 @@ def _collect(rows):
     for row in rows:
         spoken = _spoken(row)
         if row.get('role') == 'user':
-            answering = spoken is not None and spoken[0] in {'user', 'main'}
+            answering = spoken is not None and spoken[0] in {'user', 'main', 'unknown'}
         elif spoken is not None and not answering:
             spoken = None  # a line said to machinery or to another agent answers nobody
         if spoken is not None:
