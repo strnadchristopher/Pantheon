@@ -213,7 +213,7 @@ async def test_a_report_turn_holds_only_the_agent_tool_and_no_way_to_act_for_the
         env.authority._schedule(SessionRef(env.authority.profile_id, main))
         await async_wait_until(lambda: len(refused) == 8, what='every refusal')
         assert all(not item['success'] and 'own message' in item['error'] for item in refused.values()), refused
-        assert set(REPORT_ACTIONS) == {'agents', 'message', 'ask', 'escalate', 'settle'}
+        assert set(REPORT_ACTIONS) == {'agents', 'message', 'ask', 'escalate', 'settle', 'stopped', 'release'}
         # The ordinary tool is back once the turn is over.
         assert registry.get_entry('desktop_project').handler is project_tools.handle_project
 

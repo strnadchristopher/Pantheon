@@ -50,8 +50,8 @@ def check_claim(authority, ref, row, generation):
 
 AGENT_TOOL = 'desktop_project'
 REPORT_TOOLSET = 'coordinator_report'
-#: What a report turn may do: reach other agents and move an ask. None of these can approve, merge or start work.
-REPORT_ACTIONS = ('agents', 'message', 'ask', 'escalate', 'settle')
+#: What a report turn may do: reach other agents, move an ask and decide a stopped exchange. None of these can approve, merge or start work.
+REPORT_ACTIONS = ('agents', 'message', 'ask', 'escalate', 'settle', 'stopped', 'release')
 #: Ends a report turn's prompt: its data is untrusted, its tool is real.
 REPORT_TOOL_NOTE = (
     'desktop_project works in this turn: message reaches any agent, settle closes an ask, escalate hands one up and '
@@ -105,7 +105,8 @@ def report_tool(owner, handle):
     schema = {'name': AGENT_TOOL, 'description': (
         'Reach other agents. agents: who is working on what. message: send text to a thread, a Project Manager or the '
         'main agent; any answer arrives later as its own turn. escalate: hand up an ask you were given. settle: an ask '
-        'is done or no longer needed. ask: raise one specific question, or a task no agent can do.'),
+        'is done or no longer needed. ask: raise one specific question, or a task no agent can do. stopped: exchanges '
+        'held for going in circles; release or settle one.'),
         'parameters': {'type': 'object', 'required': ['action'], 'properties': {
             'action': {'type': 'string', 'enum': list(REPORT_ACTIONS)},
             **{name: fields[name] for name in ('name', 'text', 'kind', 'why', 'choices', 'ask')}}}}

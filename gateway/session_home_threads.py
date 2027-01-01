@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import datetime, timedelta
@@ -13,6 +14,7 @@ from agent.compaction_config import parse_config_int
 from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_cache_clock import event_from_json
+from gateway import asks, session_manager_handoff
 from gateway.response_filters import LIVE_GATEWAY_SILENT_MARKERS, MACHINERY_DISPLAY_KINDS
 from gateway.session_authorities import active_authority
 from gateway.session_home import is_home
@@ -22,12 +24,14 @@ from gateway.session_project_manager import NOTE_PRODUCER, is_project_manager, s
 from gateway.session_runtime_workers import tracked_write
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.config_defaults import DEFAULT_CONFIG
-from persistence.conversation.messages import ConversationRequest, NewMessage
+from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence.core.errors import MUTATION_GUARD_REFUSALS, STORE_FAILURES
+from process_identity import holder_namespace_token
 from session_rules.turns import (
     HOME_HISTORY_DIGEST, STEER_DISPLAY_KIND, describe_skill_invocation, flatten_message_text, is_compaction_summary_message,
     sanitize_context, steer_display_text, user_originated_turn_view,
 )
+from utils import is_truthy_value
 
 _DIGEST_BYTES = 4096
 # A cold resume misses the prompt cache, so its whole replay is sent at full price. Any history worth more
@@ -303,13 +307,23 @@ def _replay(history, project_manager, job_chat=False):
     return history if len(rows) == len(history) and all(a is b for a, b in zip(rows, history)) else rows
 
 
+def _manager_handoff(store, session_id, project_id, last_row, now, tz):
+    # Archived rows too, so an older promise outlives several cutovers.
+    rows = [row.as_wire_row() for row in store.messages.read_transcript(session_id, TranscriptRead(
+        view=TranscriptView.DISPLAY, latest=True, limit=session_manager_handoff.ROWS, tool_preview_chars=4000))
+            if row.id <= last_row]
+    held = [ask for ask in asks.listed(store) if ask['project_id'] == project_id]
+    return session_manager_handoff.build(session_id, rows, held, now=now, tz=tz)
+
+
 def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=None, tz=None,
-                    token_budget=0, project_manager=False, job_chat=False):
+                    token_budget=0, project_manager=None, job_chat=False, manager_handoff=True):
     """Called inside the owning turn lease. Reuse compaction's atomic archive and recall contract."""
     now = time.time() if now is None else now
     if not _should_compact(store, session_id, history, gap, now, daily_hour, tz, token_budget):
         return False
-    holder = 'home-thread:' + uuid4().hex
+    # With the pid, the next process takes over at once if this one dies here, not when the lock expires.
+    holder = f'pid={os.getpid()}{holder_namespace_token()}:home-thread:{uuid4().hex}'
     if not store.coordination.try_acquire_compression_lock(session_id=session_id, holder=holder):
         # The summarizer owns this boundary. Admit the turn again once it has released it.
         raise TranscriptReadError(session_id)
@@ -324,8 +338,11 @@ def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=Non
         current = _replay(current, project_manager, job_chat)
         if not _should_compact(store, session_id, current, gap, now, daily_hour, tz, token_budget):
             return False
-        digest = _digest(session_id, current, label='Project Manager' if project_manager else 'Job chat' if job_chat else 'Home',
-                         allow_empty=bool(token_budget))
+        if project_manager and manager_handoff:
+            digest = _manager_handoff(store, session_id, project_manager, watermark.last_active, now, tz)
+        else:
+            digest = _digest(session_id, current, label='Project Manager' if project_manager else 'Job chat' if job_chat else 'Home',
+                             allow_empty=bool(token_budget))
         if not digest:
             return False
         if token_budget and estimate_messages_tokens_rough([{'role': 'assistant', 'content': digest}]) > token_budget:
@@ -352,7 +369,7 @@ async def prepare_home_history(runner, entry, history, config=None):
     if authority is None or not history:
         return history
     store = authority_persistence(authority)
-    project_manager = bool(await asyncio.to_thread(is_project_manager, store, entry.session_id))
+    project_manager = await asyncio.to_thread(is_project_manager, store, entry.session_id)  # its project id
     job_chat = not project_manager and await asyncio.to_thread(job_of, store, entry.session_id) is not None
     if not project_manager and not job_chat and not await asyncio.to_thread(is_home, store, entry.session_id):
         return history
@@ -370,8 +387,11 @@ async def prepare_home_history(runner, entry, history, config=None):
     configured = settings.get('home_thread_idle_seconds') if isinstance(settings, dict) else None
     gap = max(0, parse_config_int(configured, default))
     daily_hour = _daily_hour(settings)
+    manager_handoff = is_truthy_value(
+        settings.get('project_manager_handoff') if isinstance(settings, dict) else None,
+        default=DEFAULT_CONFIG['sessions']['project_manager_handoff'])
     tz = None
-    if daily_hour is not None:
+    if daily_hour is not None or project_manager:
         from hermes_time import get_timezone
         tz = await asyncio.to_thread(get_timezone)
 
@@ -389,6 +409,7 @@ async def prepare_home_history(runner, entry, history, config=None):
     try:
         return await tracked_write(authority, partial(
             compact_if_cold, store, entry.session_id, history, gap, daily_hour=daily_hour, tz=tz,
-            token_budget=token_budget, project_manager=project_manager, job_chat=job_chat), publish)
+            token_budget=token_budget, project_manager=project_manager, job_chat=job_chat,
+            manager_handoff=manager_handoff), publish)
     except (*STORE_FAILURES, *MUTATION_GUARD_REFUSALS) as exc:
         raise TranscriptReadError(entry.session_id) from exc

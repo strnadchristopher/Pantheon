@@ -244,7 +244,7 @@ def run_worker_turns(agent, frame, history):
     with worker_turn_scope(frame):
         # The agent consumes explicit one-turn attributes, not the ContextVar: arm them exactly as
         # the in-process runner does (voice route marker + surface note on the user message).
-        arm_surface_turn(agent)
+        arm_surface_turn(agent, json.loads(frame['policy'].get('request_json') or '{}').get('turn_notes_v1') or ())
         return _run_worker_turns(agent, frame, history)
 
 

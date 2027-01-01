@@ -39,7 +39,8 @@ def admit_audience(params):
     return {INPUT: CONCLAVE} if audience == CONCLAVE else {}
 
 
-def _agent_notice(payload):
+def agent_notice(payload):
+    """Whether the gateway's own notice about agents' messages opened this turn."""
     from gateway.session_completion_notes import _producer
     descriptor = payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
     return _producer(descriptor.get('identity')) == NOTICE_PRODUCER
@@ -47,7 +48,7 @@ def _agent_notice(payload):
 
 def audience_of(payload):
     """The view an admitted input and its turn belong to."""
-    return (CONCLAVE if payload.get(INPUT) == CONCLAVE or payload.get(_AGENT_INPUT) or _agent_notice(payload)
+    return (CONCLAVE if payload.get(INPUT) == CONCLAVE or payload.get(_AGENT_INPUT) or agent_notice(payload)
             else MAIN)
 
 

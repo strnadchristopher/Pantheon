@@ -36,7 +36,8 @@ def run(authority, session_id, run_job, job, **kwargs):
             if action == 'agents':
                 return json.dumps(messages.find(authority, session_id, args.get('name')))
             if action == 'message':
-                return json.dumps(messages.send(authority, session_id, args.get('name'), args.get('text')))
+                return json.dumps(messages.send(authority, session_id, args.get('name'), args.get('text'),
+                                                kind=args.get('kind')))
             return json.dumps(ask_flow.act(authority, session_id, args))
         except (OSError, ValueError) as exc:
             return json.dumps({'success': False, 'error': str(exc)})
