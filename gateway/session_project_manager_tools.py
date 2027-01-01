@@ -9,7 +9,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests
+from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests, thread_reuse
 from gateway.agent_identity import MESSAGING_NOTE, agent_name, main_agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
@@ -37,10 +37,10 @@ SEND_REQUEST_PREFIX = 'project-send:'
 _input = ContextVar('project_manager_input', default=None)
 _update = ContextVar('project_manager_update', default=False)
 
-_GUIDANCE = """You coordinate this one project. Answer quick questions in place. Start a thread for each
-independent piece of substantive work. Route follow-ups to the thread already working in that area and
-say which thread received them. Include the exact @session: link for each new or reused thread. Do not
-do the substantive work yourself or poll for progress. Board changes arrive automatically.
+_GUIDANCE = """You coordinate this one project. Answer quick questions in place. Start a new thread for each
+new piece of substantive work, even on a topic an old thread covered. Use project_send only for answers, corrections
+and follow-ups to work still in progress, and say which thread received them. Include the exact @session: link for
+each new or reused thread. Do not do the substantive work yourself or poll for progress. Board changes arrive automatically.
 When the user answers a waiting thread's question, use project_send to forward the answer and its context.
 Confirm in a few words or just react. If project_send says the thread has a structured prompt, link the
 thread and ask the user to answer there.
@@ -226,7 +226,8 @@ def tool_scope(ctx, owner, policy):
         return
     tools = [
         _tool('project_thread', 'Start independent work in this project and return its session link.', Thread, thread),
-        _tool('project_send', 'Deliver a user answer or follow-up to a thread in this project.', Send, send),
+        _tool('project_send', 'Deliver an answer, correction or follow-up to work in progress in a thread. A finished or '
+              'very long thread is not reused: the text starts a new thread, whose link is returned.', Send, send),
         _tool('project_board', 'Read or update the kanban for this project.', Board, manage_board),
         _tool('project_notes', 'Read or replace this project’s standing notes and preferences.', Notes, manage_notes),
     ]
@@ -266,12 +267,18 @@ def _started(sid, cid, admission, agent):
 
 
 async def thread(authority, parent, row, generation, task):
+    async with async_owner_scope(authority):
+        pid, actor = await _authorize(authority, parent, row, generation)
+        digest = assignment_digest(row['admission_id'], pid, task.brief)
+        return await start_thread(authority, parent, row, generation, actor, pid, task, digest)
+
+
+async def start_thread(authority, parent, row, generation, actor, pid, task, digest):
+    """Start *task* in its own thread, once per *digest*, for a coordinator's turn the caller has authorized."""
     from gateway.session_assist import _frozen_route, project_block
     from gateway.session_local_title import title_new_session, validate_title
     store = authority_persistence(authority)
     async with async_owner_scope(authority):
-        pid, actor = await _authorize(authority, parent, row, generation)
-        digest = assignment_digest(row['admission_id'], pid, task.brief)
         request_id = THREAD_REQUEST_PREFIX + digest
         sid = local_session_id(authority.profile_id, actor.subject, request_id)
         cid = board.ASSIGNED_CARD + digest
@@ -336,12 +343,20 @@ async def send(authority, parent, row, generation, request):
 
 async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id):
     """Hand a project thread the user's words from a coordinator's own viewer turn, which the caller has
-    authorized: into the running turn, or as the next one."""
+    authorized: into the running turn, or as the next one. A thread that is finished or very long
+    (``thread_reuse``) is left alone, and the words start a new thread."""
     from gateway.session_busy_controls import correct_running
     async with async_owner_scope(authority):
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
         if not card or not rpc._own(actor, card) or sid == parent.session_id:
             raise AuthorityRefusal('not_found', detail='Choose a thread from this project.')
+        digest = request_id.rpartition(':')[2]
+        follow_up = THREAD_REQUEST_PREFIX + digest
+        if await asyncio.to_thread(authority_persistence(authority).admissions.find, principal_id=actor.subject,
+                                   session_id=local_session_id(authority.profile_id, actor.subject, follow_up),
+                                   request_id=follow_up):
+            # A repeated call answers as the first did, whatever became of the earlier thread since.
+            return await _follow_up(authority, parent, row, generation, actor, pid, card, text, digest)
         ref = SessionRef(authority.profile_id, sid)
         authority.authorize(actor, ref, 'session:control')
         store = authority_persistence(authority)
@@ -370,13 +385,25 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                         return result
             if current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
-            await tracked_write(authority, join)  # before the turn: a finished request must not swallow it
-            receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
-                                             resumes_hold=True)
-            if receipt.status in {'queued', 'started'}:
-                await asyncio.to_thread(rpc._read, authority, rpc._change, current,
-                                        dict(status='running', detail=None, completed_by=None, completed_seq=None))
-            return {'session_id': sid, 'status': receipt.status}
+            # A turn that ended while this correction was on its way is still that thread's work.
+            if target_generation is not None or not await asyncio.to_thread(thread_reuse.spent, authority, current):
+                await tracked_write(authority, join)  # before the turn: a finished request must not swallow it
+                receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
+                                                 resumes_hold=True)
+                if receipt.status in {'queued', 'started'}:
+                    await asyncio.to_thread(rpc._read, authority, rpc._change, current,
+                                            dict(status='running', detail=None, completed_by=None, completed_seq=None))
+                return {'session_id': sid, 'status': receipt.status}
+        return await _follow_up(authority, parent, row, generation, actor, pid, current, text, digest)
+
+
+async def _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, title=''):
+    """Start *text* as new work that links to *card*'s thread, which is left as it is."""
+    # Not validated again: the pointer may carry a brief at the length limit past it.
+    task = Thread.model_construct(title=title or board.title(text.rpartition("on the user's behalf:")[2]),
+                                  goal=card['goal'] or '', brief=f'{text}\n\n{thread_reuse.earlier(card)}', model=None)
+    started = await start_thread(authority, parent, row, generation, actor, pid, task, digest)
+    return {**started, **thread_reuse.moved(card)}
 
 
 async def manage_board(authority, parent, row, generation, request):
@@ -403,6 +430,13 @@ async def manage_board(authority, parent, row, generation, request):
         action = {'start': 'retry' if card['status'] == 'needs_you' else 'triage',
                   'done': 'complete'}.get(request.action, request.action)
         check_claim(authority, parent, row, generation)
+        # Start and retry resume a card's own unfinished work. Reopening a finished one is new work.
+        if (action == 'reopen' and card['status'] == 'done' and card['session_id'] and rpc._own(actor, card)
+                and await asyncio.to_thread(thread_reuse.spent, authority, card)):
+            text = (f'Finished work needs another pass.\n\n{request.body}\n\nThe original task, for reference:\n\n'
+                    f'{card["body"]}')
+            digest = assignment_digest(row['admission_id'], request.card, text)
+            return await _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, card['title'])
         return await rpc._locked_act(caller, BoardActParams(project_id=pid, id=request.card,
                                                            revision=card['revision'], action=action))
 

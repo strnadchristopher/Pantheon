@@ -110,7 +110,9 @@ For handoff and reporting conventions, use the project-board skill's Main agent 
 _STEER_GUIDANCE = ("When the user asks to change how an active assignment is proceeding, use home_steer with its "
                    "session ID and the user's correction. A queued response means the running turn accepted the "
                    "message for delivery. If refused, tell the user briefly and link the session. When the user addresses "
-                   "one project thread directly, home_steer reaches it too, running or idle.")
+                   "one project thread directly, home_steer reaches it too, running or idle. New work goes to "
+                   "home_project, even on a topic an old thread covered; home_steer to a finished or very long thread "
+                   "starts a new one and returns its link.")
 _ATTENTION_GUIDANCE = ("The user's attention list (approvals, questions, ready pull requests, finished work) is in "
                        "home_attention. When the user asks you to approve, answer, merge or clear rows, list them, "
                        "then act on exactly the rows they named; never merge a pull request whose checks are not passing.")
