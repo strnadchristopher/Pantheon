@@ -28,25 +28,38 @@ async def test_a_coordinators_brief_picks_the_model_of_its_new_thread(tmp_path, 
         seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
         monkeypatch.setattr(type(env.authority), '_schedule', env.schedule)
         launches = {}
+        cases = [
+            ('Routine', ROUTINE, {}, (SONNET, 'quick', 'Inferred:')),
+            ('Design', HARD, {}, (OPUS, 'design', 'Inferred:')),
+            ('Declared routine', 'Add a supplied link to the release notes.',
+             {'routing_class': 'routine'}, (SONNET, 'quick', 'Declared routine')),
+            ('Declared hard', ROUTINE + ' Report the outcome.',
+             {'routing_class': 'hard'}, (OPUS, 'hard', 'Declared hard')),
+            ('Declared design', 'Create a new settings layout.',
+             {'routing_class': 'design'}, (OPUS, 'design', 'Declared design')),
+        ]
+        if coordinator == 'manager':
+            cases.append(('Explicit model', 'Refresh the release note link.',
+                          {'routing_class': 'routine', 'model': OPUS}, (OPUS, None, 'Manager picked')))
 
         async def model(event):
             if event.source.chat_id == parent:
-                for title, brief in (('Routine', ROUTINE), ('Hard', HARD)):
-                    args = {'title': title, 'brief': brief}
+                for title, brief, routing, _ in cases:
+                    args = {'title': title, 'brief': brief, **routing}
                     launches[title] = await (
                         asyncio.to_thread(tool_call, env, event, 'project_thread', args) if coordinator == 'manager'
                         else asyncio.to_thread(_tool, env.authority, env.runner, event, args))
             return finish()
         env.runner._handle_message = model
         await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='go', text='Start both')
-        await async_wait_until(lambda: len(launches) == 2 and not any(
+        await async_wait_until(lambda: len(launches) == len(cases) and not any(
             env.store.admissions.list(session_id=sid) for sid in (parent, *(one.get('session_id', parent) for one in launches.values()))),
             what='every turn')
 
-        def chosen(title):
+        for title, _, _, (model_id, tier, reason) in cases:
             assert 'session_id' in launches[title], launches
             sid = launches[title]['session_id']
             pinned = json.loads(env.store.bindings.receipt(sid).policy['config_json'])['model']['default']
-            return pinned, session_assist_db.get(env.store.scope.profile_dir, sid)['tier']
-        assert chosen('Routine') == (SONNET, 'quick')
-        assert chosen('Hard') == (OPUS, 'design')
+            recorded = session_assist_db.get(env.store.scope.profile_dir, sid)
+            assert (pinned, recorded['tier']) == (model_id, tier)
+            assert recorded['reason'].startswith(reason)
