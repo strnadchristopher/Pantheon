@@ -453,10 +453,10 @@ def _refresh(bound, home, now, done):
             done.set()
 
 
-def _cached(bound, home, now, *, wait):
+def _cached(bound, home, now, *, wait, force=False):
     with _LOCK:
         cached = _CACHE.get(home)
-        if cached and cached[0] == bound and 0 <= now - cached[1] < TTL:
+        if not force and cached and cached[0] == bound and 0 <= now - cached[1] < TTL:
             return cached[2]
         done = _REFRESHING.get(home)
         if done is None:
@@ -651,8 +651,16 @@ class ThreadSubscriptionUnavailable(AuthorityRefusal):
         return f'{self.reason}: {self.detail}'
 
 
+def _thread_quota_needs_refresh(data, candidates):
+    eligible_ids = {CODEX if route == OPENAI_ROUTE else route for route in candidates}
+    rows = [row for row in data['accounts'] if row['id'] in eligible_ids]
+    return not rows or any(
+        row[name]['status'] == 'stale' for row in rows for name in ('five_hour', 'weekly')
+    )
+
+
 def thread_runtime(provider: str | None, config: dict, model: str, *, for_turn: bool,
-                   exclude=(), fixed_login=False) -> dict:
+                   exclude=(), fixed_login=False, refresh_quota=False) -> dict:
     """Keep the selected login if eligible; move only to a verified login with the same model."""
     original = provider
     bound = bindings(config)
@@ -660,17 +668,17 @@ def thread_runtime(provider: str | None, config: dict, model: str, *, for_turn: 
         raise ThreadSubscriptionUnavailable('Agent-started threads require a subscription route.')
     if for_turn:
         data = _thread_quota(bound)
-        if not data['accounts'] and not exclude:
-            # Headless admission cannot rely on the quota UI. Reuse its bounded
-            # refresh, but never accept the stale summary it may return on timeout.
-            _cached(bound, Path(get_hermes_home()).resolve(), time.time(), wait=True)
-            data = _thread_quota(bound)
         snapshot = _cached_catalog(bound, refresh=False, non_blocking=True)
         compatible = (provider,) if fixed_login or provider == OPENAI_ROUTE else CLAUDE_SEATS
         candidates = _thread_candidates(snapshot, (route for route in compatible if route not in exclude),
                                         lambda _: model) if snapshot is not None else {}
         # The already-saved model is exact: do not silently change its context variant on retry.
         candidates = {key: value for key, value in candidates.items() if value == model}
+        if refresh_quota and not exclude and candidates and _thread_quota_needs_refresh(data, candidates):
+            # Only an off-loop admission opts into this wait; metadata lookups and in-turn
+            # failover stay cache-only. A window can reset before the cached envelope expires.
+            _cached(bound, Path(get_hermes_home()).resolve(), time.time(), wait=True, force=True)
+            data = _thread_quota(bound)  # Never use the old allowance returned on timeout.
         now = time.time()
         selected = (provider if provider in candidates and rank_thread_accounts(data, {provider: model}, now=now)
                     else rank_thread_accounts(data, candidates, now=now))

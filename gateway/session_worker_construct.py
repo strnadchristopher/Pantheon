@@ -153,7 +153,7 @@ def _dict_list(value):
     return value is None or (isinstance(value, list) and all(isinstance(e, dict) for e in value))
 
 
-def route_runtime(policy, frozen, model, key, *, fallback=True):
+def route_runtime(policy, frozen, model, key, *, fallback=True, refresh_quota=False):
     """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
     credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
     control asking which route the session itself runs). The one resolver an in-process turn
@@ -168,6 +168,7 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     from hermes_cli.seat_capability import seat_for, switch_note
     if THREAD_ROUTE in frozen:
         return thread_runtime(provider, frozen, model, for_turn=fallback,
+                              refresh_quota=refresh_quota,
                               fixed_login=thread_login_fixed(frozen, provider, model)), None
     # The gateway is the seat authority on every turn (resume, a config default, phone, messaging, a
     # worker): a seat known not to run the model is never used; the turn runs on one that can.
@@ -223,7 +224,7 @@ def worker_route(policy, construct):
     frozen, model = policy.effective()
     if 'fallback_model' in construct:
         frozen = {**frozen, 'fallback_providers': construct['fallback_model'] or [], 'fallback_model': None}
-    runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
+    runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'], refresh_quota=True)
     if fallback_entry is not None:
         return {}
     from hermes_cli.fork_subscriptions import ROUTES

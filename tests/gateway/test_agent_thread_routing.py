@@ -1,6 +1,8 @@
 """Delegated thread routing at the canonical session creation boundary."""
+import asyncio
 from dataclasses import replace
 import json
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +20,9 @@ from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
 from tests.gateway import test_fork_subscriptions
 from tests.gateway.test_fork_subscriptions import quota_snapshot
-from tests.gateway.test_project_manager import project_gateway
+from tests.gateway.test_project_manager import project_gateway, rpc
 from tests.gateway.test_shared_home import synthetic_owner
+from tests.waiting import async_wait_until
 
 fork_config = test_fork_subscriptions.fork_config
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
@@ -220,7 +223,7 @@ def test_explicit_thread_login_never_switches(monkeypatch, fork_config):
 
 
 @pytest.mark.parametrize('entry', ['gateway', 'worker'])
-@pytest.mark.parametrize('state', ['missing', 'expired', 'paid-overage', 'unverified-model'])
+@pytest.mark.parametrize('state', ['missing', 'expired', 'window-reset', 'reset-overage', 'paid-overage', 'unverified-model'])
 def test_headless_turn_admission_refreshes_quota(tmp_path, monkeypatch, fork_config, entry, state):
     from gateway import session_policy
     from hermes_cli import models, runtime_provider
@@ -232,6 +235,8 @@ def test_headless_turn_admission_refreshes_quota(tmp_path, monkeypatch, fork_con
               THREAD_ROUTE: {'provider': seat, 'model': SONNET}}
     policy = SimpleNamespace(request_json='{}', effective=lambda *_: (frozen, SONNET))
     bound = subscriptions.bindings(frozen)
+    now = subscriptions.time.time()
+    monkeypatch.setattr(subscriptions, 'time', SimpleNamespace(time=lambda: now))
     window = subscriptions._window(10)
     probes = []
 
@@ -240,7 +245,7 @@ def test_headless_turn_admission_refreshes_quota(tmp_path, monkeypatch, fork_con
         assert get_hermes_home() == tmp_path
         probes.append(now)
         return {'accounts': [{**subscriptions._row(seat, now, window, window),
-                              'extra_usage_enabled': state == 'paid-overage'}]}
+                              'extra_usage_enabled': state in ('paid-overage', 'reset-overage')}]}
 
     def no_paid_fallback(*args, **kwargs):
         pytest.fail('delegated turn must not run the paid fallback')
@@ -259,18 +264,72 @@ def test_headless_turn_admission_refreshes_quota(tmp_path, monkeypatch, fork_con
     def admit():
         if entry == 'worker':
             return worker_route(policy, {'api_key': None, 'fallback_model': frozen['fallback_providers']})
-        return _resolve_policy_agent_runtime(SimpleNamespace(), policy)[1]
+        return _resolve_policy_agent_runtime(SimpleNamespace(), policy, refresh_quota=True)[1]
 
     with _profile_runtime_scope(tmp_path, hydrate_secrets=False):
         if state == 'expired':
-            then = subscriptions.time.time() - subscriptions.TTL - 1
+            then = now - subscriptions.TTL - 1
             models._store_cache_entry(subscriptions._quota_cache_key(bound), {'at': then, 'quota': {
                 'accounts': [subscriptions._row(seat, then, window, window)],
             }})
-        if state in ('paid-overage', 'unverified-model'):
+        if state in ('window-reset', 'reset-overage'):
+            then = now - 10
+            data = {'accounts': [{**subscriptions._row(seat, then, subscriptions._window(10, now - 1), window),
+                                  'extra_usage_enabled': False}]}
+            models._store_cache_entry(subscriptions._quota_cache_key(bound), {'at': then, 'quota': data})
+            monkeypatch.setitem(subscriptions._CACHE, tmp_path, (bound, then, data))
+        if state in ('paid-overage', 'reset-overage', 'unverified-model'):
             with pytest.raises(subscriptions.ThreadSubscriptionUnavailable):
                 admit()
         else:
             assert admit()['requested_provider'] == seat
             assert admit()['requested_provider'] == seat  # second turn, no new quota request
-        assert len(probes) == 1
+        assert len(probes) == (0 if state == 'unverified-model' else 1)
+
+
+@pytest.mark.asyncio
+async def test_stalled_admission_quota_does_not_hold_the_gateway_loop(tmp_path, monkeypatch, fork_config):
+    from gateway import session_policy
+    from hermes_constants import get_hermes_home
+
+    seat = 'claude-2'
+    frozen = {**fork_config, 'model': {'provider': seat, 'default': SONNET},
+              THREAD_ROUTE: {'provider': seat, 'model': SONNET}}
+    policy = SimpleNamespace(request_json='{}', effective=lambda *_: (frozen, SONNET))
+    started, release = Event(), Event()
+
+    def quota(bound, now):
+        assert get_hermes_home() == tmp_path
+        started.set()
+        if not release.wait(6):
+            return {'accounts': []}
+        window = subscriptions._window(10)
+        return {'accounts': [{**subscriptions._row(seat, now, window, window),
+                              'extra_usage_enabled': False}]}
+
+    monkeypatch.setattr(session_policy, 'route_launch_key', lambda *_: None)
+    monkeypatch.setattr(subscriptions, '_collect', quota)
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(
+        verified_models={seat: [SONNET]},
+    ))
+    monkeypatch.setattr(subscriptions, 'pinned_runtime', lambda route, *_: {
+        'provider': subscriptions.DIRECTSDK, 'requested_provider': route,
+    })
+
+    async with project_gateway(tmp_path, monkeypatch) as gw:
+        with _profile_runtime_scope(tmp_path, hydrate_secrets=False):
+            pending = asyncio.create_task(asyncio.to_thread(
+                _resolve_policy_agent_runtime, gw.runner, policy, refresh_quota=True,
+            ))
+            try:
+                await async_wait_until(started.is_set, timeout=3, what='quota probe to stall')
+                # On-loop lookups (compression and context metadata) use the shared resolver too.
+                with pytest.raises(subscriptions.ThreadSubscriptionUnavailable):
+                    _resolve_policy_agent_runtime(gw.runner, policy, record_notice=False)
+                result = await asyncio.wait_for(rpc(gw.viewer, 'projects.board.list', project_id=gw.pid), 3)
+                assert result == {'cards': []}
+                assert not pending.done()
+            finally:
+                release.set()
+                model, runtime = await pending
+            assert (model, runtime['requested_provider']) == (SONNET, seat)
