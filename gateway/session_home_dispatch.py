@@ -338,20 +338,23 @@ async def steer(authority, parent, row, generation, request):
         if sid == parent.session_id:
             raise AuthorityRefusal('not_found', detail='Choose an active assignment from Home.')
         from gateway import project_board_rpc as board_rpc
-        task = (await asyncio.to_thread(_active, store)).get(sid)
-        if await asyncio.to_thread(board_rpc._read, authority, _thread_project, sid) is None:
-            task = task or await asyncio.to_thread(_past_task, store, sid)
-            if task is not None and same_owner(principal, task['principal']):
+        pid = await asyncio.to_thread(board_rpc._read, authority, _thread_project, sid)
+        task = ((await asyncio.to_thread(_active, store)).get(sid)
+                or await asyncio.to_thread(_past_task, store, sid, in_project=pid is not None))
+        if task is not None and not same_owner(principal, task['principal']):
+            task = None
+        if pid is None:
+            if task is not None:
                 return await _steer_assignment(authority, parent, row, generation, principal, sid, task, request.text,
                                                request.kind or '')
         return await _steer_project_thread(authority, parent, row, generation, principal, sid, request.text,
-                                           request.kind or '', own=task is not None)
+                                           request.kind or '', task)
 
 
-def _past_task(store, sid):
-    """An assignment outside projects whose outcome was reported, which the ledger no longer holds."""
+def _past_task(store, sid, *, in_project=False):
+    """An assignment whose outcome was reported, which the ledger no longer holds."""
     saved = store.sessions.get(sid)
-    if saved is None or saved.archived or saved.project_id:
+    if saved is None or saved.archived or saved.project_id and not in_project:
         return None
     first = next((item for item in store.admissions.list(session_id=sid, pending_only=False)
                   if item.request_id.startswith(_TASK_REQUEST)), None)
@@ -367,48 +370,52 @@ async def _steer_assignment(authority, parent, row, generation, principal, sid, 
     actor = SessionActor(principal, authority.profile_id, _CAPABILITIES | {'session:control'}, 'home-steer')
     authority.authorize(actor, ref, 'session:control')
     request_id = 'home-steer:' + await asyncio.to_thread(thread_reuse.digest, store, row, sid, text)
-    earlier = thread_reuse.loose(sid, True)
     async with authority.sessions[sid].claim_gate:
         existing = await asyncio.to_thread(store.admissions.find, principal_id=principal, session_id=sid,
                                            request_id=request_id)
         if existing is not None:
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': sent_status(existing)}
         _check_claim(authority, parent, row, generation)
-        to, running = await asyncio.to_thread(thread_reuse.destination, store, request_id), None
-        if to != thread_reuse.NEW:
-            target, _ = await asyncio.to_thread(_read_task, store, sid, task)
-            running = authority.executing.get(sid)
+        to = await asyncio.to_thread(thread_reuse.destination, store, request_id)
+        target, _ = await asyncio.to_thread(_read_task, store, sid, task)
+        earlier, saved = thread_reuse.loose(sid, target is not None and target.status == 'terminal'), to is not None
+        if not saved:
+            to = await asyncio.to_thread(thread_reuse.settle, authority, earlier, kind)
+        running = authority.executing.get(sid)
+        if to == thread_reuse.OLD:
             if sid in authority.pending_stops or running is None and (target is None or target.status != 'terminal'):
                 raise AuthorityRefusal('steer_unavailable', detail='The assignment has not started, or is stopping.')
-        if to is None:
-            to = (thread_reuse.OLD if running is not None
-                  else await asyncio.to_thread(thread_reuse.settle, authority, earlier, kind))
+        if not saved:
             to = await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
         if to == thread_reuse.OLD:
-            # Home hears how the turn that has these words ends. Beside a running one the assignment stays followed
-            # by its old request until they are saved.
-            track = partial(_track, authority, store, sid, principal, request_id, task['title'])
-            if running is None:
-                await track()
+            await _track(authority, store, sid, principal, request_id, task['title'],
+                         before=task['request_id'] if running is not None else None)
             status = await send_or_steer(authority, actor, Submission(request_id, ref, {'text': text}, 'queue'), running)
-            if running is not None:
-                await track()
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': status}
+    return await _follow_up(authority, parent, row, generation, principal, text, '', earlier)
+
+
+async def _follow_up(authority, parent, row, generation, principal, text, project, card):
+    """Start *text* as a new assignment of Home's that links to *card*'s thread, which is left as it is."""
     # Not validated again: the pointer may carry a brief at the length limit past it.
-    follow_up = Task.model_construct(title=board_title(text), project='', brief=f'{text}\n\n{thread_reuse.earlier(earlier)}')
-    started = await _dispatch(authority, parent, row, generation, principal, follow_up)
-    return {**started, **thread_reuse.moved(earlier)}
+    task = Task.model_construct(title=board_title(text), project=project, brief=f'{text}\n\n{thread_reuse.earlier(card)}')
+    return {**await _dispatch(authority, parent, row, generation, principal, task), **thread_reuse.moved(card)}
 
 
-async def _track(authority, store, sid, principal, request_id, title):
+async def _track(authority, store, sid, principal, request_id, title, before=None):
+    """Follow *request_id* in *sid*, so Home hears how the turn that has its words ends. Called before it is admitted, so
+    no crash leaves it unfollowed. *before*: the running request to follow instead if it never was."""
     active = await asyncio.to_thread(_active, store)
-    active[sid] = {'principal': principal, 'request_id': request_id, 'title': title, 'phase': 'new'}
+    announced = before and active.get(sid, {}).get('phase') in ('started', 'blocked')
+    active[sid] = {'principal': principal, 'request_id': request_id, 'title': title, 'phase': 'started' if announced else 'new',
+                   **({'before': before} if before else {})}
     await tracked_write(authority, partial(store.state_meta.set, _ACTIVE, json.dumps(active)))
     _start_supervisor(authority)
 
 
-async def _steer_project_thread(authority, parent, row, generation, principal, sid, text, kind='', own=False):
-    """A project's thread, its manager's or (*own*) one Home started there, which takes the user's words as they are."""
+async def _steer_project_thread(authority, parent, row, generation, principal, sid, text, kind='', task=None):
+    """A project's thread: its manager's, or one Home started there as *task*, which takes the user's words as they are
+    and stays followed."""
     from gateway import project_board_rpc as board_rpc
     from gateway.session_project_manager_tools import send_to_thread
     pid = await asyncio.to_thread(board_rpc._read, authority, _thread_project, sid)
@@ -416,10 +423,17 @@ async def _steer_project_thread(authority, parent, row, generation, principal, s
         raise AuthorityRefusal('not_found', detail='Choose an active assignment from Home or a project thread.')
     actor = SessionActor(principal, authority.profile_id, _CAPABILITIES | {'session:control'}, STEER_TOOL)
     store = authority_persistence(authority)
-    name = await asyncio.to_thread(main_agent_name, store)
-    return await send_to_thread(authority, parent, row, generation, actor, pid, sid,
-                                text if own else f"From {name}, on the user's behalf:\n\n{text}",
-                                'home-steer:' + await asyncio.to_thread(thread_reuse.digest, store, row, sid, text), kind)
+    request_id = 'home-steer:' + await asyncio.to_thread(thread_reuse.digest, store, row, sid, text)
+    if task is None:
+        name = await asyncio.to_thread(main_agent_name, store)
+        return await send_to_thread(authority, parent, row, generation, actor, pid, sid,
+                                    f"From {name}, on the user's behalf:\n\n{text}", request_id, kind)
+
+    async def track(running):
+        await _track(authority, store, sid, principal, request_id, task['title'],
+                     before=task['request_id'] if running else None)
+    return await send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id, kind, track=track,
+                                start_new=partial(_follow_up, authority, parent, row, generation, principal, text, pid))
 
 
 def _thread_project(db, sid):
@@ -481,7 +495,11 @@ async def _dispatch(authority, parent, row, generation, principal, task):
 
 
 def _read_task(store, sid, task):
-    row = store.admissions.find(principal_id=task['principal'], session_id=sid, request_id=task['request_id'])
+    find = partial(store.admissions.find, principal_id=task['principal'], session_id=sid)
+    row = find(request_id=task['request_id'])
+    if row is None and task.get('before'):  # its words were never admitted
+        task['request_id'] = task.pop('before')
+        row = find(request_id=task['request_id'])
     if row is not None and steer_replayed(row):  # its words are in the turn that took them
         row = next((other for other in store.admissions.list(session_id=sid, pending_only=False) if not steer_replayed(other)
                     and (other.owner_epoch, other.generation) == (row.owner_epoch, row.generation)), row)

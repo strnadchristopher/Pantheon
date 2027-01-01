@@ -155,7 +155,7 @@ async def test_the_main_agents_message_to_a_finished_thread_starts_a_new_one(tmp
 @pytest.mark.asyncio
 @pytest.mark.parametrize('state,calls,kind,reused', [
     ('idle', 100, None, True), ('idle', 101, None, False), ('idle', 101, 'correction', True),
-    ('background', 900, 'handoff', True),
+    ('background', 900, None, True), ('background', 900, 'handoff', False), ('background', 100, 'handoff', True),
     *((state, 900, kind, kind != 'handoff') for state in ('asked', 'needs_you', 'open_pr')
       for kind in ('result', 'correction', 'handoff')),
     *((state, 900, None, None) for state in ('asked', 'needs_you', 'open_pr')),
@@ -222,9 +222,12 @@ async def test_a_repeated_send_keeps_its_destination_when_the_old_card_reopens_i
 
 
 @pytest.mark.asyncio
-async def test_a_running_turn_takes_a_correction_once_however_long_its_thread_is(tmp_path, monkeypatch):
+@pytest.mark.parametrize('state', ['long', 'done'])
+async def test_a_busy_thread_takes_a_correction_once_and_a_handoff_starts_a_new_one(tmp_path, monkeypatch, state):
+    """*done*: the card was marked done and another turn is under way since."""
     async with manager_with_thread(tmp_path, monkeypatch) as ctx:
-        ctx.calls_made(ctx.sid, 900)
+        if state == 'long':
+            ctx.calls_made(ctx.sid, 900)
         authority, inner = ctx.env.authority, ctx.env.runner._handle_message
         release, adopted = asyncio.Event(), asyncio.Event()
 
@@ -239,13 +242,20 @@ async def test_a_running_turn_takes_a_correction_once_however_long_its_thread_is
         try:
             await rpc(ctx.env.viewer, 'prompt.submit', session_id=ctx.sid, input_id='mine', text='Keep going.')
             await asyncio.wait_for(adopted.wait(), 10)
+            if state == 'done':
+                ctx.card(ctx.sid, status='done', completed_by='agent', completed_seq=99)
+            new = await ctx.tool('project_send', session_id=ctx.sid, text='Build the other page.', kind='handoff')
+            assert new.get('new_thread') and new['session_id'] != ctx.sid, new
+            assert getattr(agent, '_pending_steer', None) is None
+            await ctx.settled(new['session_id'])
             one, again = await ctx.tool('project_send', repeat=2, session_id=ctx.sid, text='Use the blue fixture.')
             assert agent._pending_steer == 'Use the blue fixture.'
         finally:
             release.set()
         assert one['status'] == 'queued' and one == again and 'new_thread' not in one
         await ctx.settled(ctx.sid)
-        assert {sid for sid, _ in ctx.received} == {ctx.sid}
+        assert len(texts(ctx, new['session_id'])) == 1
+        assert not any('Build the other page.' in text for text in texts(ctx, ctx.sid))
 
 
 @pytest.mark.asyncio
@@ -427,3 +437,92 @@ async def test_home_work_for_a_finished_assignment_starts_one_linked_assignment(
             assert 'Now check the other one.' in received[1][1] and f'@session:{sid}' in received[1][1]
         finally:
             await _stop(env.authority)
+
+
+@asynccontextmanager
+async def home_with_running_assignment(tmp_path, monkeypatch, project):
+    """Home, and one assignment it started (in the project or outside any) whose first turn runs until released."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        monkeypatch.setattr(home, 'host_owner_subject', lambda: env.owner.subject)
+        parent = (await _resume(env.viewer))['session_id']
+        seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
+        results, received, reports, calls, release = [], [], [], [], asyncio.Event()
+
+        async def model(event):
+            sid = event.source.chat_id
+            if sid == parent and event.internal:
+                reports.append(event.text)
+            elif sid == parent:
+                name, args = calls.pop()
+                results.append(await asyncio.to_thread(_tool, env.authority, env.runner, event, args, name=name))
+            else:
+                received.append((sid, event.text))
+                if len(received) == 1:
+                    await release.wait()
+                reply = f'Outcome {len(received)}.'
+                execution_result.get()['result'] = {'final_response': reply, 'failed': False}
+                return reply
+            return finish()
+        env.runner._handle_message = model
+
+        async def tool(name, **args):
+            calls.append((name, args))
+            done = len(results)
+            await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id=f'turn-{done}', text=f'Turn {done}')
+            await async_wait_until(lambda: len(results) > done, what='the tool result')
+            return results[-1]
+        try:
+            first = await tool('home_dispatch', title='Check it', brief='Check the sample.',
+                               **({'project': env.pid} if project else {}))
+            await async_wait_until(lambda: received, what='the assignment runs')
+            yield SimpleNamespace(env=env, store=env.store, sid=first['session_id'], parent=parent, tool=tool, received=received,
+                                  reports=reports, release=release)
+        finally:
+            release.set()
+            await _stop(env.authority)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('project', [True, False])
+async def test_home_hears_the_outcome_of_a_correction_that_ran_as_the_next_turn(tmp_path, monkeypatch, project):
+    async with home_with_running_assignment(tmp_path, monkeypatch, project) as ctx:
+        # The running turn never gets an agent to take the words, so they wait for the next one.
+        sent = await ctx.tool('home_steer', session_id=ctx.sid, text='Use the blue one.', kind='correction')
+        assert sent['session_id'] == ctx.sid and 'new_thread' not in sent, sent
+        ctx.release.set()
+        await async_wait_until(lambda: ctx.reports, timeout=30, what='Home is told')
+        assert [sid for sid, _ in ctx.received] == [ctx.sid, ctx.sid] and 'Use the blue one.' in ctx.received[1][1]
+        assert 'Outcome 2.' in ctx.reports[0] and 'Outcome 1.' not in ctx.reports[0]
+        await async_wait_until(lambda: ctx.sid not in home._active(ctx.store), what='the assignment is settled')
+        # Reported and idle since, its unfinished work is still Home's to follow.
+        if project:
+            await ctx.tool('home_steer', session_id=ctx.sid, text='Now the red one.', kind='correction')
+            await async_wait_until(lambda: len(ctx.reports) == 2, timeout=30, what='Home is told again')
+            assert 'Outcome 3.' in ctx.reports[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('project', [True, False])
+async def test_home_follows_new_work_handed_to_its_long_running_assignment_in_a_new_one(tmp_path, monkeypatch, project):
+    async with home_with_running_assignment(tmp_path, monkeypatch, project) as ctx:
+        target = physical_target(ctx.env.authority, SessionRef(ctx.env.authority.profile_id, ctx.sid))
+        ctx.store.usage.queue_usage(target, UsageDelta(api_call_count=900))
+        ctx.store.usage.flush_usage()
+        new = await ctx.tool('home_steer', session_id=ctx.sid, text='Build the other page.', kind='handoff')
+        assert new.get('new_thread') and new['session_id'] != ctx.sid, new
+        assert (ctx.store.sessions.get(new['session_id']).project_id or '') == (ctx.env.pid if project else '')
+        await async_wait_until(lambda: any('Outcome 2.' in text for text in ctx.reports), timeout=30, what='the new outcome')
+        assert ctx.received[1][0] == new['session_id'] and f'@session:{ctx.sid}' in ctx.received[1][1]
+        assert ctx.sid in home._active(ctx.store), 'the running assignment is still followed'
+
+
+@pytest.mark.asyncio
+async def test_a_correction_lost_before_it_was_saved_leaves_home_following_the_running_turn(tmp_path, monkeypatch):
+    async with home_with_running_assignment(tmp_path, monkeypatch, True) as ctx:
+        running, = ctx.store.admissions.list(session_id=ctx.sid)
+        await home._track(ctx.env.authority, ctx.store, ctx.sid, ctx.env.owner.subject, 'home-steer:never-saved', 'Check it',
+                          before=running.request_id)
+        ctx.release.set()
+        await async_wait_until(lambda: ctx.reports, timeout=30, what='Home is told')
+        assert 'Outcome 1.' in ctx.reports[0]

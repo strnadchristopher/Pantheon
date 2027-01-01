@@ -63,20 +63,21 @@ def model_calls(authority, sid):
 
 def verdict(authority, card, kind):
     """Where words of *kind* ('' when the sender named none) for *card*'s thread belong: ``OLD``, ``NEW``, or None when
-    only the sender can tell. A thread whose turn or background job is under way takes anything. One that is finished,
-    or idle and past the limit, takes no new work, also while a question waits or its pull request is open: those keep
-    only the words about them coming."""
+    only the sender can tell. A thread that is finished or past the limit takes no new work, also while it is busy, a
+    question waits or its pull request is open: those keep only the words about them coming. Words with no kind for a
+    busy thread are about what it is doing."""
     sid, store = card['session_id'], authority_persistence(authority)
-    if kind in NEVER_WORK or _work_waits(store.admissions.list(session_id=sid)):
+    handoff = kind == 'handoff'
+    if kind in NEVER_WORK or not handoff and _work_waits(store.admissions.list(session_id=sid)):
         return OLD
-    done = card['status'] == 'done'
-    if not done and (kind == 'correction' or will_wake(authority, sid) or model_calls(authority, sid) <= CALL_LIMIT):
+    if card['status'] != 'done' and (kind == 'correction' or not handoff and will_wake(authority, sid)
+                                     or model_calls(authority, sid) <= CALL_LIMIT):
         return OLD
     # Every thread that stops without calling its work complete holds an ask that does not climb: nobody is asked.
     ask = asks.open_for(store, sid)
     unfinished = (card['status'] == 'needs_you' or ask and asks.climbs(ask)
                   or card['pr'] and not project_pull_request.terminal_link(card['pr']))
-    if unfinished and kind != 'handoff':
+    if unfinished and not handoff:
         return OLD if kind == 'correction' else None
     return NEW
 

@@ -344,10 +344,13 @@ async def send(authority, parent, row, generation, request):
                                     request.kind or '')
 
 
-async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id, kind=''):
+async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id, kind='', *, track=None,
+                         start_new=None):
     """Hand a project thread the user's words from a coordinator's own viewer turn, which the caller has
     authorized: into the running turn, or as the next one. A thread that is finished or very long
-    (``thread_reuse``) is left alone, and the words start a new thread."""
+    (``thread_reuse``) takes no new work: that starts a new thread. For an assignment the caller follows itself,
+    *track* records the words before they are sent (told whether a turn is running) and *start_new* starts the new
+    thread for a card."""
     from gateway.session_queued_controls import send_or_steer, sent_status
     async with async_owner_scope(authority):
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
@@ -366,23 +369,28 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                 return {'session_id': sid, 'status': sent_status(existing)}
             check_claim(authority, parent, row, generation)
             to = await asyncio.to_thread(thread_reuse.destination, store, request_id)
+            saved = to is not None
+            if not saved:
+                to = await asyncio.to_thread(thread_reuse.settle, authority, current, kind)
             running = None if to == thread_reuse.NEW else authority.executing.get(sid)
             if running is not None and authority.sessions[sid].controls.first_waiting(running):
                 raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
             if running is None and to != thread_reuse.NEW and current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
-            if to is None:
-                to = (thread_reuse.OLD if running is not None
-                      else await asyncio.to_thread(thread_reuse.settle, authority, current, kind))
+            if not saved:
                 to = await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
             if to == thread_reuse.OLD:
                 # Before the words: a finished request must not swallow them.
                 await tracked_write(authority, partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id']))
+                if track:
+                    await track(running is not None)
                 status = await send_or_steer(authority, actor, Submission(request_id, ref, {'text': text}, 'queue'), running)
                 if running is None and status in {'queued', 'started'}:
                     await asyncio.to_thread(rpc._read, authority, rpc._change, current,
                                             dict(status='running', detail=None, completed_by=None, completed_seq=None))
                 return {'session_id': sid, 'status': status}
+        if start_new:
+            return await start_new(current)
         return await _follow_up(authority, parent, row, generation, actor, pid, current, text,
                                 request_id.rpartition(':')[2])
 
