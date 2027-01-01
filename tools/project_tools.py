@@ -223,7 +223,8 @@ def _message_action(args, task_id):
     try:
         if (args.get('action') or '').strip() == 'agents':
             return json.dumps(find_agents(*turn, args.get('name')))
-        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text')))
+        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text'), kind=args.get('kind'),
+                                             ask=args.get('ask')))
     except (OSError, ValueError) as exc:
         return json.dumps({'success': False, 'error': str(exc)})
 
@@ -243,6 +244,8 @@ _ACTIONS = {
     "ask": _ask_action,
     "escalate": _ask_action,
     "settle": _ask_action,
+    "stopped": _ask_action,
+    "release": _ask_action,
     "agents": _message_action,
     "message": _message_action,
     "complete": _complete_action,
@@ -275,23 +278,26 @@ PROJECT_SCHEMA = {
         "agents: who else is working, on what, in which project (name: one project, finished threads included). "
         "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
         "project) to ask about their work, flag a conflict or hand over a finding; "
-        "any answer arrives later as its own turn, so do not wait. "
+        "any answer arrives later as its own turn, so do not wait. Set kind: question, blocker, result or handoff "
+        "starts a turn for them, fyi waits for their next one. "
         "ask: you are blocked on one specific question, or a task (kind) you are certain no agent can do; it goes "
         "to your manager first, never for finished work or a review. escalate: hand up an ask you were given. "
-        "settle: an ask is already done or no longer needed."
+        "settle: an ask is already done or no longer needed. "
+        "stopped: agents' exchanges held for going in circles; a manager can release one or settle it."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "action": {"type": "string",
                        "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "agents", "message",
-                                "ask", "escalate", "settle"]},
+                                "ask", "escalate", "settle", "stopped", "release"]},
             "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
             "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
-            "kind": {"type": "string", "enum": ["question", "task"]},
+            "kind": {"type": "string", "enum": ["question", "task", "blocker", "result", "handoff", "fyi"],
+                     "description": "ask: question or task. message: any but task."},
             "why": {"type": "string", "description": "ask: why no agent can settle it."},
             "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
-            "ask": {"type": "string", "description": "escalate, settle: ask id."},
+            "ask": {"type": "string", "description": "escalate, settle, release, stopped: its id. message: the ask this answers."},
             "repo": {"type": "string", "description": "GitHub owner/repository"},
             "base_branch": {"type": "string"},
             "number": {"type": "integer"},

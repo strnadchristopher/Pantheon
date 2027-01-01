@@ -173,6 +173,16 @@ def marker(payload) -> dict:
     return payload.get(PAYLOAD_KEY) or {}
 
 
+def original_id(store, admission_id, payload) -> str:
+    """The admission this one continues, followed back over every restart; its own ID for any other turn. What a turn
+    asked for under this ID, its continuation asks for again rather than anew."""
+    found = admission_id
+    while earlier := marker(payload).get('of'):
+        found, record = earlier, store.admissions.get(admission_id=earlier)
+        payload = record.payload if record else {}
+    return found
+
+
 def input_seq(record) -> int:
     """The place in the queue of the input ``record`` works on: a continuation brings no new input."""
     return int(marker(record.payload).get('seq') or record.seq)
