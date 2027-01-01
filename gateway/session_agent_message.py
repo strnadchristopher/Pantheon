@@ -359,8 +359,9 @@ def ask_request(ask):
 
 
 def _answers(store, turn, me, entry, wanted):
-    """The ID of the recipient's open ask that *entry* answers, or None. *wanted*: the ask the sender named. One
-    that reached the person is his to answer: only the main agent passes his answer on, and it names the ask."""
+    """The recipient's open ask that *entry* answers, as ``{id, up_to}``, or None. *wanted*: the ask the sender named.
+    One that reached the person is his to answer: only the main agent passes his answer on, and it names the ask.
+    ``up_to`` is the highest level this answer settles. Above it, the ask was handed on while the words waited."""
     sender, to = entry['sender'], entry['to']
     if (sender['role'] not in ('manager', 'main') or me.schedule or entry['kind'] != ANSWER
             or to.get('subagent_id') or not to['session_id']):
@@ -368,8 +369,12 @@ def _answers(store, turn, me, entry, wanted):
     ask = asks.open_for(store, to['session_id'])
     if ask is None or (me.role == 'manager' and (ask['level'], ask['project_id']) != ('manager', me.project_id)):
         return None
-    named = wanted == ask['id'] if wanted else ask['level'] != 'person' and turn.request_id == ask_request(ask)
-    return ask['id'] if named else None
+    if wanted:
+        named = wanted == ask['id']
+    else:
+        first = store.admissions.get(admission_id=original_id(store, turn.admission_id, turn.payload))
+        named = ask['level'] != 'person' and first is not None and first.request_id == ask_request(ask)
+    return {'id': ask['id'], 'up_to': max(ask['level'], me.role, key=asks.LEVELS.index)} if named else None
 
 
 def _still_asked(store, me, entry, wanted):
@@ -1022,10 +1027,10 @@ def start(authority):
 
 
 def _close_asks(store, group):
-    """End the asks these delivered messages answer."""
+    """End the asks these delivered messages answer, unless one was handed up since its answer was sent."""
     for entry in group:
         if entry.get('ask'):
-            asks.clear(store, ask_id=entry['ask'], reason=f'{entry["sender"]["agent_name"]} answered')
+            asks.clear(store, ask_id=entry['ask']['id'], up_to=entry['ask']['up_to'], reason=f'{entry["sender"]["agent_name"]} answered')
 
 
 def _entry(authority, agent):
