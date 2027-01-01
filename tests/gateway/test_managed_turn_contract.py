@@ -152,6 +152,20 @@ def test_committed_surface_crosses_the_bootstrap_validated_and_one_turn_only(tmp
     assert len(seen) == 2
 
 
+def test_saved_agent_messages_ride_one_managed_turn(tmp_path, monkeypatch):
+    from agent.managed_worker import validate_bootstrap
+    from gateway.session_kanban import run_worker_turns
+    from gateway.session_managed_worker import _bootstrap
+    frame, args = assignment(tmp_path, monkeypatch)
+    told = validate_bootstrap(json.loads(json.dumps(_bootstrap(*args, notes=['Port 9 is free']))))
+    seen = []
+    agent = SimpleNamespace(valid_tool_names=set(), run_conversation=lambda text, **kw: seen.append(
+        (text, agent._gateway_turn_context_notes)) or {'final_response': 'ok'})
+    for each in (told, frame):
+        run_worker_turns(agent, each, [])
+    assert seen == [('hello', 'Port 9 is free'), ('hello', '')]
+
+
 def test_a_client_stamp_crosses_the_bootstrap_and_reads_only_inside_its_turn(tmp_path, monkeypatch):
     """A client-only commit reaches the child: ``surface_turn_client()`` reads it inside the turn,
     no note or voice route is armed, and the plain turn after it reads nothing."""

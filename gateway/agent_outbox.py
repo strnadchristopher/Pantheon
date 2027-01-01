@@ -3,6 +3,10 @@
 One ``state_meta`` value holds them all, so they outlive a restart. An entry leaves only once its recipient's
 admission is committed (or its subagent read it); its ``id`` and ``batch`` make a repeat after a crash the same
 admission.
+
+An entry of kind ``fyi`` never becomes a turn. It waits for its recipient's next one, which claims it (``turn``) and
+carries it in its own user message; it leaves once that turn is known to have stored or finished with it. An entry
+with a ``stop`` waits for a manager (``gateway.agent_stops``).
 """
 import json
 import time
@@ -16,7 +20,7 @@ EACH_LIMITS = ((2, 3600), (12, 86400))
 ALL_LIMIT = (6, 3600)
 
 
-def _load(raw):
+def load(raw):
     try:
         held = json.loads(raw or '{}')
     except ValueError:
@@ -24,13 +28,13 @@ def _load(raw):
     return held if isinstance(held, dict) else {}
 
 
-def _change(store, edit, key=KEY):
+def change(store, edit, key=KEY):
     """Run *edit* on the entries under compare-and-swap and return what it returned."""
     if store.state_meta.get(key) is None:
         store.state_meta.set(key, '{}')
     for _ in range(64):
         raw = store.state_meta.get(key)
-        held = _load(raw)
+        held = load(raw)
         result = edit(held)
         value = json.dumps(held, separators=(',', ':'))
         if value == raw or store.state_meta.replace(key, raw, value):
@@ -40,12 +44,12 @@ def _change(store, edit, key=KEY):
 
 def entries(store):
     """Every saved message, oldest first."""
-    return list(_load(store.state_meta.get(KEY)).values())
+    return list(load(store.state_meta.get(KEY)).values())
 
 
 def add(store, entry):
     """Save *entry*; the same message twice is saved once."""
-    _change(store, lambda held: held.setdefault(entry['id'], entry))
+    change(store, lambda held: held.setdefault(entry['id'], entry))
 
 
 def update(store, ids, **fields):
@@ -53,12 +57,23 @@ def update(store, ids, **fields):
         for key in ids:
             if key in held:
                 held[key].update(fields)
-    _change(store, edit)
+    change(store, edit)
 
 
 def remove(store, ids):
     """Take *ids* out and return the entries this call removed, so two readers never both get one."""
-    return _change(store, lambda held: [held.pop(key) for key in ids if key in held])
+    return change(store, lambda held: [held.pop(key) for key in ids if key in held])
+
+
+def release(store, stop_id):
+    """Let a stop's messages go at the next pass, as the start of a new chain."""
+    def edit(held):
+        for entry in held.values():
+            if entry.get('stop') == stop_id:
+                del entry['stop']
+                # due=1 is past, and still tells ``flush`` a running subagent was not nudged yet.
+                entry.update(why='', due=1, sender={**entry['sender'], 'hops': 1})
+    change(store, edit)
 
 
 def reserve_scheduled(store, to, now=None):
@@ -79,4 +94,4 @@ def reserve_scheduled(store, to, now=None):
         if not wait:
             sent[to] = [*mine, now]
         return wait
-    return _change(store, edit, SENT_KEY)
+    return change(store, edit, SENT_KEY)
