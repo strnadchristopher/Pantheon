@@ -390,7 +390,7 @@ async def dispatch(authority, parent, row, generation, task):
         if existing is not None:
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': existing.status}
         title = validate_title(short_title(task.title))
-        child = await create_task_chat(authority, actor, request_id, project)
+        child = await create_task_chat(authority, actor, request_id, project, brief=task.brief)
         if child.session_id != sid or child == parent:
             raise AuthorityRefusal('admission_conflict')
         _check_claim(authority, parent, row, generation)

@@ -282,7 +282,8 @@ async def thread(authority, parent, row, generation, task):
             if existing is not None:
                 return _started(sid, cid, existing, await asyncio.to_thread(agent_name, authority, sid))
             project = await asyncio.to_thread(get_project, authority, pid)
-            child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model)
+            child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model,
+                                                    brief=task.brief)
             if not (await asyncio.to_thread(store.sessions.get, sid)).title:
                 available_title = await asyncio.to_thread(store.sessions.next_title_in_lineage, title)
                 await tracked_write(authority, partial(title_new_session, authority, child, available_title,
