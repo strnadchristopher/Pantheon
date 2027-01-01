@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 from agent import auto_route
 from gateway.session_policy import pin_reasoning_effort
@@ -12,29 +13,42 @@ from hermes_cli import fork_subscriptions as subscriptions
 from persistence.core.errors import AuthorityRefusal
 
 
-_THREAD_BRIEF: ContextVar[str | None] = ContextVar('agent_thread_brief', default=None)
+ThreadRoutingClass = Literal['routine', 'hard', 'design']
+THREAD_ROUTING_CLASS_DESCRIPTION = (
+    'Use routine for small, well-specified checks or mechanical changes; hard for ambiguous or complex work; '
+    'design for UI or visual design. Omit to infer from the brief.'
+)
+_DECLARED_TIERS = {'routine': 'quick', 'hard': 'hard', 'design': 'design'}
+_THREAD_CREATION: ContextVar[tuple[str, ThreadRoutingClass | None] | None] = ContextVar(
+    'agent_thread_creation', default=None)
 THREAD_ROUTE = '_agent_thread_route'
 
 
 @contextmanager
-def agent_thread_creation(brief: str):
+def agent_thread_creation(brief: str, routing_class: ThreadRoutingClass | None = None):
     """Owner-local marker, never accepted from a client or written to a creation receipt."""
-    token = _THREAD_BRIEF.set(brief)
+    token = _THREAD_CREATION.set((brief, routing_class))
     try:
         yield
     finally:
-        _THREAD_BRIEF.reset(token)
+        _THREAD_CREATION.reset(token)
 
 
-def thread_route(config, brief, explicit=None):
-    tier, reason = (None, 'Manager picked the model') if explicit else auto_route.assess_thread(brief)
+def thread_route(config, brief, explicit=None, *, routing_class: ThreadRoutingClass | None = None):
+    if explicit:
+        tier, reason = None, 'Manager picked the model'
+    elif routing_class is not None:
+        tier, reason = _DECLARED_TIERS[routing_class], f'Declared {routing_class} work'
+    else:
+        tier, reason = auto_route.assess_thread(brief)
+        reason = f'Inferred: {reason}'
     claude, claude_effort = auto_route.TIERS[tier or 'hard']['claude']
     provider, model = subscriptions.thread_subscription(config, claude_model=claude,
                                                         openai_model=subscriptions.SOL, explicit=explicit)
     if explicit:
         return auto_route.RouteChoice(provider, model, '', None, reason)
     if provider == subscriptions.OPENAI_ROUTE:
-        reason += '; no eligible Claude login'
+        reason += '; OpenAI subscription fallback: no eligible Claude login'
         effort = 'low' if tier == 'quick' else 'high'
     else:
         reason += '; Claude login with quota room'
@@ -82,14 +96,15 @@ def warm_thread_route():
 
 def stage_desktop_route(policy, config, params):
     """Pin Auto once, on creation, while keeping the client's idempotency request intact."""
-    brief = _THREAD_BRIEF.get()
+    thread = _THREAD_CREATION.get()
     bound = subscriptions.bindings(config)
     if not bound.enabled or params.get("source") not in ("desktop", "gui"):
-        if brief is not None:
+        if thread is not None:
             raise AuthorityRefusal('model_resolution_failed', detail='Agent-started threads need a verified subscription binding.')
         return policy
     provider = params.get("provider")
-    choice = thread_route(config, brief, params.get('model')) if brief is not None else None
+    choice = (thread_route(config, thread[0], params.get('model'), routing_class=thread[1])
+              if thread is not None else None)
     if choice is not None:
         provider, model, effort = choice.provider, choice.model, choice.effort
     elif provider in subscriptions.ROUTES and params.get("model"):
