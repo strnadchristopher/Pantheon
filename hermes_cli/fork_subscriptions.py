@@ -473,15 +473,23 @@ def summary(config: dict, *, refresh=False, wait=False, thread_policy=False) -> 
     bound, home, now = bindings(config), Path(get_hermes_home()).resolve(), time.time()
     if not bound.enabled:
         return QuotaSummary({"enabled": False, "ttl_s": TTL, "accounts": []}, bound)
+    if thread_policy:
+        data = _thread_quota(bound)
+        routes = [route for route, seat in zip(CLAUDE_SEATS, bound.claude) if seat is not None]
+        if bound.openai_sha256:
+            routes.append(OPENAI_ROUTE)
+        if wait and _thread_quota_needs_refresh(data, routes):
+            _cached(bound, home, now, wait=True, force=True)
+            data = _thread_quota(bound)
+        return QuotaSummary(data, bound)
     data = _collect(bound, now) if refresh else _cached(bound, home, now, wait=wait)
     if data is None:
         data = {"enabled": True, "ttl_s": TTL, "accounts": [
             _agy_row(None) if key == ANTIGRAVITY and bound.antigravity
             else _row(key, None, UNSUPPORTED if key == CODEX else UNKNOWN) for key in LABELS]}
     aged = _with_age(data, time.time())
-    if not thread_policy:
-        for row in aged['accounts']:
-            row.pop('extra_usage_enabled', None)
+    for row in aged['accounts']:
+        row.pop('extra_usage_enabled', None)
     return QuotaSummary(aged, bound)
 
 
@@ -654,7 +662,7 @@ class ThreadSubscriptionUnavailable(AuthorityRefusal):
 def _thread_quota_needs_refresh(data, candidates):
     eligible_ids = {CODEX if route == OPENAI_ROUTE else route for route in candidates}
     rows = [row for row in data['accounts'] if row['id'] in eligible_ids]
-    return not rows or any(
+    return bool(eligible_ids - {row['id'] for row in rows}) or any(
         row[name]['status'] == 'stale' for row in rows for name in ('five_hour', 'weekly')
     )
 

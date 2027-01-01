@@ -39,6 +39,10 @@ HARD = 'Design a new responsive UI for the settings screen.'
     ('Fix the race condition during worker recovery.', 'hard'),
     ('Update the typo in `README.md`. No UI work.', 'quick'),
     ('Context for the team.\n\nGOAL: Check the deployment log for its final status.\n\nRULES\nRead only.', 'quick'),
+    ('Goal: Check the current state of the service.\n\nThen add a new permission check to all write endpoints and update the database schema.', 'hard'),
+    ('Verify the service status and update the database schema.', 'hard'),
+    ('Goal: Check the service status.\n\n- Extend the work queue to consume events.', 'hard'),
+    ('Goal: Check the build report.\n\nSteps:\n1. Run the lint check.\n2. Report the result.', 'quick'),
     ('In `numbers.py`, fix the off-by-one in the row count.', 'quick'),
     ('Add recovery at the worker boundary.\n\nNotes\n\nSteps\n\nTEST\nVerify the existing component still boots.', 'hard'),
     ('Do the thing.', 'hard'),
@@ -111,6 +115,52 @@ async def test_task_creation_pins_route_without_changing_personal_auto(tmp_path,
         quota = quota_snapshot(5, 5, weekly=(100, None), max_used=100, max_weekly=5, openai=100)
         with pytest.raises(AuthorityRefusal, match='model_resolution_failed'):
             await create('all-spent', brief=ROUTINE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cache_state', ['cold', 'reset', 'spent'])
+async def test_creation_refreshes_quota_before_choosing_subscription(tmp_path, monkeypatch, fork_config, cache_state):
+    from hermes_cli import models
+    from hermes_constants import get_hermes_home
+
+    seat = 'claude-1'
+    now = subscriptions.time.time()
+    monkeypatch.setattr(subscriptions, 'time', SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *a, **k: SimpleNamespace(
+        verified_models={seat: [SONNET], subscriptions.OPENAI_ROUTE: [subscriptions.SOL]},
+    ))
+    probes = []
+
+    def snapshot(stamp, used, reset=None):
+        rows = quota_snapshot(used, 100, weekly=(used, 100), max_used=100, max_weekly=100, openai=0)
+        for row in rows['accounts']:
+            row.update(observed_at=stamp, extra_usage_enabled=False)
+            if row['id'] == seat and reset is not None:
+                row['weekly']['resets_at'] = reset
+        return rows
+
+    async with project_gateway(tmp_path, monkeypatch) as gw:
+        home = gw.store.scope.profile_dir
+        (home / 'config.yaml').write_text(json.dumps(fork_config))
+        with _profile_runtime_scope(home, hydrate_secrets=False):
+            key = subscriptions._quota_cache_key(subscriptions.bindings(fork_config))
+            if cache_state != 'cold':
+                then = now - 10
+                data = snapshot(then, 99, now - 1 if cache_state == 'reset' else None)
+                models._store_cache_entry(key, {'at': then, 'quota': data})
+                monkeypatch.setitem(subscriptions._CACHE, home, (subscriptions.bindings(fork_config), then, data))
+
+            def collect(bound, stamp):
+                probes.append(get_hermes_home())
+                return snapshot(stamp, 10)
+
+            monkeypatch.setattr(subscriptions, '_collect', collect)
+            ref = await project_board_sessions.create_task_chat(gw.authority, gw.owner, 'create', None, brief=ROUTINE)
+            audit = session_assist_db.try_get(home, ref.session_id)
+            expected = ((subscriptions.OPENAI_ROUTE, subscriptions.SOL) if cache_state == 'spent' else (seat, SONNET))
+            assert (audit['provider'], audit['model']) == expected
+            await project_board_sessions.create_task_chat(gw.authority, gw.owner, 'create', None, brief=ROUTINE)
+            assert probes == ([] if cache_state == 'spent' else [home])
 
 
 @pytest.mark.asyncio

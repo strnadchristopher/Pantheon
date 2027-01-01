@@ -73,6 +73,13 @@ def warm_desktop_route(params):
             subscriptions.summary(load_profile_config(), wait=True)
 
 
+def warm_thread_route():
+    """Refresh stale or absent quota before selection; only call off the owner loop."""
+    from gateway.session_local import load_profile_config, profile_env_scope
+    with profile_env_scope():
+        subscriptions.summary(load_profile_config(), wait=True, thread_policy=True)
+
+
 def stage_desktop_route(policy, config, params):
     """Pin Auto once, on creation, while keeping the client's idempotency request intact."""
     brief = _THREAD_BRIEF.get()
