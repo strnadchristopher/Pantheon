@@ -74,9 +74,23 @@ def scroll_editor(window, up, clicks=4):
         time.sleep(0.035)
 
 
+def settled_editor(window):
+    """The editor's (bounds, scroll) once input already sent has been painted: unchanged for 0.3 seconds."""
+    seen, since = None, 0.0
+
+    def quiet(frame):
+        nonlocal seen, since
+        now = (frame['anchors']['draft']['rect'], frame['anchors']['editor-state/draft']['text']['scroll'])
+        if now != seen:
+            seen, since = now, time.monotonic()
+        return time.monotonic() - since >= 0.3
+
+    window.wait(quiet, 'the editor did not stop moving')
+    return seen
+
+
 def stable_frames(window, count):
-    initial = window.read()
-    frames = [(initial['anchors']['draft']['rect'], initial['anchors']['editor-state/draft']['text']['scroll'])]
+    frames = [settled_editor(window)]
     for _ in range(8):
         previous = editor_state(window)['frame']
         window.ids.key('c', 'Control_L')
@@ -133,8 +147,9 @@ def editor_vertical(window, out):
         require(presses is not None or len(last) > 2, f'{name}: the long line did not wrap: {last}')
         window.ids.key('Home', 'Control_L')
         window.ids.key('End')
-        window.wait(lambda f: f['anchors']['editor-state/draft']['text']['caret'] > 0,
-                    f'{name}: End did not move along the first line')
+        # The caret starts at the end of the text, so wait for the exact place, not just past 0.
+        window.wait(lambda f: f['anchors']['editor-state/draft']['text']['caret'] == text.index('\n'),
+                    f'{name}: End did not reach the end of the first line')
         window.ids.key('Up')
         window.wait(lambda f: f['anchors']['editor-state/draft']['text']['caret'] == 0,
                     f'{name}: Up on the first line did not reach the start')
