@@ -5,6 +5,7 @@ mod formula;
 mod identity;
 pub use formula::evaluate as evaluate_formula;
 mod table;
+mod visuals;
 use hermes_native_plugin::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +34,9 @@ pub const PUBLIC_TYPES: &[&str] = &[
     "simulate",
     "form",
     "app",
+    "drawing",
+    "mockup",
+    "draft",
     "flow",
     "steps",
     "layers",
@@ -65,6 +69,8 @@ const CONTRIBUTIONS: &[Contribution] = &[
 pub struct Board {
     #[serde(default)]
     pub blocks: Vec<Value>,
+    #[serde(default)]
+    pub follow_ups: Value,
     pub version: Option<u64>,
 }
 #[derive(Deserialize)]
@@ -149,11 +155,15 @@ impl Plugin for GenUi {
                 ])
             }))
             .children(draw_all(blocks, "", view, 0))
-            // Boards refresh themselves every few seconds; the manual door stays, quietly, last.
-            .children([Node::new("refresh-board", Kind::Ghost, "Refresh board")
-                .icon("retry")
-                .tooltip("Refresh board")
-                .action("refresh", Value::Null)])
+            .children(follow_ups(&view.data["follow_ups"]))
+            // Boards refresh themselves every few seconds; a board opened on its own keeps
+            // the manual door, quietly, last. Inside a reply it is only noise.
+            .children((view.surface != "blocks").then(|| {
+                Node::new("refresh-board", Kind::Ghost, "Refresh board")
+                    .icon("retry")
+                    .tooltip("Refresh board")
+                    .action("refresh", Value::Null)
+            }))
     }
     fn act(&self, view: &View, action: &Action, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
         let a = &action.value;
@@ -233,6 +243,7 @@ impl Plugin for GenUi {
             "table-send" => table::send(view, path),
             "form-field" => forms::change(view, a),
             "form-submit" => forms::submit(view, path),
+            "draft-edit" | "draft-send" | "draft-copy" => visuals::act(view, &action.name, a),
             "app-set" => app::set(view, a),
             "app-press" => app::press(view, a),
             "assistant-item" => {
@@ -313,6 +324,21 @@ fn value(v: &Value, keys: &[&str], default: f64) -> f64 {
 }
 fn send_button(key: &str, label: String, prompt: String, force: bool) -> Node {
     Node::button(key, label, "send", json!({"text": prompt, "force": force}))
+}
+/// What the board suggests asking next, as a row of buttons under it.
+fn follow_ups(ups: &Value) -> Option<Node> {
+    let buttons: Vec<_> = ups
+        .as_array()?
+        .iter()
+        .take(4)
+        .enumerate()
+        .filter_map(|(i, up)| {
+            let prompt = word(up, &["run", "ask", "prompt"]);
+            (!prompt.is_empty())
+                .then(|| send_button(&format!("follow-up/{i}"), named(up), prompt, false))
+        })
+        .collect();
+    (!buttons.is_empty()).then(|| Node::new("follow-ups", Kind::Row, "").children(buttons))
 }
 fn external(key: &str, label: String, url: &str) -> Node {
     if safe_url(url) {
@@ -1007,6 +1033,9 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     .push(send_button(&format!("{path}/ask"), ask.clone(), ask, false));
             }
         }
+        "drawing" => return visuals::drawing(b, path),
+        "mockup" => return visuals::mockup(b, path),
+        "draft" => return visuals::draft(b, path, view),
         "calculator" | "simulate" => return formula::draw(b, path, view),
         // Includes (including market_history boards) are normally expanded by show_blocks
         // before storage. A residual include still opens its address through the same door.
@@ -1016,6 +1045,10 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             "include",
             b["id"].clone(),
         )),
+        // A newer kind of picture still says in words what it shows.
+        _ if !text(&b["alt"]).is_empty() => root
+            .children
+            .push(Node::text(format!("{path}/alt"), text(&b["alt"]))),
         _ => root.children.push(Node::new(
             format!("{path}/unsupported"),
             Kind::Error,

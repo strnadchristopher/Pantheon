@@ -140,6 +140,26 @@ pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
                 literal: line.trim().into(),
             }
         } else {
+            if complete || line.ends_with('\n') {
+                // A board's tag written inside a sentence: the board draws between the words.
+                for tag in inline_boards(line) {
+                    push_words(&mut out, &src[start..at + tag.start]);
+                    let literal = &line[tag.clone()];
+                    if let Some((name, resource)) = crate::native_plugins::directive(literal) {
+                        out.push(MdBlock::NativeDirective {
+                            name: name.into(),
+                            resource,
+                            literal: literal.into(),
+                        });
+                    }
+                    start = at + tag.end;
+                }
+                if start > at {
+                    // What is left of the line after its last tag, often only a full stop.
+                    push_words(&mut out, &src[start..offset]);
+                    start = offset;
+                }
+            }
             continue;
         };
         out.extend(parse(&src[start..at]));
@@ -148,6 +168,26 @@ pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
     }
     out.extend(parse(&src[start..]));
     out
+}
+
+/// Where `::blocks{id="7f3a09bc"}` sits in a line that has other words too.
+fn inline_boards(line: &str) -> Vec<std::ops::Range<usize>> {
+    const OPEN: &str = "::blocks{id=\"";
+    line.match_indices(OPEN)
+        .filter_map(|(at, _)| {
+            let rest = &line[at + OPEN.len()..];
+            let id = rest.get(..8)?;
+            (id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && rest[8..].starts_with("\"}"))
+            .then(|| at..at + OPEN.len() + 10)
+        })
+        .collect()
+}
+/// The words around a tag, unless only punctuation is left of them.
+fn push_words(out: &mut Vec<MdBlock>, words: &str) {
+    if words.contains(char::is_alphanumeric) {
+        out.extend(parse(words));
+    }
 }
 
 fn markdown_options() -> Options {
@@ -581,6 +621,29 @@ mod tests {
                 .iter()
                 .any(|b| matches!(b, MdBlock::Media { .. } | MdBlock::NativeDirective { .. }))
         );
+    }
+
+    #[test]
+    fn a_board_tag_inside_a_sentence_draws_the_board_between_the_words() {
+        let blocks = parse_assistant(
+            "First.\n\nHere it is: ::blocks{id=\"cab01234\"}. Tell me\nwhat you **think**.",
+        );
+        assert!(matches!(&blocks[0], MdBlock::Paragraph(p) if p.text == "First."));
+        assert!(matches!(&blocks[1], MdBlock::Paragraph(p) if p.text.trim() == "Here it is:"));
+        assert!(
+            matches!(&blocks[2], MdBlock::NativeDirective { resource, .. } if resource == "cab01234")
+        );
+        assert!(matches!(&blocks[3], MdBlock::Paragraph(p) if p.text.contains("Tell me")));
+        assert!(matches!(&blocks[4], MdBlock::Paragraph(p) if p.text == "what you think."));
+        // A full stop left alone goes, code and half-typed tags stay as written.
+        assert_eq!(parse_assistant("See ::blocks{id=\"cab01234\"}.").len(), 2);
+        for kept in [
+            "Paste `::blocks{id=\"cab01234\"}` on its own line.",
+            "See ::blocks{id=\"nope\"} here",
+        ] {
+            let blocks = parse_assistant(kept);
+            assert!(matches!(&blocks[..], [MdBlock::Paragraph(_)]), "{kept}");
+        }
     }
 
     #[test]

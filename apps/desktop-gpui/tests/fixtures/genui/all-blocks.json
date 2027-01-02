@@ -761,7 +761,12 @@
           "kind": "choice",
           "bind": "tip",
           "label": "Tip",
-          "options": [15, 18, 20, 25],
+          "options": [
+            15,
+            18,
+            20,
+            25
+          ],
           "unit": "%"
         },
         {
@@ -806,6 +811,358 @@
         }
       ],
       "text": "{people} people, {tip}% tip."
+    },
+    {
+      "type": "drawing",
+      "title": "Where a message goes",
+      "scene": {
+        "w": 400.0,
+        "h": 190.0,
+        "items": [
+          {
+            "k": "path",
+            "d": [
+              [
+                "M",
+                130.0,
+                95.0
+              ],
+              [
+                "L",
+                156.0,
+                95.0
+              ]
+            ],
+            "stroke": "blue",
+            "sw": 1.5,
+            "dash": [
+              5,
+              5
+            ],
+            "anim": "flow"
+          },
+          {
+            "k": "path",
+            "d": [
+              [
+                "M",
+                156.0,
+                95.0
+              ],
+              [
+                "L",
+                148.5,
+                99.12
+              ],
+              [
+                "L",
+                148.5,
+                90.88
+              ],
+              [
+                "Z"
+              ]
+            ],
+            "fill": "blue"
+          },
+          {
+            "k": "path",
+            "d": [
+              [
+                "M",
+                260.0,
+                80.0
+              ],
+              [
+                "C",
+                280.0,
+                80.0,
+                270.0,
+                40.0,
+                288.0,
+                40.0
+              ]
+            ],
+            "stroke": "muted",
+            "sw": 1.5
+          },
+          {
+            "k": "path",
+            "d": [
+              [
+                "M",
+                288.0,
+                40.0
+              ],
+              [
+                "L",
+                280.5,
+                44.12
+              ],
+              [
+                "L",
+                280.5,
+                35.88
+              ],
+              [
+                "Z"
+              ]
+            ],
+            "fill": "muted"
+          },
+          {
+            "k": "path",
+            "d": [
+              [
+                "M",
+                260.0,
+                110.0
+              ],
+              [
+                "C",
+                280.0,
+                110.0,
+                270.0,
+                150.0,
+                288.0,
+                150.0
+              ]
+            ],
+            "stroke": "muted",
+            "sw": 1.5
+          },
+          {
+            "k": "path",
+            "d": [
+              [
+                "M",
+                288.0,
+                150.0
+              ],
+              [
+                "L",
+                280.5,
+                154.12
+              ],
+              [
+                "L",
+                280.5,
+                145.88
+              ],
+              [
+                "Z"
+              ]
+            ],
+            "fill": "muted"
+          },
+          {
+            "k": "rect",
+            "x": 10.0,
+            "y": 70.0,
+            "w": 120.0,
+            "h": 50.0,
+            "r": 10.0,
+            "fill": "panel",
+            "stroke": "line",
+            "sw": 1.0
+          },
+          {
+            "k": "text",
+            "x": 70.0,
+            "y": 100.0,
+            "t": "Your phone",
+            "size": 14.0,
+            "anchor": "middle",
+            "fill": "ink",
+            "bold": true
+          },
+          {
+            "k": "rect",
+            "x": 160.0,
+            "y": 60.0,
+            "w": 100.0,
+            "h": 70.0,
+            "r": 10.0,
+            "fill": "blue",
+            "fa": 0.14,
+            "stroke": "blue",
+            "sw": 1.0
+          },
+          {
+            "k": "text",
+            "x": 210.0,
+            "y": 92.0,
+            "t": "Gateway",
+            "size": 14.0,
+            "anchor": "middle",
+            "fill": "ink",
+            "bold": true
+          },
+          {
+            "k": "text",
+            "x": 210.0,
+            "y": 112.0,
+            "t": "decides",
+            "size": 12.0,
+            "anchor": "middle",
+            "fill": "muted"
+          },
+          {
+            "k": "rect",
+            "x": 290.0,
+            "y": 15.0,
+            "w": 100.0,
+            "h": 50.0,
+            "r": 10.0,
+            "fill": "panel",
+            "stroke": "line",
+            "sw": 1.0
+          },
+          {
+            "k": "text",
+            "x": 340.0,
+            "y": 45.0,
+            "t": "Model",
+            "size": 14.0,
+            "anchor": "middle",
+            "fill": "ink"
+          },
+          {
+            "k": "rect",
+            "x": 290.0,
+            "y": 125.0,
+            "w": 100.0,
+            "h": 50.0,
+            "r": 10.0,
+            "fill": "panel",
+            "stroke": "line",
+            "sw": 1.0
+          },
+          {
+            "k": "text",
+            "x": 340.0,
+            "y": 155.0,
+            "t": "Your files",
+            "size": 14.0,
+            "anchor": "middle",
+            "fill": "ink"
+          }
+        ]
+      },
+      "alt": "Your phone sends to the gateway, which splits the work between the model and your files."
+    },
+    {
+      "type": "mockup",
+      "title": "A call, on the phone",
+      "alt": "A chat with a call bar under it.",
+      "body": [
+        {
+          "box": [
+            {
+              "box": [
+                {
+                  "text": "Can you check the oven timer?"
+                }
+              ],
+              "look": "mine"
+            },
+            {
+              "box": [
+                {
+                  "text": "Eleven minutes left. I'll tell you when it's done, so you can leave the kitchen."
+                }
+              ],
+              "look": "bubble"
+            },
+            {
+              "box": [
+                {
+                  "dot": "blue",
+                  "pulse": true
+                },
+                {
+                  "text": "Listening"
+                },
+                {
+                  "space": true
+                },
+                {
+                  "text": "2:14",
+                  "tone": "muted",
+                  "size": "small"
+                },
+                {
+                  "button": "End",
+                  "tone": "red"
+                }
+              ],
+              "dir": "row",
+              "look": "pill"
+            }
+          ],
+          "look": "panel",
+          "gap": 12
+        },
+        {
+          "box": [
+            {
+              "box": [
+                {
+                  "ring": "Noah",
+                  "tone": "blue",
+                  "pulse": true
+                },
+                {
+                  "text": "Listening",
+                  "size": "small"
+                }
+              ],
+              "look": "outline",
+              "grow": true,
+              "align": "center"
+            },
+            {
+              "box": [
+                {
+                  "text": "Battery",
+                  "size": "small"
+                },
+                {
+                  "text": "72%",
+                  "size": "number"
+                },
+                {
+                  "bar": 0.72,
+                  "tone": "green"
+                },
+                {
+                  "line": true
+                },
+                {
+                  "box": [
+                    {
+                      "icon": "clock"
+                    },
+                    {
+                      "text": "About five hours left"
+                    }
+                  ],
+                  "dir": "row"
+                }
+              ],
+              "look": "outline",
+              "grow": true
+            }
+          ],
+          "dir": "row"
+        }
+      ]
+    },
+    {
+      "type": "draft",
+      "title": "Email to Sam",
+      "send": "Send it",
+      "text": "Hi Sam,\n\nThe kitchen quote came in at $4,200, which is under what we planned. I'd like to say yes on Friday unless you see a problem.\n\nThanks,\nAlex"
     }
   ]
 }

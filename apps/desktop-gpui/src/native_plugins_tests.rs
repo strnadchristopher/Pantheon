@@ -107,6 +107,9 @@ fn every_catalog_block_has_a_native_tree() {
             "simulate" => "1744940",
             "form" => "Weekend",
             "app" => "Each pays: $33.98",
+            "drawing" => "Your phone sends",
+            "mockup" => "A chat with a call bar",
+            "draft" => "Email to Sam",
             "flow" => "Tokens",
             "steps" => "Into",
             "layers" => "Routes packets",
@@ -544,6 +547,65 @@ fn financial_change_and_file_sources_keep_their_meaning() {
         |n| n.text.contains("Export · file · 2026-11-18 · Screener CSV") && n.action.is_none()
     ));
     assert!(!tree.walk().any(|n| n.kind == Kind::Error));
+}
+
+#[test]
+fn a_picture_this_build_cannot_read_says_what_it_shows() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    for b in [
+        json!({"type":"drawing","title":"Path","alt":"Two boxes and an arrow.","svg":"<svg/>"}),
+        json!({"type":"mockup","alt":"Two boxes and an arrow.","body":[{"blob":1}]}),
+        json!({"type":"hologram","alt":"Two boxes and an arrow."}),
+    ] {
+        let tree = p.render(&View {
+            data: json!({"blocks":[b]}),
+            ..View::default()
+        });
+        assert!(
+            tree.walk()
+                .any(|n| n.kind == Kind::Text && n.text == "Two boxes and an arrow.")
+        );
+        assert!(!tree.walk().any(|n| n.text.contains("svg")));
+    }
+}
+
+#[test]
+fn a_draft_keeps_what_was_typed_and_goes_back_whole() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"draft","title":"Email to Sam","text":"Hi","send":"Send it"}],"follow_ups":[{"label":"Shorter","run":"Make it shorter."}]})));
+    let action = |h: &Host, node: &str| {
+        h.render(&key)
+            .walk()
+            .find(|n| n.key == node)
+            .unwrap()
+            .action
+            .clone()
+            .unwrap()
+    };
+    let mut edit = action(&h, "0/text");
+    edit.value["value"] = json!("Hi Sam,\n\nYes.");
+    for effect in h.act(&key, &edit).unwrap() {
+        match effect {
+            Effect::Local { key: k, value } => h.local(&key, k, value),
+            Effect::Save { key: k, value } => h.saved(&key, k, value),
+            _ => panic!("unexpected effect"),
+        }
+    }
+    let sent = h.act(&key, &action(&h, "0/send")).unwrap();
+    assert!(matches!(&sent[..], [Effect::Send { text, force: true }]
+        if text == "Send it: Email to Sam\n\nHi Sam,\n\nYes."));
+    let copied = h.act(&key, &action(&h, "0/copy")).unwrap();
+    assert!(matches!(&copied[..], [Effect::Copy(text)] if text == "Hi Sam,\n\nYes."));
+    let next = h.act(&key, &action(&h, "follow-up/0")).unwrap();
+    assert!(
+        matches!(&next[..], [Effect::Send { text, force: false }] if text == "Make it shorter.")
+    );
+    edit.value["value"] = json!("x".repeat(8_001));
+    assert!(h.act(&key, &edit).is_err());
 }
 
 #[test]

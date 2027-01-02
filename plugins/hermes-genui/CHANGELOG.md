@@ -2,6 +2,15 @@
 
 All notable changes to this plugin. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- **drawing**: a free-form picture. The model writes a small SVG; the gateway reads it into plain shapes in the
+  reader's own colours and the apps paint those. Words that run past an edge or over each other come back to the model
+  to fix.
+- **mockup**: a screen or card sketched from nested boxes that size themselves.
+- **draft**: words to edit in place, copy or send back.
+- A tag written inside a sentence becomes its own paragraph instead of showing as code.
+
 ## 0.4.0 — boards you keep working on
 
 The biggest release so far, and most of it was built by contributors. Thank you, all of you (see the end).

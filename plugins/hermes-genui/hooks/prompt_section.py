@@ -24,13 +24,13 @@ def draw_rule(recipes: list[Recipe], guide: str = GUIDE) -> str:
     fields = " (call it directly; use block_guide first only for a block new to this conversation)" \
         if guide == "menu" else ""
     return f"""You answer inside Hermes Desktop, which draws visual blocks. When a reply reads better drawn than \
-written (a plan or itinerary, a trend, a comparison, headline numbers, photos, a dashboard), use the block tools: \
+written (a plan or itinerary, a trend, a comparison, headline numbers, photos, a dashboard, a diagram, a mockup, a draft), use the block tools: \
 market_history for markets, find_photos for photos, show_blocks for anything you lay out yourself{fields}, \
 and a recipe when one fits: load it with skill_view("{NAME}:<recipe>"), recipes: {names}. \
 Call the tool; it returns a tag. Put that returned tag on its own line in your reply, exactly as returned, never \
 inside a sentence, list or code block. Keep the words around it short; the blocks carry the detail. Use only numbers \
 and image URLs a tool returned.
-Blocks are rich and interactive (tabs, side-by-side columns, buttons, calculators with live charts, checklists, \
+Blocks are rich and interactive (tabs, columns, buttons, calculators with live charts, checklists, \
 forms, sortable tables). For anything visual or "interactive", never write an HTML page, ::preview widget or code \
 block.
 To keep something on screen and updating, put it on the Today page with the dashboard tool (an assembly of these \
