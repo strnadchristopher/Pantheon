@@ -28,6 +28,8 @@ import logging
 import time
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from gateway import asks
 from gateway.agent_identity import agents_for
 from gateway.owner_identity import host_owner_subject, same_owner
@@ -535,11 +537,22 @@ def _recent_rows(reader):
 
 # --- the snapshot -------------------------------------------------------------------------------
 
+def _sendable(row):
+    """Whether the contract takes *row*: one it refuses would fail the whole list for every client."""
+    from tui_gateway.contracts.home_attention import AttentionRow
+    try:
+        AttentionRow.model_validate({**row, 'dismissible': False})
+    except ValidationError as exc:
+        logger.warning('attention row %s left out: %s', row['key'], exc.errors(include_input=False)[:3])
+        return False
+    return True
+
+
 def _grouped(reader, prefs):
     collapsed = set(prefs['collapsed'])
     dismissed = prefs['dismissed']
     rows = [row for row in reader.rows.values()
-            if not (row['state'] == 'done' and dismissed.get(row['key'], -1) >= row['since'])]
+            if not (row['state'] == 'done' and dismissed.get(row['key'], -1) >= row['since']) and _sendable(row)]
     rows.sort(key=lambda row: (-row['since'], row['key']))
     # Needs You first, so the cap never drops an old ask for newer work.
     by_state = {state: [row for row in rows if row['state'] == state] for state in ('needs_you', 'running', 'done')}

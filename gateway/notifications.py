@@ -699,12 +699,24 @@ def _authorize(connection):
     return owner(connection)
 
 
+def _sendable(wire):
+    """Whether the contract takes *wire*: one it refuses would fail the whole list for every client."""
+    from pydantic import ValidationError
+    from tui_gateway.contracts.notifications import Notification
+    try:
+        Notification.model_validate(wire)
+    except ValidationError as exc:
+        logger.warning('notification %s left out: %s', wire.get('id'), exc.errors(include_input=False)[:3])
+        return False
+    return True
+
+
 async def list_rpc(connection, ref, params):
     from tui_gateway.contracts.notifications import NotificationListParams
     _parse(NotificationListParams, params)
     authority, _ = _authorize(connection)
     ensure_watcher(authority)
-    wires = [record['wire'] for record in gate(authority).open()]
+    wires = [record['wire'] for record in gate(authority).open() if _sendable(record['wire'])]
     return {'notifications': sorted((dict(wire) for wire in wires), key=lambda wire: -wire['created_at'])}
 
 
