@@ -37,7 +37,7 @@ def test_verified_on_the_board_means_the_quick_check_passed():
 
 
 def test_a_closing_instruction_completes_the_card():
-    assert 'A closing instruction counts' in project_board.BOARD_GUIDANCE
+    assert 'in the same turn when you carry out a closing instruction' in project_board.BOARD_GUIDANCE
     assert 'to read' not in project_board.BOARD_GUIDANCE, 'every reply is something to read, so no card would finish'
 
 
