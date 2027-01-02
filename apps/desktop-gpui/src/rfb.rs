@@ -8,7 +8,8 @@
 //!
 //! It speaks RFB 3.8 with security type None (all Xvnc offers behind the 0600 socket), asks for a
 //! 32-bit little-endian true-colour format whose bytes are B, G, R, X (the order GPUI's textures
-//! use), and negotiates ZRLE (lossless, zlib) with CopyRect and Raw, plus the DesktopSize and
+//! use), and negotiates Tight (pictures as JPEG, text and flat areas lossless) with ZRLE, CopyRect
+//! and Raw for servers without it, plus the DesktopSize and
 //! ExtendedDesktopSize pseudo-encodings so a resize of the bot's screen follows through. Xvnc draws
 //! the pointer into the framebuffer because the cursor pseudo-encoding is not offered.
 
@@ -19,18 +20,25 @@ use std::{
 
 const ENC_RAW: i32 = 0;
 const ENC_COPY_RECT: i32 = 1;
+const ENC_TIGHT: i32 = 7;
 const ENC_ZRLE: i32 = 16;
+/// JPEG quality 7 of 9 and compression level 1 of 9: a moving page stays smooth on a busy host.
+const TIGHT_QUALITY: i32 = -25;
+const TIGHT_EFFORT: i32 = -255;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_LAST_RECT: i32 = -224;
 const ENC_EXTENDED_DESKTOP_SIZE: i32 = -308;
 /// The encodings this client asks for, in preference order.
-pub const ENCODINGS: [i32; 6] = [
+pub const ENCODINGS: [i32; 9] = [
+    ENC_TIGHT,
     ENC_ZRLE,
     ENC_COPY_RECT,
     ENC_RAW,
     ENC_DESKTOP_SIZE,
     ENC_EXTENDED_DESKTOP_SIZE,
     ENC_LAST_RECT,
+    TIGHT_QUALITY,
+    TIGHT_EFFORT,
 ];
 /// Largest framebuffer side accepted from a server (8K is plenty; protects the allocation).
 const MAX_SIDE: u16 = 8192;
@@ -185,6 +193,7 @@ pub struct Decoder {
     pub fb: Framebuffer,
     zlib: flate2::Decompress,
     zrle: Vec<u8>,
+    tight: [flate2::Decompress; 4],
     /// A resize asked for a full (non-incremental) refresh on the next request.
     full_refresh: bool,
 }
@@ -225,6 +234,7 @@ impl Decoder {
             fb: Framebuffer::default(),
             zlib: flate2::Decompress::new(true),
             zrle: Vec::new(),
+            tight: std::array::from_fn(|_| flate2::Decompress::new(true)),
             full_refresh: false,
         }
     }
@@ -501,6 +511,12 @@ impl Decoder {
                 applied?;
                 Ok(Some(4 + len))
             }
+            ENC_TIGHT => {
+                if !self.fb.contains(x, y, w, h) {
+                    return err("Tight rectangle outside the screen");
+                }
+                tight(&mut self.fb, &mut self.tight, b, x, y, w, h)
+            }
             ENC_DESKTOP_SIZE => {
                 self.resize(w, h, events)?;
                 Ok(Some(0))
@@ -571,6 +587,202 @@ fn inflate(
             return err("ZRLE data stalled");
         }
     }
+}
+
+/// A Tight length: 7 bits a byte, at most three bytes. `(length, bytes used)`.
+fn tight_len(b: &[u8]) -> Option<(usize, usize)> {
+    let mut len = 0;
+    for i in 0..3 {
+        let byte = usize::from(*b.get(i)?);
+        if i == 2 {
+            return Some((len | byte << 14, 3));
+        }
+        len |= (byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some((len, i + 1));
+        }
+    }
+    None
+}
+
+/// Decode one Tight rectangle (pixels are R,G,B for this pixel format) at the front of `b`. Returns
+/// the bytes it took, or None to wait for the rest; nothing is applied before all of it is here.
+fn tight(
+    fb: &mut Framebuffer,
+    streams: &mut [flate2::Decompress; 4],
+    b: &[u8],
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+) -> Result<Option<usize>, ProtocolError> {
+    let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+    let Some(&control) = b.first() else {
+        return Ok(None);
+    };
+    let reset = |streams: &mut [flate2::Decompress; 4]| {
+        for (n, stream) in streams.iter_mut().enumerate() {
+            if control & 1 << n != 0 {
+                stream.reset(true);
+            }
+        }
+    };
+    let kind = control >> 4;
+    if kind == 8 {
+        if b.len() < 4 {
+            return Ok(None);
+        }
+        reset(streams);
+        for p in 0..w * h {
+            fb.put(x + p % w, y + p / w, [b[3], b[2], b[1]]);
+        }
+        return Ok(Some(4));
+    }
+    if kind == 9 {
+        let Some((len, used)) = tight_len(&b[1..]) else {
+            return Ok(None);
+        };
+        let end = 1 + used + len;
+        if b.len() < end {
+            return Ok(None);
+        }
+        reset(streams);
+        tight_jpeg(fb, &b[1 + used..end], x, y, w, h)?;
+        return Ok(Some(end));
+    }
+    if kind > 7 {
+        return err(format!("unknown Tight compression {kind}"));
+    }
+    let mut at = 1;
+    let filter = if kind & 4 != 0 {
+        let Some(&filter) = b.get(at) else {
+            return Ok(None);
+        };
+        at += 1;
+        filter
+    } else {
+        0
+    };
+    let mut palette = Vec::new();
+    let size = match filter {
+        0 | 2 => w * h * 3,
+        1 => {
+            let Some(&last) = b.get(at) else {
+                return Ok(None);
+            };
+            let colours = last as usize + 1;
+            at += 1;
+            if b.len() < at + colours * 3 {
+                return Ok(None);
+            }
+            palette.extend(
+                b[at..at + colours * 3]
+                    .chunks_exact(3)
+                    .map(|c| [c[2], c[1], c[0]]),
+            );
+            at += colours * 3;
+            if colours <= 2 {
+                w.div_ceil(8) * h
+            } else {
+                w * h
+            }
+        }
+        other => return err(format!("unknown Tight filter {other}")),
+    };
+    let mut inflated = Vec::new();
+    let (data, end) = if size < 12 {
+        if b.len() < at + size {
+            return Ok(None);
+        }
+        reset(streams);
+        (&b[at..at + size], at + size)
+    } else {
+        let Some((len, used)) = tight_len(&b[at..]) else {
+            return Ok(None);
+        };
+        let start = at + used;
+        if b.len() < start + len {
+            return Ok(None);
+        }
+        reset(streams);
+        inflate(
+            &mut streams[(kind & 3) as usize],
+            &b[start..start + len],
+            &mut inflated,
+            size,
+        )?;
+        if inflated.len() != size {
+            return err("Tight data of the wrong size");
+        }
+        (&inflated[..], start + len)
+    };
+    match filter {
+        1 => {
+            for p in 0..w * h {
+                let (column, line) = (p % w, p / w);
+                let index = if palette.len() <= 2 {
+                    data[line * w.div_ceil(8) + column / 8] >> (7 - column % 8) & 1
+                } else {
+                    data[p]
+                };
+                let colour = *palette
+                    .get(index as usize)
+                    .ok_or_else(|| ProtocolError("Tight palette index out of range".into()))?;
+                fb.put(x + column, y + line, colour);
+            }
+        }
+        2 => {
+            // Each pixel is the difference from left + up - up-left, clamped.
+            let mut above = vec![[0u8; 3]; w];
+            for line in 0..h {
+                let (mut left, mut corner) = ([0u8; 3], [0u8; 3]);
+                for (column, above) in above.iter_mut().enumerate() {
+                    let d = &data[(line * w + column) * 3..][..3];
+                    let pixel: [u8; 3] = std::array::from_fn(|c| {
+                        let guess = i16::from(left[c]) + i16::from(above[c]) - i16::from(corner[c]);
+                        (guess.clamp(0, 255) as u8).wrapping_add(d[c])
+                    });
+                    (corner, left) = (*above, pixel);
+                    *above = pixel;
+                    fb.put(x + column, y + line, [pixel[2], pixel[1], pixel[0]]);
+                }
+            }
+        }
+        _ => {
+            for (p, c) in data.chunks_exact(3).enumerate() {
+                fb.put(x + p % w, y + p / w, [c[2], c[1], c[0]]);
+            }
+        }
+    }
+    Ok(Some(end))
+}
+
+fn tight_jpeg(
+    fb: &mut Framebuffer,
+    jpeg: &[u8],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) -> Result<(), ProtocolError> {
+    use zune_jpeg::{
+        JpegDecoder,
+        zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+    };
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    let pixels = decoder
+        .decode()
+        .map_err(|_| ProtocolError("corrupt screen picture".into()))?;
+    if decoder.dimensions() != Some((w, h)) || pixels.len() != w * h * 4 {
+        return err("screen picture of the wrong size");
+    }
+    let stride = fb.width as usize * 4;
+    for (line, row) in pixels.chunks_exact(w * 4).enumerate() {
+        let at = (y + line) * stride + x * 4;
+        fb.data[at..at + w * 4].copy_from_slice(row);
+    }
+    Ok(())
 }
 
 /// Decode ZRLE tiles (64×64, CPIXEL = 3 bytes B,G,R for this pixel format) into `fb`.
@@ -910,10 +1122,12 @@ async fn run_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     use tokio::time::{Instant as TokioInstant, interval_at, timeout};
     use tokio_tungstenite::tungstenite::Message;
     const PING_EVERY: Duration = Duration::from_secs(10);
+    /// A backend that stalls for a while comes back; reopening the screen would cost more.
+    const PINGS_LOST: u32 = 3;
     let mut decoder = Decoder::new();
     let mut meter = Meter::default();
     let mut heartbeat = interval_at(TokioInstant::now() + PING_EVERY, PING_EVERY);
-    let mut awaiting_pong = false;
+    let mut unanswered = 0;
     let first_frame_deadline = tokio::time::sleep(IO_TIMEOUT + PING_EVERY);
     tokio::pin!(first_frame_deadline);
     loop {
@@ -922,10 +1136,10 @@ async fn run_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 return stream_closed(None, "The screen did not send its first frame");
             }
             _ = heartbeat.tick() => {
-                if awaiting_pong {
+                if unanswered == PINGS_LOST {
                     return stream_closed(None, "The screen stream stopped responding");
                 }
-                awaiting_pong = true;
+                unanswered += 1;
                 Message::Ping(Vec::new().into())
             }
             message = socket.next() => {
@@ -935,7 +1149,7 @@ async fn run_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         return stream_closed(frame.map(|f| f.code.into()), "The screen stream closed");
                     }
                     Some(Ok(Message::Pong(_))) => {
-                        awaiting_pong = false;
+                        unanswered = 0;
                         continue;
                     }
                     Some(Ok(Message::Ping(_))) => {
@@ -946,6 +1160,7 @@ async fn run_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     }
                     _ => return stream_closed(None, "The screen stream dropped"),
                 };
+                unanswered = 0;
                 meter.bytes(bytes.len());
                 let events = match decoder.feed(&bytes) {
                     Ok(events) => events,
@@ -1173,6 +1388,51 @@ mod tests {
         d.request_update();
         let out = d.take_output();
         assert_eq!(&out[out.len() - 10..], &[3, 0, 0, 0, 0, 0, 0, 8, 0, 6]);
+    }
+
+    #[test]
+    fn tight_fill_palette_copy_and_gradient_paint_whatever_way_the_bytes_arrive() {
+        let mut d = handshaken(4, 4);
+        let mut z = flate2::Compress::new(flate2::Compression::fast(), true);
+        let mut wire = vec![0, 0, 0, 4];
+        wire.extend(rect(0, 0, 4, 1, ENC_TIGHT));
+        wire.extend_from_slice(&[0x80, 10, 20, 30]);
+        // Two colours, one bit a pixel: short enough to come uncompressed.
+        wire.extend(rect(0, 1, 4, 1, ENC_TIGHT));
+        wire.extend_from_slice(&[0x40, 1, 1, 1, 2, 3, 4, 5, 6, 0b0101_0000]);
+        wire.extend(rect(0, 2, 4, 1, ENC_TIGHT));
+        let packed = zlib(&[7, 8, 9, 7, 8, 9, 1, 1, 1, 2, 2, 2], &mut z);
+        wire.extend_from_slice(&[0x00, packed.len() as u8]);
+        wire.extend(packed);
+        // Gradient on the same zlib stream: a flat row is one pixel and then no differences.
+        wire.extend(rect(0, 3, 4, 1, ENC_TIGHT));
+        let packed = zlib(&[50, 60, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut z);
+        wire.extend_from_slice(&[0x40, 2, packed.len() as u8]);
+        wire.extend(packed);
+        let mut events = Vec::new();
+        for byte in wire {
+            events.extend(d.feed(&[byte]).unwrap());
+        }
+        assert_eq!(events, vec![Event::Frame]);
+        let line = |n: usize| &d.fb.data[n * 16..][..16];
+        assert_eq!(line(0), [30, 20, 10, 255].repeat(4));
+        assert_eq!(line(1), [[3, 2, 1, 255], [6, 5, 4, 255]].concat().repeat(2));
+        assert_eq!(
+            line(2),
+            [9, 8, 7, 255, 9, 8, 7, 255, 1, 1, 1, 255, 2, 2, 2, 255]
+        );
+        assert_eq!(line(3), [70, 60, 50, 255].repeat(4));
+    }
+
+    #[test]
+    fn a_broken_tight_picture_ends_the_stream_instead_of_painting() {
+        for body in [&[0x90, 3, 1, 2, 3][..], &[0xa0][..]] {
+            let mut d = handshaken(4, 4);
+            let mut wire = vec![0, 0, 0, 1];
+            wire.extend(rect(0, 0, 4, 4, ENC_TIGHT));
+            wire.extend_from_slice(body);
+            assert!(d.feed(&wire).is_err());
+        }
     }
 
     #[test]

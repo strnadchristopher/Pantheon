@@ -166,7 +166,7 @@ def open_stream(screen: BrowserScreen) -> tuple[socket.socket, subprocess.Popen]
     ours, theirs = socket.socketpair()
     argv = ["x11vnc", "-inetd", "-norc", "-quiet", "-nopw", "-shared", "-display", screen.display,
             "-xkb", "-add_keysyms", "-repeat", "-noipv6", "-nolookup", "-noprimary",
-            "-wait", "15", "-defer", "10", "-o", "/dev/null"]
+            "-wait", "10", "-defer", "5", "-o", "/dev/null"]
     if screen.xauthority:
         argv += ["-auth", screen.xauthority]
     env = {**served_profile_child_env(inherit_credentials=False), "DISPLAY": screen.display}
