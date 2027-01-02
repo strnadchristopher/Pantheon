@@ -724,11 +724,19 @@ def _compression_lineage(db, session_id):
     from persistence_assembly import Persistence
     ids, current = {session_id}, session_id
     if isinstance(db, Persistence):
+        # A compression child keeps its parents, and every open chat asks for its walk every 3 s.
+        walks = db.__dict__.setdefault('_compression_walks', {})
+        if (held := walks.get(session_id)) is not None:
+            return held
         row = db.sessions.get(current)
         while row and db.lineage.is_compression_child(row) and row.parent_session_id not in ids and len(ids) < 200:
             current = row.parent_session_id
             ids.add(current)
             row = db.sessions.get(current)
+        if len(ids) > 1:  # one without parents yet may still become a compression child
+            if len(walks) >= 512:
+                walks.clear()
+            walks[session_id] = frozenset(ids)
         return frozenset(ids)
     is_child, get = getattr(db, '_is_compression_child_row', None), getattr(db, 'get_session', None)
     if callable(is_child) and callable(get):

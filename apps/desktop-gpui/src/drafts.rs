@@ -510,6 +510,11 @@ impl Store {
         }
     }
 
+    /// Where this profile's `saved_pages` live.
+    pub fn pages_directory(&self) -> PathBuf {
+        self.path.with_extension("pages")
+    }
+
     pub fn load(&mut self) -> io::Result<Option<State>> {
         let file = match fs::File::open(&self.path) {
             Ok(file) => file,

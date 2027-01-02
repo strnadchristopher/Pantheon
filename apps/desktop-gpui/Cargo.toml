@@ -52,6 +52,8 @@ rand = "0.8.5"
 base64 = "0.22"
 webbrowser = "1.0"
 unicode-segmentation = "=1.13.3"
+# The JPEG half of the screen stream's Tight encoding; GPUI already builds it.
+zune-jpeg = "=0.5.15"
 uuid = { version = "=1.26.1", features = ["v4"] }
 
 image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }

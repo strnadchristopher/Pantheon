@@ -378,11 +378,11 @@ def read_page(store, target, order, after, limit, *, profile_home, inline_images
     plus the tool results that stay with their call. A window whose rows all project to nothing (hidden
     scaffolding) is read past, so an empty page is the end. *whole*: ``_whole_lineage``, decided here
     when None. *view*: only Home's rows of that audience (``gateway/conclave.py``); the others are read past
-    and take no place on the page. *omit*: ``omit_reasoning``, before the page's bytes are counted."""
+    and take no place on the page. *omit*: ``omit_reasoning``, else ``plain_reasoning``, before the page's bytes are counted."""
     from gateway.session_assist import _apply_annotations
     from gateway.session_controls import display_projection
     from gateway.session_home import is_home
-    from gateway.session_reasoning import omit_reasoning
+    from gateway.session_reasoning import omit_reasoning, plain_reasoning
     latest = order == 'latest'
     count = limit + _TOOL_RUN if view is None else MAX_PAGE_ROWS + _TOOL_RUN
     home = is_home(store, target)
@@ -407,7 +407,7 @@ def read_page(store, target, order, after, limit, *, profile_home, inline_images
                 _call_context(store, shown, segments) + marked, profile_home, image_urls=inline_images))
             # What the user typed, where the stored prompt was rewritten: as a resume's rows carry it.
             projected = _apply_annotations(projected, submissions or {})
-            return omit_reasoning(projected) if omit else projected
+            return (omit_reasoning if omit else plain_reasoning)(projected)
         projected, taken = _fit(project, roles, latest, _take(roles, latest, limit - len(page)))
         through = max([through, *(rows[index]['_row_id'] for index, _ in items[:taken]
                                   if isinstance(rows[index].get('_row_id'), int))])

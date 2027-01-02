@@ -327,6 +327,24 @@ struct ClosedTranscript {
     todo_state: serde_json::Value,
 }
 
+impl ClosedTranscript {
+    /// A chat's newest page; None when it has nothing to show.
+    fn of_page(stored: String, older: Option<String>, messages: Vec<Message>) -> Option<Self> {
+        (!messages.is_empty()).then(|| Self {
+            stored,
+            older,
+            parsed: messages.iter().map(|_| OnceCell::new()).collect(),
+            artifacts: hermes_desktop_gpui::chat_files::collect_artifacts(&messages),
+            messages,
+            transcript_etag: None,
+            prefix_etag: None,
+            stored_message_count: 0,
+            stored_display_count: 0,
+            todo_state: serde_json::Value::Null,
+        })
+    }
+}
+
 const CLOSED_TRANSCRIPTS: usize = 24;
 /// Shown when the eight-tile layout is full instead of silently ignoring the request.
 pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats open. Close one to start another.";

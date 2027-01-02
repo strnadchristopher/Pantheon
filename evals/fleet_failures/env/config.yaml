@@ -1,4 +1,0 @@
-agent:
-  verify_on_stop: false
-compression:
-  enabled: false

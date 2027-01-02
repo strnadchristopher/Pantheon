@@ -450,3 +450,15 @@ def test_pull_request_lines_and_check_states():
     text, ask = attention.prompt_ask('s', {'kind': 'approval', 'prompt_id': 'p', 'execution_generation': 1,
                                            'command': 'git push --force', 'description': '', 'choices': ['once', 'deny']})
     assert text == 'Wants to run git push --force' and [c['label'] for c in ask['choices']] == ['Approve', 'Deny']
+
+
+def test_a_row_the_contract_refuses_never_costs_the_others():
+    from types import SimpleNamespace
+
+    from gateway.session_home_attention import _grouped, _row
+
+    good = _row('a', 'a', 'Fine', 'chat', 'running', 'Thinking', 1.0)
+    bad = _row('b', 'b', 'x' * 9000, 'chat', 'running', 'Thinking', 2.0)
+    reader = SimpleNamespace(rows={'a': good, 'b': bad}, projects={})
+    groups = _grouped(reader, {'collapsed': [], 'dismissed': {}})
+    assert [row['key'] for group in groups for project in group['projects'] for row in project['rows']] == ['a']

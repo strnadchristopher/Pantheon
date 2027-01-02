@@ -3,7 +3,8 @@
 More than half of a transcript page is reasoning a reader has folded away: the provider's replay envelope
 (``reasoning_details``, signatures included) and the same text again in ``reasoning`` and
 ``reasoning_content``. ``session.transcript`` with ``reasoning: 'omit'`` leaves every reasoning field out and
-marks the rows that have readable text ``has_reasoning: true``; ``session.reasoning {session_id, row_id}``
+marks the rows that have readable text ``has_reasoning: true``; without it a row has that text once, in
+``reasoning``, and never the envelope. ``session.reasoning {session_id, row_id}``
 (with the page's ``subagent_id`` for a delegated child's row) returns that text when the reader opens the row.
 """
 import asyncio
@@ -78,6 +79,20 @@ def omit_reasoning(rows):
         kept = {key: value for key, value in row.items() if key not in _OMITTED}
         if row.get('role') == 'assistant' and reasoning_text(row).strip():
             kept['has_reasoning'] = True
+        out.append(kept)
+    return out
+
+
+def plain_reasoning(rows):
+    """Projected *rows* with their readable reasoning as plain text, once, in place of the replay envelope."""
+    out = []
+    for row in rows:
+        if _OMITTED.isdisjoint(row):
+            out.append(row)
+            continue
+        kept = {key: value for key, value in row.items() if key not in _OMITTED}
+        if text := reasoning_text(row):
+            kept['reasoning'] = text
         out.append(kept)
     return out
 

@@ -24,6 +24,7 @@ pub mod clock;
 pub mod closed_chats;
 pub mod drafts;
 pub mod error_log;
+pub mod saved_pages;
 pub mod tiling;
 
 pub mod approvals;

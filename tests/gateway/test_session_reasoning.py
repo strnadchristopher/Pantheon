@@ -36,8 +36,10 @@ async def test_a_page_leaves_reasoning_out_and_one_row_reads_it_back(tmp_path, m
         page = {row['text']: row for row in await rows(reasoning='omit')}
         assert signature not in json.dumps(page) and 'Look first' not in json.dumps(page)
         assert [text for text, row in page.items() if row.get('has_reasoning')] == ['plain', 'nested']
-        # Without the option the page is what it always was.
+        # Without the option a row has its readable thinking once, and nothing that is only for the provider.
         full = {row['text']: row for row in await rows()}
+        assert signature not in json.dumps(full) and json.dumps(full).count('Look first') == 1
+        assert full['nested']['reasoning'] == 'Check carefully' and 'reasoning' not in full['sealed']
         assert full['plain']['reasoning'] == 'Look first' and 'has_reasoning' not in full['plain']
 
         async def read(row_id, connection=owner):
