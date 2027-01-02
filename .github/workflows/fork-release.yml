@@ -204,7 +204,7 @@ jobs:
             apps/desktop-gpui/target/release
             apps/desktop-gpui/target/debug
             apps/desktop-gpui/target/.cargo-source-mtimes.json
-          key: gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**') }}
+          key: gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/vendor/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**') }}
           restore-keys: |
             gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
       - name: Restore unchanged source mtimes for Cargo fingerprint reuse
@@ -219,6 +219,7 @@ jobs:
             apps/desktop-gpui/Cargo.lock \
             apps/desktop-gpui/build.rs \
             apps/desktop-gpui/src \
+            apps/desktop-gpui/vendor \
             apps/desktop-gpui/plugins \
             apps/desktop-gpui/examples \
             apps/desktop-gpui/scripts \
@@ -260,6 +261,7 @@ jobs:
             apps/desktop-gpui/Cargo.lock \
             apps/desktop-gpui/build.rs \
             apps/desktop-gpui/src \
+            apps/desktop-gpui/vendor \
             apps/desktop-gpui/plugins \
             apps/desktop-gpui/examples \
             apps/desktop-gpui/scripts \
