@@ -201,15 +201,9 @@ def _miss(authority, session_id, admission_id):
         missed.append(admission_id)
 
 
-async def _behind_missed(authority, session_id, admission_id, generation):
-    """Whether an earlier message no turn took is still queued; this one then waits behind it. One that still waits
-    for the agent of a turn before *generation* missed it: that turn is over."""
+async def still_missed(authority, session_id):
+    """Whether a message noted by ``_miss`` is still queued. One that has started its own turn since is forgotten."""
     missed = authority.__dict__.setdefault('missed_turn', {})
-    for (waiting_session, other), (ids, _) in authority.__dict__.get('steers_awaiting_agent', {}).items():
-        if waiting_session == session_id and other < generation:
-            for key, by_person in ids:
-                if by_person and key != admission_id:
-                    _miss(authority, session_id, key)
     if not (waiting := tuple(missed.get(session_id, ()))):
         return False
     rows = await asyncio.to_thread(lambda: [authority_persistence(authority).admissions.get(admission_id=key) for key in waiting])
@@ -217,6 +211,19 @@ async def _behind_missed(authority, session_id, admission_id, generation):
     missed[session_id] = [key for key in missed.get(session_id, ()) if key in queued or key not in waiting]
     if not missed[session_id]:
         del missed[session_id]
+        return False
+    return True
+
+
+async def _behind_missed(authority, session_id, admission_id, generation):
+    """Whether an earlier message no turn took is still queued; this one then waits behind it. One that still waits
+    for the agent of a turn before *generation* missed it: that turn is over."""
+    for (waiting_session, other), (ids, _) in authority.__dict__.get('steers_awaiting_agent', {}).items():
+        if waiting_session == session_id and other < generation:
+            for key, by_person in ids:
+                if by_person and key != admission_id:
+                    _miss(authority, session_id, key)
+    if not await still_missed(authority, session_id):
         return False
     _miss(authority, session_id, admission_id)
     return True
