@@ -36,7 +36,7 @@ def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     path = tmp_path / "config.yaml"
-    # Pantheon: the turn also applies compression.max_prompt_tokens (default 150000) to the agent; disable
+    # Pantheon: the turn also applies compression.max_prompt_tokens (default 300000) to the agent; disable
     # the cap here so the thresholds below stay the native-compaction ones under test.
     frozen = {"compression": {"codex_responses_native": False, "max_prompt_tokens": 0}}
     policy = build_policy({"source": "gui", "cwd": str(tmp_path)}, frozen)

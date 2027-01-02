@@ -97,12 +97,12 @@ def test_default_cap_compacts_a_cold_million_token_session_before_first_request(
     agent = _make_agent(monkeypatch, tmp_path, max_attempts=3)
     compressor = agent.context_compressor
     compressor.context_length = 1_000_000
-    assert compressor.threshold_tokens == 150_000
+    assert compressor.threshold_tokens == 300_000
     assert not compressor.last_real_prompt_tokens
 
     history = [
         {"role": "user" if i % 2 == 0 else "assistant", "content": "old context " * 2_000}
-        for i in range(30)
+        for i in range(60)
     ]
     send = agent.client.chat.completions.create
     send.return_value = _stop_response()

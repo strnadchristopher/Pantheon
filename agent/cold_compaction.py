@@ -3,7 +3,7 @@
 A follow-up on a chat nobody touched for longer than its cache lasted (5 minutes or an hour,
 whichever tier it used) re-sends the whole context at full price: nothing it carries is cached any
 more. The ratio threshold never notices on a large window (half of 1M is never reached, and the
-150k prompt cap still lets 149k go out cold), and the cache-edge compactor only runs for a chat that
+300k prompt cap still lets 299k go out cold), and the cache-edge compactor only runs for a chat that
 still has a live, keep-alive warmed agent. So the send itself decides: when the cache is certainly
 cold (or the route or seat changed, which is the same thing for the cache) and the request would
 carry more than ``compression.cold_compact_tokens`` (absolute, default 100k), the chat is compacted
