@@ -149,13 +149,6 @@ def _steer_parts(agent) -> list:
     return list(parts)
 
 
-def steer_awaits_request(agent) -> bool:
-    """Whether a saved admission is buffered. Only the drain right before a model request takes it: a turn that
-    ends after its last tool batch never reads it, and the buffer hands it back to run next."""
-    with _ic_lock(agent, "_pending_steer_lock"):
-        return any(part.ticket is not None for part in _steer_parts(agent))
-
-
 def _set_steer_parts(agent, parts: list) -> None:
     agent._pending_steer_parts = parts
     agent._pending_steer = "\n".join(part.text for part in parts) or None
@@ -513,11 +506,15 @@ class InterruptControlMixin:
             self._redirect_last_drain_voices = vars(self).pop("_pending_redirect_voices", None) or []
         return text
 
-    def _drain_pending_steer(self) -> Optional[str]:
-        """Return the pending steer text (if any) and clear the slot; None when nothing is pending."""
+    def _drain_pending_steer(self, *, saved: bool = True) -> Optional[str]:
+        """Return the pending steer text (if any) and clear the slot; None when nothing is pending. Without
+        *saved*, a buffer holding a saved admission stays whole: only a request about to be sent takes one, so
+        a turn that ends first hands it back to run next."""
         with _ic_lock(self, "_pending_steer_lock"):
             text = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
             parts = _steer_parts(self)
+            if not saved and any(part.ticket is not None for part in parts):
+                return None
             _set_steer_parts(self, [])
             for part in parts:
                 if part.ticket is not None:

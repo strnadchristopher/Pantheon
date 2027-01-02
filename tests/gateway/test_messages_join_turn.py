@@ -8,7 +8,9 @@ import pytest
 
 from tests.waiting import async_wait_until
 
+from gateway import session_finite
 from tests.gateway.test_prompt_queued_controls import _call, _connection, _ledger, interactive
+from tests.gateway.test_prompt_queued_transfer import BufferedAgent
 from tests.gateway.test_session_authority_cancel_settlement import REF, _authority, _submit
 from tests.gateway.test_steer_attachments import _row, _running, _staged
 
@@ -185,6 +187,38 @@ async def test_a_message_still_being_prepared_is_not_passed_by_a_later_one(tmp_p
         await asyncio.gather(first, second)
         assert turn.agent.steers == ['first', 'second']
         await _finish(authority, turn)
+
+
+@pytest.mark.asyncio
+async def test_a_steer_without_an_id_stays_behind_a_message_waiting_for_the_turns_agent(tmp_path, monkeypatch):
+    """The turn is still building its agent, and an older app sends steers without a submission id."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    agent, claimed, build, release = BufferedAgent(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def execute(authority, ref, row):
+        claimed.set()
+        await asyncio.wait_for(build.wait(), 30)
+        authority.adopt_agent(ref.session_id, row['generation'], agent)
+        await asyncio.wait_for(release.wait(), 30)
+        agent._drain_pending_steer()
+        return 'done'
+
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(claimed.wait(), 30)
+        generation, conn = authority._handle(REF).execution_generation, _connection(authority)
+        for method, text, extra in (('session.steer', 'first', {'execution_generation': generation}),
+                                    ('prompt.submit', 'second', {'input_id': 'second'}),
+                                    ('session.steer', 'third', {'execution_generation': generation})):
+            reply = await _call(conn, method, text=text, **extra)
+            assert 'error' not in reply, reply
+        build.set()
+        await async_wait_until(lambda: (agent._pending_steer or '').count('\n') == 2, what='every message joins')
+        assert agent._pending_steer == 'first\nsecond\nthird'
+        release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 30)
 
 
 @pytest.mark.asyncio

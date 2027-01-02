@@ -232,10 +232,20 @@ async def correct(connection, ref, params, *, verb):
     voice_stop = getattr(connection, '_typed_voice_stop', None)
     if voice_stop is not None and await voice_stop(ref, params):
         return {'voice_stopped': True}
+    if params.get('submission_id') is None and verb == 'steer' and _send_ahead(connection.authority, ref):
+        params = {**params, 'submission_id': f'steer-{uuid.uuid4()}'}
     if params.get('submission_id') is not None:
         return await durable_steer(connection, ref, params)
     return await correct_running(connection.authority, ref, params['execution_generation'], params['text'],
                                  verb=verb, voice=voice)
+
+
+def _send_ahead(authority, ref):
+    """Whether a person's earlier send has not reached the running turn yet: it is still being prepared, or waits for
+    that turn's agent. A steer handed straight to the agent would pass it, so this one takes the same path behind it."""
+    live = authority.sessions.get(ref.session_id)
+    return (live is not None and live.join_lock.locked()
+            or any(session_id == ref.session_id for session_id, _ in authority.__dict__.get('steers_awaiting_agent', ())))
 
 
 async def durable_steer(connection, ref, params):

@@ -380,8 +380,20 @@ async def test_a_chats_sends_keep_their_order_across_lanes(rig):
     assert sends == [f"{step}:{req_id}" for req_id in ("one", "two", "three") for step in ("start", "done")]
 
 
+def break_socket(sock) -> asyncio.Event:
+    """The client is gone: from here every reply fails. Set once the first one did."""
+    failed = asyncio.Event()
+
+    async def broken(line):
+        failed.set()
+        raise RuntimeError("socket gone")
+
+    sock.send_text = broken
+    return failed
+
+
 @pytest.mark.asyncio
-async def test_a_steer_behind_a_prompt_its_dead_lane_never_ran_does_not_hold_the_close(rig, monkeypatch):
+async def test_sends_behind_a_dead_lane_are_still_delivered_in_order(rig):
     sock, gates, started, log = rig
     gates["session.resume"] = release = asyncio.Event()
     started["session.resume"] = busy = asyncio.Event()
@@ -390,11 +402,87 @@ async def test_a_steer_behind_a_prompt_its_dead_lane_never_ran_does_not_hold_the
     await asyncio.wait_for(busy.wait(), timeout=5.0)
     sock.inbound.put_nowait(send("one", "prompt.submit"))
     sock.inbound.put_nowait(send("two", "session.steer"))
-
-    async def broken(line):
-        raise RuntimeError("socket gone")
-
-    sock.send_text = broken
+    sock.inbound.put_nowait(rpc("poll", "session.info"))
+    break_socket(sock)
     release.set()
     await asyncio.wait_for(task, timeout=10.0)
-    assert "teardown" in log
+    assert log == ["start:slow", "done:slow", "start:one", "done:one", "start:two", "done:two", "teardown"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_steer_reply_does_not_drop_a_prompt_already_read(rig):
+    sock, gates, started, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    gates["session.steer"] = steer = asyncio.Event()
+    started["session.resume"] = busy = asyncio.Event()
+    started["session.interrupt"] = read = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("slow", "session.resume"))
+    await asyncio.wait_for(busy.wait(), timeout=5.0)
+    sock.inbound.put_nowait({**rpc("steer", "session.steer"), "params": {"session_id": "other"}})
+    sock.inbound.put_nowait(send("prompt", "prompt.submit"))
+    sock.inbound.put_nowait(rpc("stop", "session.interrupt"))  # read after the prompt, so the prompt is queued
+    await asyncio.wait_for(read.wait(), timeout=5.0)
+    failed = break_socket(sock)
+    steer.set()
+    await asyncio.wait_for(failed.wait(), timeout=5.0)
+    release.set()
+    await asyncio.wait_for(task, timeout=10.0)
+    assert "done:prompt" in log, log
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reply_after_a_profile_start_neither_hangs_the_close_nor_drops_a_send(rig, monkeypatch):
+    sock, _gates, started, log = rig
+    profile_started = asyncio.Event()
+    started["session.interrupt"] = read = asyncio.Event()
+
+    class _FakeAuthority:
+        actor = SimpleNamespace(profile_id="default")
+
+        def awaits_profile_start(self, req, held):
+            return ("profile", profile_started) if req["method"] == "prompt.submit" else None
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(ws_mod, "_authority_connection", lambda *a, **k: _FakeAuthority())
+    monkeypatch.setattr(server, "_skin_home_for", lambda _pid: None)
+    monkeypatch.setattr(ws_mod, "_WS_STEER_HEAD_START_S", 0.05)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for req_id, method in (("one", "prompt.submit"), ("two", "prompt.submit"), ("three", "session.steer")):
+        sock.inbound.put_nowait(send(req_id, method))
+    sock.inbound.put_nowait(rpc("stop", "session.interrupt"))
+    await asyncio.wait_for(read.wait(), timeout=5.0)
+    break_socket(sock)
+    profile_started.set()
+    _, hung = await asyncio.wait({task}, timeout=5.0)
+    if hung:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        pytest.fail(f"teardown hung: {log}")
+    assert [entry for entry in log if entry.startswith("done:") and entry != "done:stop"] == [
+        "done:one", "done:two", "done:three"]
+
+
+@pytest.mark.asyncio
+async def test_many_waiting_steers_delay_stop_no_longer_than_one(rig, monkeypatch):
+    monkeypatch.setattr(ws_mod, "_WS_STEER_HEAD_START_S", 1.0)
+    sock, gates, started, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = busy = asyncio.Event()
+    started["session.interrupt"] = stopped = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("slow", "session.resume"))
+        await asyncio.wait_for(busy.wait(), timeout=5.0)
+        sock.inbound.put_nowait(send("prompt", "prompt.submit"))
+        for number in range(8):
+            sock.inbound.put_nowait(send(f"steer-{number}", "session.steer"))
+        sock.inbound.put_nowait(send("stop", "session.interrupt"))
+        await asyncio.wait_for(stopped.wait(), timeout=4.0)
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, timeout=20.0)
+    assert [entry for entry in log if entry.startswith("done:steer")] == [f"done:steer-{n}" for n in range(8)]

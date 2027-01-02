@@ -995,6 +995,14 @@ class TestSteerPlacement:
         assert messages == _ROUND, "no model request follows yet"
         assert agent.withdraw_steer("1") is True, "a turn that ends here returns it to its queue place"
 
+    def test_a_saved_steer_that_arrives_as_the_last_tool_batch_drains_goes_back(self):
+        agent, messages = self._agent(), list(_ROUND)
+        drain = agent._drain_pending_steer
+        agent._drain_pending_steer = lambda **kw: (agent.steer("late", ticket="1"), drain(**kw))[1]
+        agent._apply_pending_steer_to_tool_results(messages, 1)
+        assert messages == _ROUND
+        assert agent.withdraw_steer("1") is True
+
     def test_a_steer_that_arrives_after_the_tool_batch_follows_the_one_before_it(self):
         agent, messages = self._agent(), list(_ROUND)
         agent.steer("first")

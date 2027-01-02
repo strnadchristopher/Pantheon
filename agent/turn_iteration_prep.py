@@ -180,7 +180,7 @@ def prepare_iteration(
     # standalone user row after the newest tool result (never smeared onto the tool row: that
     # row is already persisted append-only, so replay would diverge from the live request and
     # break the prompt cache — same contract as apply_pending_steer_to_tool_results).
-    _pre_api_steer = agent._drain_pending_steer()
+    _pre_api_steer = agent._drain_pending_steer(saved=False)  # saved ones: join_saved_steers
     if _pre_api_steer:
         _inject_pending_steer(agent, messages, _pre_api_steer, current_turn_user_idx)
 
@@ -284,6 +284,15 @@ def _previous_tool_round(messages: Any) -> list:
                 if isinstance(tc, dict)
             ]
     return []
+
+
+def join_saved_steers(agent: Any, messages: Any, turn_start: Any) -> bool:
+    """Append the saved steers, now that the request is going out; True when *messages* changed and the request
+    must be assembled again. Any earlier, compaction could still end the turn with them marked read."""
+    steer_text, rows = agent._drain_pending_steer(), len(messages)
+    if steer_text:
+        _inject_pending_steer(agent, messages, steer_text, turn_start)
+    return len(messages) > rows
 
 
 def _inject_pending_steer(agent: Any, messages: Any, steer_text: str, turn_start: Any = None) -> None:
