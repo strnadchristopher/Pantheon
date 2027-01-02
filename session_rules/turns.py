@@ -407,6 +407,8 @@ MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 VOICE_ASIDE_DISPLAY_METADATA_KEY = "voice_aside"
 #: On a mid-turn steer row: the admission ids whose text it carries (docs/delivery-contract.md).
 STEER_ADMISSIONS_METADATA_KEY = "steer_admissions"
+# The client ids of the same messages, in the same order: a client finds its own bubble by them.
+STEER_SUBMISSIONS_METADATA_KEY = "steer_submissions"
 # What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
 # ``content`` is the withheld placeholder, so every reader that hands transcript text to a model only ever sees
 # that; transcript views render this key instead.

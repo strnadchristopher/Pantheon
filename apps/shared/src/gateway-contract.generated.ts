@@ -6061,6 +6061,11 @@ export interface CanonicalPendingAdmission {
   automation?: boolean | null
   display_kind?: 'hidden' | 'oracle_handoff' | 'agent_message' | null
   audience?: 'main' | 'conclave' | null
+  attachments?: CanonicalAttachment[] | null
+}
+export interface CanonicalAttachment {
+  path: string
+  mime: string
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
@@ -6238,10 +6243,6 @@ export interface CanonicalSteerParams {
   voice_aside?: VoiceAside | null
   attachments?: CanonicalAttachment[] | null
   submission_id?: string | null
-}
-export interface CanonicalAttachment {
-  path: string
-  mime: string
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped

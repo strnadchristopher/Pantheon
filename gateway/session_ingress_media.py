@@ -151,6 +151,35 @@ def sniff_image_mime(data):
     return None
 
 
+def wire_attachments(payload):
+    """The committed attachments of an admission as the ``[{path, mime}]`` a client sends and reads."""
+    data = payload.get('attachments_v1') or {}
+    return [{'path': reference['path'], 'mime': mime}
+            for reference, mime in zip(data.get('media') or (), data.get('media_types') or ())]
+
+
+def keep_attachments(payload):
+    """Restart the retention age (``sweep_settled_media``) of a lost message's files, so a person can send it again.
+    False when one is gone or changed."""
+    media = (payload.get('attachments_v1') or {}).get('media') or []
+    try:
+        for path in restore_native_media(media):
+            os.utime(path)
+    except (OSError, ValueError, AuthorityRefusal):
+        return False
+    return True
+
+
+def attachable(path, staging):
+    """Whether a client may attach *path*: a file it staged, or the gateway's own retained copy of one
+    (``<root>/<sha256>/<name>``), which a lost message's notice hands back for a retry."""
+    return path.is_absolute() and (path.resolve().parent == staging or _retained(path))
+
+
+def _retained(path):
+    return path.parent.parent == native_inputs_root() and path.resolve() == path and len(path.parent.name) == 64
+
+
 def _admissible_mime(mime):
     """An admission image type, or an audio file / video a client staged for native input."""
     return mime in _ATTACHMENT_MIMES or (isinstance(mime, str) and mime.startswith(('audio/', 'video/')))
@@ -171,7 +200,7 @@ def admit_attachments(attachments, *, admitted=None):
     from gateway.platforms.base import get_image_cache_dir
     staging = get_image_cache_dir().resolve()
     paths = [Path(item['path']) for item in attachments]
-    if any(not path.is_absolute() or path.resolve().parent != staging for path in paths):
+    if any(not attachable(path, staging) for path in paths):
         raise AuthorityRefusal('invalid_params')
     mimes = [item['mime'] for item in attachments]
     row = admitted() if admitted is not None else None
@@ -180,6 +209,8 @@ def admit_attachments(attachments, *, admitted=None):
         hashes = _attachment_hashes(paths)
     except (OSError, ValueError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
+    if any(digest is not None and _retained(path) and digest != path.parent.name for path, digest in zip(paths, hashes)):
+        raise AuthorityRefusal('invalid_params')  # not the bytes that were retained under this name
     if None in hashes:
         if (committed is None or [Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
                 or committed['media_types'] != mimes):

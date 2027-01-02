@@ -105,33 +105,47 @@ def settle_recovered_unattended(store, epoch) -> int:
     return settled
 
 
+def _lost_message(store, row) -> dict:
+    """What a client needs to offer the lost message of *row* again: its ids, its full text and its pictures. A
+    continuation's own text is a hidden note, so it names the message it continued. The pictures stay on disk for
+    the media sweep's 24 hours from now; when one is already gone, ``attachments_lost`` says so instead."""
+    from gateway.session_authority import admission_row
+    from gateway.session_ingress_media import keep_attachments, wire_attachments
+    from gateway.session_restart_resume import PAYLOAD_KEY, original_id, submission_id
+    record = store.admissions.get(admission_id=original_id(store, row['admission_id'], row['payload']))
+    original = admission_row(record) if record is not None else row
+    payload = original['payload']
+    hidden = (payload.get('display_v1') or {}).get('kind') == 'hidden'
+    found = {'admission_id': original['admission_id'], 'submission_id': submission_id(original),
+             'text': (payload.get(PAYLOAD_KEY) or {}).get('text') or ('' if hidden else payload.get('text') or '')}
+    if attachments := wire_attachments(payload):
+        found |= {'attachments': attachments} if keep_attachments(payload) else {'attachments_lost': True}
+    return found
+
+
 def settle_lost_local(store, epoch) -> int:
     """Boot recovery, once ``recover_lost_at_boot`` has kept the turns whose actions may have run ``unknown``: close
     each one a person sent from a local surface, quoting their message, so what they queued behind it runs.
     Nothing re-runs. Synchronous; runs off the owner loop."""
     from agent.turn_failure_copy import lost_message_notice
     from gateway.session_authority import admission_row
-    from gateway.session_ingress_media import release_admission_media
     from gateway.session_queued_controls import INTERACTIVE_SOURCES
-    from gateway.session_restart_resume import PAYLOAD_KEY
     from persistence.core.errors import AuthorityRefusal
     settled = 0
     for row in map(admission_row, store.admissions.list_unknown()):
         if _settles_itself(row) or str(row.get('request_id') or '').startswith('hosted:'):
             continue
-        session, payload = store.sessions.get(row['target_session_id']), row['payload']
+        session = store.sessions.get(row['target_session_id'])
         if session is None or session.source not in INTERACTIVE_SOURCES:
             continue
-        # A continuation's own text is a hidden note: quote the message it continued.
-        hidden = (payload.get('display_v1') or {}).get('kind') == 'hidden'
-        text = (payload.get(PAYLOAD_KEY) or {}).get('text') or ('' if hidden else payload.get('text'))
+        lost = _lost_message(store, row)
         try:
             store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=lost_message_notice(text))
+                                             generation=row['generation'],
+                                             notice=lost_message_notice(lost['text']), display_metadata=lost)
         except AuthorityRefusal as exc:
             logger.warning('Lost local turn %s left unknown: %s', row['admission_id'], exc.reason)
             continue
-        release_admission_media(store, row['admission_id'])
         settled += 1
         logger.info('Lost local turn %s on session %s settled interrupted (not replayed)',
                     row['admission_id'], row['target_session_id'])

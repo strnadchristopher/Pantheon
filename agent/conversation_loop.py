@@ -1546,11 +1546,13 @@ class _LoopState:
     _pending_verification_response_previewed: bool = False
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
     pending_moa_prepared_request: Any = None
+    pending_moa_guidance: Any = None
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None
     tools_for_api: Any = None
     _moa_prepared_request: Any = None
+    _moa_guidance: Any = None
     approx_tokens: Any = None
     request_pressure_tokens: Any = None
     total_chars: Any = None
@@ -1606,7 +1608,8 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
 def _add_saved_steers(agent, s: _LoopState) -> None:
     """Put the saved steers in the request that is about to go out (``join_saved_steers``)."""
     if join_saved_steers(agent, s.messages, s.current_turn_user_idx):
-        s.pending_moa_prepared_request = s._moa_prepared_request  # rebased: the advisors do not run twice
+        # Rebased, or put back on the row it was on: the advisors do not run twice.
+        s.pending_moa_prepared_request, s.pending_moa_guidance = s._moa_prepared_request, s._moa_guidance
         _run_phase(assemble_api_request, agent, s)
 
 
@@ -1621,6 +1624,8 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return _ng.result
         if _ng.action == "break":
             return None
+        if s.retry_count == 0:
+            _add_saved_steers(agent, s)  # past the last phase that can end the turn without a request
         try:
             _run_phase(build_api_request, agent, s)
             if _run_phase(perform_api_call, agent, s).action == "break":
@@ -1813,7 +1818,6 @@ def _run_conversation_turn(
             break
         if _pg.action == "continue":
             continue
-        _add_saved_steers(agent, s)
         _run_phase(announce_api_call, agent, s)
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries

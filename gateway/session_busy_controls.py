@@ -197,14 +197,14 @@ def _attachments_valid(value):
     (shape, image mime, count, a path in the image cache), run before any text is steered. Whether the
     file is still there is the admission's to decide: an exact retry may outlive it."""
     from gateway.platforms.base import get_image_cache_dir
-    from gateway.session_ingress_media import _ATTACHMENT_LIMIT, _ATTACHMENT_MIMES
+    from gateway.session_ingress_media import _ATTACHMENT_LIMIT, _ATTACHMENT_MIMES, attachable
     if (not isinstance(value, list) or not value or len(value) > _ATTACHMENT_LIMIT
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'} or not isinstance(item['path'], str)
                    or item['mime'] not in _ATTACHMENT_MIMES for item in value)):
         return False
     staging = get_image_cache_dir().resolve()
     paths = [Path(item['path']) for item in value]
-    return all(path.is_absolute() and path.resolve().parent == staging for path in paths)
+    return all(attachable(path, staging) for path in paths)
 
 
 async def correct(connection, ref, params, *, verb):
@@ -232,7 +232,8 @@ async def correct(connection, ref, params, *, verb):
     voice_stop = getattr(connection, '_typed_voice_stop', None)
     if voice_stop is not None and await voice_stop(ref, params):
         return {'voice_stopped': True}
-    if params.get('submission_id') is None and verb == 'steer' and _send_ahead(connection.authority, ref):
+    if (params.get('submission_id') is None and verb == 'steer'
+            and _send_ahead(connection.authority, ref, params['execution_generation'])):
         params = {**params, 'submission_id': f'steer-{uuid.uuid4()}'}
     if params.get('submission_id') is not None:
         return await durable_steer(connection, ref, params)
@@ -240,9 +241,12 @@ async def correct(connection, ref, params, *, verb):
                                  verb=verb, voice=voice)
 
 
-def _send_ahead(authority, ref):
-    """Whether a person's earlier send has not reached the running turn yet: it is still being prepared, or waits for
-    that turn's agent. A steer handed straight to the agent would pass it, so this one takes the same path behind it."""
+def _send_ahead(authority, ref, generation):
+    """Whether a person's earlier send has not reached the running turn *generation* yet: it is still being prepared,
+    or waits for that turn's agent. A steer handed straight to the agent would pass it, so this one takes the same
+    path behind it. One that names another turn is refused as before: without an id it may join only the turn it names."""
+    if authority.executing.get(ref.session_id) != generation:
+        return False
     live = authority.sessions.get(ref.session_id)
     return (live is not None and live.join_lock.locked()
             or any(session_id == ref.session_id for session_id, _ in authority.__dict__.get('steers_awaiting_agent', ())))

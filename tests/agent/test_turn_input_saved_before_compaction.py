@@ -4,6 +4,7 @@ The summary request can take minutes. The input's row used to be written after i
 during the call lost what the user typed: neither the transcript nor the next turn's request had it.
 """
 
+import inspect
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -527,3 +528,30 @@ def test_a_steer_whose_save_lost_its_acknowledgement_is_one_row(chat):
     with sqlite3.connect(f"file:{chat.path}?mode=ro", uri=True) as conn:
         uids = [uid for uid, in conn.execute("SELECT message_uid FROM messages WHERE content LIKE '%ALSO THIS%'")]
     assert uids == [messages[-1][MESSAGE_UID]]
+
+
+def test_a_steer_goes_back_when_the_rate_limit_guard_ends_the_turn_before_a_request(chat):
+    """The guard can end a turn without a request: a steer saved before it would count as read."""
+    from agent import conversation_loop
+    agent, requests, guard = chat.agent, [], conversation_loop.nous_rate_limit_guard
+
+    def answer(**kwargs):
+        requests.append(str(kwargs["messages"]))
+        agent.steer("ALSO THIS", ticket="admission-1")
+        return _tool_reply()
+
+    def limited(agent, **kwargs):
+        verdict = guard(agent, **kwargs)
+        if requests:
+            verdict.action, verdict.result = "return", {"final_response": "limited", "messages": kwargs["messages"]}
+        return verdict
+
+    signature = inspect.signature(guard)
+    limited.__signature__ = signature
+    history = [m for m in conversation(chat.db, agent.session_id, ConversationRequest(repair_alternation=True))]
+    agent.client.chat.completions.create.side_effect = answer
+    with patch("agent.context_compressor.call_llm", lambda **_kw: _reply("## Goal\nSteps.")), \
+            patch.object(conversation_loop, "nous_rate_limit_guard", limited):
+        agent.run_conversation("LIVE ASK", conversation_history=history, task_id="sid")
+    assert len(requests) == 1 and _saved(chat, "ALSO THIS") == []
+    assert agent.withdraw_steer("admission-1") is True

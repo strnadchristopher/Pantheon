@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from tests.fixtures.storage_seed import seed_messages
 from tests.waiting import async_wait_until
 
 from gateway import session_finite
@@ -229,9 +230,93 @@ async def test_a_picture_the_ending_turn_never_read_is_the_next_turn_once(tmp_pa
     with db:
         turn, _ = await _running(authority, monkeypatch)
         joined, steer = [], turn.agent.steer
-        monkeypatch.setattr(turn.agent, 'steer', lambda text, images=(), ticket=None: joined.append(ticket) or steer(text, images))
+        monkeypatch.setattr(turn.agent, 'steer', lambda text, images=(), ticket=None, submission_id=None: joined.append(ticket) or steer(text, images))
         monkeypatch.setattr(turn.agent, 'withdraw_steer', joined.__contains__, raising=False)
         await _call(_connection(authority), 'prompt.submit', text='look', input_id='look', attachments=[_staged()])
         await _finish(authority, turn)
     assert turn.ran == ['running', 'look']
     assert _row(authority, 'look')['outcome'] == 'completed'
+
+
+@pytest.mark.parametrize('audience, joins', [('main', True), ('conclave', False)])
+def test_only_a_conclave_message_keeps_its_own_turn(audience, joins):
+    """A client names the main chat's audience too: that alone must not queue the message."""
+    from gateway.session_queued_controls import joins_running
+    assert joins_running({'text': 'hi', 'audience': audience}) is joins
+
+
+@pytest.mark.asyncio
+async def test_a_steer_without_an_id_never_joins_a_turn_it_did_not_name(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        async with authority.sessions['s'].join_lock:  # an earlier message is still being prepared
+            reply = await asyncio.wait_for(_call(_connection(authority), 'session.steer', text='for the old turn',
+                                                 execution_generation=generation - 1), 10)
+        assert 'error' in reply, reply
+        assert turn.agent.steers == []
+        await _finish(authority, turn)
+    assert turn.ran == ['running']
+
+
+@pytest.mark.asyncio
+async def test_a_queued_picture_shows_its_attachment_to_every_client(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, _ = await _running(authority, monkeypatch)
+        await _call(_connection(authority), 'prompt.submit', text='later', input_id='later', queued=True,
+                    attachments=[_staged()])
+        (shown,) = authority._pending_receipt(_row(authority, 'later')).attachments
+        assert shown['mime'] == 'image/png' and Path(shown['path']).is_file()
+        await _finish(authority, turn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('picture_left', [True, False])
+async def test_a_lost_message_can_be_sent_again_from_its_notice(tmp_path, monkeypatch, picture_left):
+    """The notice names the message, its full text and its pictures, and the gateway takes those pictures back."""
+    from gateway.session_unattended_unknown import settle_lost_local
+    from tests.fixtures.storage_read import transcript_rows
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    store, text = authority.persistence, 'look ' * 200
+    with db:
+        monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+        conn = _connection(authority)
+        sent = await _call(conn, 'prompt.submit', text=text, input_id='lost', attachments=[_staged()])
+        assert 'error' not in sent, sent
+        store.admissions.claim(epoch=authority.epoch, session_id='s')
+        seed_messages(store, 's', {'role': 'user', 'content': text})
+        epoch = store.runtime.begin_epoch(instance_id='next')
+        store.admissions.recover(epoch=epoch)
+        kept = Path(_row(authority, 'lost')['payload']['attachments_v1']['media'][0]['path'])
+        if not picture_left:
+            kept.unlink()
+        assert settle_lost_local(store, epoch) == 1
+        notice = transcript_rows(store, 's')[-1]
+        lost = notice['display_metadata']
+        assert notice['display_kind'] == 'failed_turn'
+        assert (lost['submission_id'], lost['text'].strip()) == ('lost', text.strip())
+        if not picture_left:
+            assert lost['attachments_lost'] is True and 'attachments' not in lost
+            return
+        assert lost['attachments'] == [{'path': str(kept), 'mime': 'image/png'}]
+        authority.epoch = epoch
+        again = await _call(conn, 'prompt.submit', text=lost['text'], input_id='again', attachments=lost['attachments'])
+        assert 'error' not in again, again
+        assert _row(authority, 'again')['payload']['attachments_v1']['media_types'] == ['image/png']
+
+
+@pytest.mark.asyncio
+async def test_a_retained_picture_whose_bytes_changed_is_refused(tmp_path, monkeypatch):
+    from gateway.session_ingress_media import admit_attachments
+    from persistence.core.errors import AuthorityRefusal
+    db, _ = _authority(tmp_path, monkeypatch)
+    with db:
+        kept = Path(admit_attachments([_staged()])['attachments_v1']['media'][0]['path'])
+        kept.chmod(0o600)
+        kept.write_bytes(b'not the picture')
+        with pytest.raises(AuthorityRefusal, match='invalid_params'):
+            admit_attachments([{'path': str(kept), 'mime': 'image/png'}])

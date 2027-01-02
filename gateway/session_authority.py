@@ -543,6 +543,7 @@ class SessionAuthority:
         if text is None:
             text = payload.get('native_text_v1', {}).get('event', {}).get('text', '')
         from gateway.conclave import home_audience
+        from gateway.session_ingress_media import wire_attachments
         from gateway.session_queued_controls import queued_controls
         # The automation descriptor ``session_automation.admission_display`` reads its card from.
         automation = bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
@@ -550,7 +551,8 @@ class SessionAuthority:
                                 controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
                                 display_kind=(payload.get('display_v1') or {}).get('kind'),
-                                audience=home_audience(authority_persistence(self), row['target_session_id'], payload))
+                                audience=home_audience(authority_persistence(self), row['target_session_id'], payload),
+                                attachments=wire_attachments(payload))
 
     def _publish_pending(self, ref):
         from gateway.session_retirement import restore_retired

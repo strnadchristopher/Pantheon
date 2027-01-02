@@ -547,8 +547,8 @@ def _canonical_chain(conn, session_id):
     raise AuthorityRefusal('admission_conflict')
 
 
-def _finish_unknown(holder, conn, row, outcome, notice):
-    close_discarded_turn(holder, conn, row, notice)
+def _finish_unknown(holder, conn, row, outcome, notice, display_metadata=None):
+    close_discarded_turn(holder, conn, row, notice, display_metadata=display_metadata)
     _retire_admission_workers(conn, row, row['owner_epoch'])
     status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
     conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?",
@@ -557,7 +557,7 @@ def _finish_unknown(holder, conn, row, outcome, notice):
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
-                                  notice=None, _captured=None, owner_settle=False) -> dict:
+                                  notice=None, _captured=None, owner_settle=False, display_metadata=None) -> dict:
     """Explicit operator acknowledgement; resolves uncertainty, never requeues it.
 
     The discarded turn's transcript boundary commits in this same write, so the FIFO can never advance past an
@@ -585,8 +585,9 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
                          (RESULT_PREFIX + admission_id, _sqlite_text(_json(encode_result(compact_result(
                              stored, user_message=json.loads(row['payload_json']).get('text')))))))
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
-        _finish_unknown(holder, conn, row, outcome, None if (
-            _captured is not None and row['owner_epoch'] == epoch) else notice)
+        committed = _captured is not None and row['owner_epoch'] == epoch
+        _finish_unknown(holder, conn, row, outcome, None if committed else notice,
+                        None if committed or not display_metadata else dict(display_metadata))
         _drop_wait(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

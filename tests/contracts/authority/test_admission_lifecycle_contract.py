@@ -267,8 +267,10 @@ def test_resolve_unknown_of_another_owner_writes_the_notice(backend, scope_a):
     rotated = store.runtime.begin_epoch(instance_id="next")
     store.admissions.recover(epoch=rotated)
     resolved = store.admissions.resolve_unknown(epoch=rotated, admission_id=record.admission_id, generation=claimed.generation,
-                                                notice="An automated delivery was interrupted.", captured=CapturedResult("completed", {"result": {}}))
+                                                notice="An automated delivery was interrupted.", captured=CapturedResult("completed", {"result": {}}),
+                                                display_metadata={"submission_id": "r1"})
     assert resolved.outcome == "interrupted"
     assert store.admissions.settled_result(admission_id=record.admission_id) is None
     tail = store.messages.read_transcript(SESSION)[-1]
     assert (tail.content, tail.display_kind) == ("An automated delivery was interrupted.", "failed_turn")
+    assert tail.display_metadata == {"submission_id": "r1"}

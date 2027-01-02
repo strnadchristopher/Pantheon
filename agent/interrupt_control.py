@@ -132,11 +132,12 @@ def _ic_slot(agent, lock_attr: str, slot: str):
 class SteerPart(NamedTuple):
     """One buffered steer. ``ticket`` names one submission (a gateway transfer); ``voice`` is the mode the
     surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed;
-    ``images`` are the local paths of the pictures sent with it."""
+    ``images`` are the local paths of the pictures sent with it; ``submission_id`` is its client's own id."""
     ticket: Any
     text: str
     voice: Optional[str] = None
     images: tuple = ()
+    submission_id: Optional[str] = None
 
 
 def _steer_parts(agent) -> list:
@@ -167,6 +168,12 @@ def last_drained_steer_tickets(agent, steer_text: str) -> list:
     """The tickets (saved admission ids) in the text the last ``_drain_pending_steer`` returned."""
     drained, parts = vars(agent).get("_steer_last_drain", (None, None))
     return [part.ticket for part in parts or () if part.ticket is not None] if drained == steer_text else []
+
+
+def last_drained_steer_submissions(agent, steer_text: str) -> list:
+    """The client ids of the same steers, in the order of ``last_drained_steer_tickets``."""
+    drained, parts = vars(agent).get("_steer_last_drain", (None, None))
+    return [part.submission_id for part in parts or () if part.ticket is not None] if drained == steer_text else []
 
 
 def last_drained_steer_images(agent, steer_text: str) -> list:
@@ -396,7 +403,8 @@ class InterruptControlMixin:
                 _set_steer_parts(self, [])
         return True
 
-    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None, images=()) -> bool:
+    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None, images=(),
+              submission_id: Optional[str] = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
@@ -409,7 +417,7 @@ class InterruptControlMixin:
         if not cleaned:
             return False
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, tuple(images))])
+            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, tuple(images), submission_id)])
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True

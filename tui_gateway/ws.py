@@ -776,6 +776,7 @@ class _WSDispatchLanes:
             self._start_steer(req)
 
     def _start_steer(self, req: Any) -> None:
+        self.steer_head_start_ends = time.monotonic() + _WS_STEER_HEAD_START_S
         steer = asyncio.create_task(self._dispatch_steer(req))
         self.steers.add(steer)
         steer.add_done_callback(self.steers.discard)
@@ -943,8 +944,9 @@ class _WSDispatchLanes:
                         await asyncio.wait(set(self.steers), return_when=asyncio.FIRST_COMPLETED)
                     self._start_steer(req)
                     continue
-                if self.steers:
-                    await asyncio.wait(set(self.steers), timeout=_WS_STEER_HEAD_START_S)
+                # One head start per steer, not one per control behind it: Stop after two cancels waits once.
+                if self.steers and (left := self.steer_head_start_ends - time.monotonic()) > 0:
+                    await asyncio.wait(set(self.steers), timeout=left)
                 await self.dispatch_one(req)
             except _SendFailed:
                 # A control reply that cannot be written ends the reader exactly as the serial

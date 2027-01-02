@@ -1034,3 +1034,29 @@ class TestSteerPlacement:
         self._before_request(agent, messages)
         assert messages[-1] is agent.saved[-1][-1], "the next flush retries this row under its own uid"
         assert agent._drain_pending_steer() is None
+
+
+def test_a_steer_row_names_its_client_ids_in_the_order_of_its_admissions():
+    from agent.interrupt_control import append_steer_row
+    agent = _bare_agent()
+    agent._flush_messages_to_session_db = lambda *_: True
+    agent.steer("one", ticket="a1", submission_id="mine-1")
+    agent.steer("two", ticket="a2", submission_id="mine-2")
+    messages = []
+    append_steer_row(agent, messages, agent._drain_pending_steer())
+    metadata = messages[-1]["display_metadata"]
+    assert (metadata["steer_admissions"], metadata["steer_submissions"]) == (["a1", "a2"], ["mine-1", "mine-2"])
+
+
+def test_moa_guidance_is_computed_once_and_stays_on_its_row(monkeypatch):
+    from agent import moa_loop
+    from agent.turn_request_assembly import _append_moa_context
+    calls = []
+    monkeypatch.setattr(moa_loop, "aggregate_moa_context", lambda **kw: calls.append(1) or "GUIDANCE")
+    config = {"reference_models": [], "aggregator": {}}
+    first = [{"role": "user", "content": "ask"}]
+    guidance = _append_moa_context(_bare_agent(), first, config, "ask")
+    again = [{"role": "user", "content": "ask"}, {"role": "user", "content": "steer"}]
+    _append_moa_context(_bare_agent(), again, config, "ask", guidance)
+    assert calls == [1]
+    assert again == [first[0], {"role": "user", "content": "steer"}] and "GUIDANCE" in again[0]["content"]

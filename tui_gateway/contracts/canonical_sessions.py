@@ -103,6 +103,11 @@ class CanonicalSessionHandle(Result):
     execution_state: Literal['idle', 'running', 'waiting', 'unknown', 'terminal']
 
 
+class CanonicalAttachment(Result):
+    path: str
+    mime: str
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
     input_id: str
     text: str
@@ -124,6 +129,8 @@ class CanonicalPendingAdmission(AdmissionStatus):
     display_kind: Literal['hidden', 'oracle_handoff', 'agent_message'] | None = None
     # Which of the main agent's two views the input belongs to. Absent from an owner that predates it.
     audience: Literal['main', 'conclave'] | None = None
+    # Its pictures and files, at paths a remote client can load. Absent from an owner that predates them.
+    attachments: list[CanonicalAttachment] | None = None
 
 
 class CanonicalPendingPrompt(Result):

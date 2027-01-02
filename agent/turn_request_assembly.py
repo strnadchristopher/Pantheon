@@ -33,14 +33,21 @@ class AssembledRequest:
     tools_for_api: Any
     _moa_prepared_request: Any
     pending_moa_prepared_request: Any
+    _moa_guidance: Any
+    pending_moa_guidance: Any
     approx_tokens: Any
     request_pressure_tokens: Any
     total_chars: Any
 
 
-def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original_user_message: Any) -> None:
+def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original_user_message: Any,
+                        pending: Any = None) -> Any:
     """Run the MoA reference models and append their aggregated context to the last user
-    message (as a trailing text part on multimodal turns). Fail-open."""
+    message (as a trailing text part on multimodal turns). Fail-open. Returns ``(context, user rows)``, which
+    *pending* hands back to put the same context on the same row of a request that gained rows since."""
+    if pending is not None:
+        _attach_moa_context(api_messages, *pending)
+        return pending
     try:
         from session_rules.turns import flatten_message_text as _flatten_mt
         from agent.moa_loop import _preset_temperature, aggregate_moa_context
@@ -70,18 +77,24 @@ def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original
             ),
             agent=agent,
         )
-        if not _moa_context:
-            return
-        for _msg in reversed(api_messages):
-            if _msg.get("role") == "user":
-                _base = _msg.get("content", "")
-                if isinstance(_base, str):
-                    _msg["content"] = _base + "\n\n" + _moa_context
-                elif isinstance(_base, list):
-                    _msg["content"] = [*_base, {"type": "text", "text": "\n\n" + _moa_context}]
-                break
+        users = sum(_msg.get("role") == "user" for _msg in api_messages)
+        _attach_moa_context(api_messages, _moa_context, users)
+        return _moa_context, users
     except Exception as _moa_exc:
         logger.warning("MoA context aggregation failed: %s", _moa_exc)
+        return None, 0
+
+
+def _attach_moa_context(api_messages: Any, context: Any, users: int) -> None:
+    """Append *context* to the *users*-th user row."""
+    rows = [_msg for _msg in api_messages if _msg.get("role") == "user"][:users]
+    if not context or not rows:
+        return
+    _base = rows[-1].get("content", "")
+    if isinstance(_base, str):
+        rows[-1]["content"] = _base + "\n\n" + context
+    elif isinstance(_base, list):
+        rows[-1]["content"] = [*_base, {"type": "text", "text": "\n\n" + context}]
 
 
 def _prepare_moa_request(agent: Any, api_messages: Any, pending_moa_prepared_request: Any) -> tuple:
@@ -134,6 +147,7 @@ def assemble_api_request(
     agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
     _plugin_user_context: Any, moa_config: Any, active_system_prompt: Any,
     original_user_message: Any, pending_moa_prepared_request: Any, request_logger: Any,
+    pending_moa_guidance: Any = None,
 ) -> AssembledRequest:
     """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
     are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
@@ -154,8 +168,8 @@ def assemble_api_request(
         moa_config=moa_config, active_system_prompt=active_system_prompt,
     )
 
-    if moa_config:
-        _append_moa_context(agent, api_messages, moa_config, original_user_message)
+    moa_guidance = (_append_moa_context(agent, api_messages, moa_config, original_user_message, pending_moa_guidance)
+                    if moa_config else None)
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:
@@ -299,5 +313,5 @@ def assemble_api_request(
     drop_request_reasoning_tokens(api_messages)
     return AssembledRequest(
         "fallthrough", api_messages, tools_for_api, _moa_prepared_request,
-        pending_moa_prepared_request, approx_tokens, request_pressure_tokens, approx_tokens * 4,
+        pending_moa_prepared_request, moa_guidance, None, approx_tokens, request_pressure_tokens, approx_tokens * 4,
     )

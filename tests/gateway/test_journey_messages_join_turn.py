@@ -195,6 +195,9 @@ def test_a_persons_messages_are_read_now_once_and_in_order(tmp_path):
     assert final['CMD_PIC'] == ('terminal', 'steered') and final['CMD_TEXT'][1] in ('steered', 'completed'), final
     assert final['LATER'] == ('terminal', 'completed') and final['RUN_DEPLOY'] == ('terminal', 'interrupted'), final
     assert all(first_seen(name)[1] == 1 for name in ('CMD_PIC', 'MID_PIC', 'IDLE_PIC', 'NEW_PIC'))
+    for request in peer.requests:  # the model never gets a second copy, nor a picture message without its picture
+        for name in ('CMD_PIC', 'MID_PIC', 'IDLE_PIC', 'NEW_PIC'):
+            assert sum(name in _text(m) for m in request['messages'] if m['role'] == 'user') <= 1, name
     sent = ['CMD_PIC', 'CMD_TEXT', 'LATER', 'MID_TEXT', 'MID_PIC', 'IDLE_TEXT', 'IDLE_PIC', 'BEHIND', 'NEW_TEXT', 'NEW_PIC']
     said = '\n'.join(m.get('text') or str(m.get('content') or '') for m in shown if m['role'] == 'user')
     words = [word for word in said.split() if word in sent]

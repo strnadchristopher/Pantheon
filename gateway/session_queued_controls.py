@@ -181,7 +181,7 @@ def _deliver(authority, session_id, generation, agent, row, images, person):
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
         extra = {**({'voice': voice} if voice else {}), **({'images': images} if images else {})}
-        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id, **extra) if ticketed
+        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id, submission_id=row['request_id'], **extra) if ticketed
                                       else agent.steer(text, **extra))
         if person and entry[1][admission_id]:
             yield_foreground(agent)
@@ -238,7 +238,7 @@ def steer_when_adopted(connection, ref, admission_id, generation, *, person):
 # A prompt with any of these is a whole turn of its own: a launched or finite run, a live voice exchange, a
 # hidden or Conclave input, a turn with its own model or sender.
 _OWN_TURN = ('queued', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn',
-             'audience', 'turn_author', 'api_text', 'model_override', 'clarify_batch')
+             'turn_author', 'api_text', 'model_override', 'clarify_batch')
 _COMMAND = re.compile(r'\s*/[\w-]+(\s|$)')
 
 
@@ -247,6 +247,7 @@ def joins_running(params):
     (``queued``) or needs its own turn."""
     text = params.get('text')
     return (isinstance(text, str) and not any(params.get(key) for key in _OWN_TURN)
+            and params.get('audience') != 'conclave'
             and params.get('display_kind') != 'hidden' and _COMMAND.match(text) is None)
 
 
