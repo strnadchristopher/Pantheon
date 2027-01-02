@@ -58,7 +58,7 @@ def check_claim(authority, ref, row, generation):
 AGENT_TOOL = 'desktop_project'
 REPORT_TOOLSET = 'coordinator_report'
 #: What a report turn may do: reach other agents, move an ask and decide a stopped exchange. None of these can approve, merge or start work.
-REPORT_ACTIONS = ('agents', 'message', 'ask', 'escalate', 'settle', 'stopped', 'release')
+REPORT_ACTIONS = ('agents', 'message', 'ask', 'escalate', 'settle', 'read', 'stopped', 'release')
 #: Ends a report turn's prompt: its data is untrusted, its tool is real.
 REPORT_TOOL_NOTE = (
     'desktop_project works in this turn: message reaches any agent, settle closes an ask, escalate hands one up and '
