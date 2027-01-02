@@ -81,6 +81,8 @@ fn a_bubble_encloses_its_message_at_every_width(cx: &mut TestAppContext) {
         format!("Something is wrong with tequila 1.1.0\n\n{PATH}"),
         format!("Something is wrong with tequila 1.1.0 {PATH}"),
         format!("Something is wrong with tequila 1.1.0\n\n@image:{PATH}"),
+        // A message that wraps, over its picture.
+        format!("{}{PATH}\n@image:{PATH}", "words that wrap ".repeat(12)),
         format!(
             "{}\n\nthen\n\n{}",
             "words that wrap ".repeat(12),
