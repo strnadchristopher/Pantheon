@@ -24,8 +24,8 @@ spend that limit: successful results and process exits, whatever their exit code
 import json
 from functools import partial
 
-from gateway.session_home import PROJECT_NOTE_PRODUCER
-from gateway.session_project_manager import NOTE_PRODUCER
+from gateway.session_home import COMPLETION_PRODUCER, PROJECT_NOTE_PRODUCER
+from gateway.session_project_manager import NOTE_PRODUCER, UPDATE_PRODUCER
 
 # ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
 # and its watch-pattern notices.
@@ -114,6 +114,20 @@ async def reopen_for_turn(authority, ref):
     await tracked_write(authority, partial(reopen, authority, ref))
 
 
+def _stopped_wake(live, row):
+    """The descriptor of an automatic input a person's Stop held (``session_queue_hold``): it is written down,
+    never run. None for anything else, and for a summary worded for a coordinator's chat."""
+    from gateway.session_queue_hold import automatic
+    payload = row['payload']
+    if live is None or row['request_id'] not in live.held_requests or not automatic(payload):
+        return None
+    descriptor = payload.get('local_automation_v1')
+    if descriptor is not None:
+        return None if _producer(descriptor['identity']) in {COMPLETION_PRODUCER, UPDATE_PRODUCER} else descriptor
+    from gateway.session_display import AGENT_MESSAGE, sender_metadata
+    return {'identity': row['request_id'], 'display_kind': AGENT_MESSAGE, **sender_metadata(payload.get('display_v1') or {})}
+
+
 async def note_if_unviewed(authority, ref, row):
     """The claimed *row*'s response when it was written as a note instead of running, else None.
     It is the FIFO head, so the note lands after every input committed before it and before every
@@ -122,10 +136,13 @@ async def note_if_unviewed(authority, ref, row):
     live = authority.sessions.get(ref.session_id)
     if live is not None and (live.subscribers or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
+    stopped = _stopped_wake(live, row)
+    if stopped is not None:
+        descriptor = stopped
     if descriptor is None:
         return None
     from gateway.session_runtime_workers import tracked_write
-    if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+    if stopped is None and (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
             or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
         await reopen_for_turn(authority, ref)
@@ -133,7 +150,7 @@ async def note_if_unviewed(authority, ref, row):
     from gateway.session_persistence import authority_persistence
     from gateway.session_viewer_close import _physical_target
     metadata = {'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})}
-    metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
+    metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card', 'agent_message')
                      if key in descriptor})
     target = _physical_target(authority, ref.session_id)
     # The admission key makes an append retry exact, including Home's replay after owner loss.

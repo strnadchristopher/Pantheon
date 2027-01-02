@@ -33,7 +33,7 @@ def test_beta_plugin_selection_covers_messaging_and_memory():
 
 def test_old_candidate_does_not_request_unknown_voice_extra(tmp_path):
     (tmp_path / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
-    assert release._rtc_extras(tmp_path) == []
+    assert release._optional_extras(tmp_path) == []
 
 
 def test_native_voice_runtime_locks_webrtc_and_safe_audio_decoder():
@@ -677,7 +677,7 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
             assert argv[-2:] == [release.FORK + ".git", "refs/heads/beta"]
             fetched.append(cwd)
         if argv[:2] == ["git", "checkout"]:
-            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\npantheon-rtc=[]\n")
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\nmcp=[]\npantheon-rtc=[]\n")
         if argv[:2] == ["git", "rev-parse"]:
             if cwd.parent == old_dir:
                 return old.commit
@@ -688,7 +688,8 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
             if outcome == "compiler-failed":
                 raise subprocess.CalledProcessError(1, argv)
             assert "--resolve" not in argv
-            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == ["web", "pantheon-rtc", "pantheon-plugins"]
+            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == [
+                "web", "mcp", "pantheon-rtc", "pantheon-plugins"]
             executable = release._entry(cwd.parent, "hermes")
             executable.parent.mkdir(parents=True)
             executable.touch()

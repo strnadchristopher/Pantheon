@@ -310,3 +310,66 @@ async def test_resume_runs_the_held_message_wherever_the_drain_is(tmp_path, monk
     with db:
         assert turn.ran == ['running', 'next'], f'Resume ({resume_at}) succeeded but the held message never ran'
         assert not authority.sessions['s'].held_requests
+
+
+def _automatic(authority, name, payload):
+    store = authority.persistence
+    return store.admissions.admit(epoch=authority.epoch, principal_id='automation:route', session_id='s', request_id=name,
+                                  payload={'text': name, **payload}, intent='queue')
+
+
+def _runs_notes(monkeypatch):
+    """The executor's own first step, which ``Turn`` replaces: an input that is only written down."""
+    from gateway import session_finite
+    from gateway.session_completion_notes import note_if_unviewed
+    run = session_finite.execute_finite_admission
+
+    async def execute(authority, ref, row):
+        noted = await note_if_unviewed(authority, ref, row)
+        return noted if noted is not None else await run(authority, ref, row)
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+
+@pytest.mark.asyncio
+async def test_automatic_input_behind_a_stop_is_written_down_instead_of_waiting_forever(tmp_path, monkeypatch):
+    """A Stop held a background job's wake and another agent's message until a person resumed the queue,
+    which nobody does for input they did not send: a finished thread kept them queued for good."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn = StoppableTurn(monkeypatch)
+    _runs_notes(monkeypatch)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    _automatic(authority, 'job ended', {'local_automation_v1': {
+        'identity': '["completion","route","job"]', 'owner': 's', 'resumes_parent': True}})
+    _automatic(authority, 'from Sophie', {'agent_message_v1': {}, 'display_v1': {
+        'kind': 'agent_message', 'sender': {'agent_name': 'Sophie', 'session_id': 'x'}}})
+    generation = authority._handle(REF).execution_generation
+    reply = await _call(_connection(authority), 'session.interrupt', execution_generation=generation, hold_queue=True)
+    assert 'error' not in reply, reply
+    await asyncio.wait_for(authority.sessions['s'].task, 30)
+    with db:
+        assert turn.ran == ['running'], 'a stopped thread was started again by input nobody sent'
+        assert authority.persistence.admissions.list(session_id='s') == []
+        rows = [(m.content, m.display_kind) for m in authority.persistence.messages.read_transcript('s')]
+    assert rows == [('job ended', 'internal_notification'), ('from Sophie', 'agent_message')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('producer, yields', [('home-completion', True), ('project-manager-update', True), ('completion', False)])
+async def test_a_persons_message_ends_a_summary_being_worded(tmp_path, monkeypatch, producer, yields):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, stops = StoppableTurn(monkeypatch), []
+    turn.agent.interrupt = lambda *args, **kwargs: (stops.append(1), turn.release.set())
+    _automatic(authority, 'summary', {'local_automation_v1': {'identity': f'["{producer}","route","b"]', 'owner': 's'}})
+    authority._schedule(REF)
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    with db:
+        reply = await _call(_connection(authority), 'prompt.submit', submission_id='mine', text='mine', queued=True)
+        assert 'error' not in reply, reply
+        await asyncio.sleep(0.2)
+        assert bool(stops) is yields
+        turn.release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 30)
+    assert turn.ran == ['summary', 'mine']

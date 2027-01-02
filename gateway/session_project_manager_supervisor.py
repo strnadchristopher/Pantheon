@@ -241,10 +241,7 @@ async def _observe(authority):
         config, rows, version = boards[pid]
         if sid:
             sync_workspace(authority, sid, project.primary_path)
-        cards = []
-        for row in rows:
-            if card := await rpc._listed_card(authority, row, config):
-                cards.append(await asyncio.to_thread(sessions.named_card, authority, card))
+        cards = await rpc.listed_cards(authority, rows, config)
         notifications.cards_seen(authority, project, cards, rows)
         current = {card['id']: _digest(card) for card in cards}
         old_config, old_cards, old_version, old_sid = previous.get(pid, (None, {}, None, None))

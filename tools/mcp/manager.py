@@ -8,6 +8,7 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
@@ -606,6 +607,12 @@ def _acquire_discovery_lock_with_retry():
     return cookie
 
 
+@lru_cache(maxsize=8)
+def _warn_sdk_missing(names: str) -> None:
+    """Once per server set: a configured server that can never connect is not a debug detail."""
+    logger.warning("MCP servers are configured (%s) but the 'mcp' package is not installed; none will connect", names)
+
+
 def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[str]:
     """Entry point: load config, connect servers, register tools. [] without the ``mcp``
     package; idempotent (only servers missing from a previous call are retried).
@@ -633,7 +640,7 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
             logger.debug("No MCP servers in --toolsets filter; skipping MCP load entirely")
             return []
     if not _conn._ensure_mcp_sdk():
-        logger.debug("MCP SDK not available -- skipping MCP tool discovery")
+        _warn_sdk_missing(", ".join(sorted(servers)))
         return []
     cookie = _acquire_discovery_lock_with_retry()
     try:

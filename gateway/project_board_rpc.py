@@ -4,6 +4,7 @@ from functools import partial
 from dataclasses import dataclass
 import json
 import logging
+import time
 from typing import cast
 import uuid
 from weakref import WeakValueDictionary
@@ -30,6 +31,7 @@ from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
 _SETTLE_WAIT = 2
+_SETTLED_TTL = 20  # seconds a finished card is reused before its chat is read in full again
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
     'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
@@ -186,7 +188,7 @@ def _rows(db, pid, actor):
 async def _list(connection, pid):
     authority = connection.authority
     config, rows = await asyncio.to_thread(_read, authority, _rows, pid, connection.actor)
-    cards = []
+    allowed = []
     for row in rows:
         if row['session_id'] and 'session:operator' not in connection.actor.capabilities:
             try:
@@ -196,9 +198,51 @@ async def _list(connection, pid):
                     continue
                 if exc.reason != 'not_found':
                     raise
-        current = await _listed_card(authority, row, config)
-        if current is not None:
-            cards.append(await asyncio.to_thread(sessions.named_card, authority, current))
+        allowed.append(row)
+    return await listed_cards(authority, allowed, config)
+
+
+def _chat_mark(authority, row):
+    """What changes whenever a finished card's chat does: its runtime counters and its title."""
+    store = authority_persistence(authority).sessions
+    return store.runtime_counters(row['session_id']), store.get_title(row['session_id'])
+
+
+def _settled(authority, rows, config):
+    """The cards already read as finished whose row, board and chat are as they were then."""
+    held, now, found = authority.__dict__.setdefault('_board_settled', {}), time.monotonic(), {}
+    if not held:
+        return found
+    busy = authority_persistence(authority).admissions.pending_targets(
+        statuses=frozenset({'queued', 'started', 'unknown'}))
+    for row in rows:
+        entry = held.get((row['project_id'], row['id']))
+        if (entry is not None and now < entry[0] and row['session_id'] not in busy and entry[1] == (tuple(row), config)
+                and entry[2] == _chat_mark(authority, row)):
+            found[row['id']] = dict(entry[3])
+    return found
+
+
+async def listed_cards(authority, rows, config):
+    """Each row's card, named, as it stands now. Most of a board is finished work: reading all of it again
+    on every look, each second, kept a core busy for cards that had not moved."""
+    settled = await asyncio.to_thread(_settled, authority, rows, config)
+    cards = []
+    for row in rows:
+        card = settled.get(row['id'])
+        if card is None:
+            finished = row['status'] == 'done' and row['session_id'] and (
+                not row['pr'] or project_pull_request.stored_state(json.loads(row['pr'])) == 'MERGED')
+            # Read before the card, so a change made meanwhile is seen next time.
+            mark = await asyncio.to_thread(_chat_mark, authority, row) if finished else None
+            card = await _listed_card(authority, row, config)
+            if card is None:
+                continue
+            card = await asyncio.to_thread(sessions.named_card, authority, card)
+            if finished and card['status'] == 'done' and not project_board_archive.due(card, row):
+                authority.__dict__.setdefault('_board_settled', {})[row['project_id'], row['id']] = (
+                    time.monotonic() + _SETTLED_TTL, (tuple(row), config), mark, dict(card))
+        cards.append(card)
     return cards
 
 

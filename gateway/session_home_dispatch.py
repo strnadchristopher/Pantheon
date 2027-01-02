@@ -22,10 +22,10 @@ from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_coordinator_tools import (AGENT_TOOL, RECAP_INSTRUCTION, REPORT_TOOL_NOTE, assignment_digest,
                                                bounded_facts, check_claim as _check_claim, report_tools, scoped_tools,
                                                tool_turn, turn_tools)
-from gateway.session_home import admit_attention, admit_completion, host_owner_subject, is_home
+from gateway.session_home import COMPLETION_PRODUCER, admit_attention, admit_completion, host_owner_subject, is_home
 from gateway.session_home_overview import snapshot
 from gateway.session_persistence import authority_persistence
-from gateway.session_project_manager import active_projects, resolve as resolve_manager, short_line
+from gateway.session_project_manager import UPDATE_PRODUCER, active_projects, resolve as resolve_manager, short_line
 from gateway.session_runtime_workers import tracked_write
 from gateway.session_subscriptions import THREAD_ROUTING_CLASS_DESCRIPTION, ThreadRoutingClass
 from hermes_cli.project_board import title as board_title, whole_line
@@ -163,6 +163,28 @@ def input_scope(authority, ref, row, *, completion=False):
 
 def completion_turn():
     return _completion.get()
+
+
+def yield_to_person(authority, ref):
+    """A person just wrote: a summary being worded in this chat ends, so their message runs now. Each result
+    it covers already has its own line in the chat, and the next turn reads those."""
+    live = authority.sessions[ref.session_id]
+    generation = authority.executing.get(ref.session_id)
+    if generation is None or live.claim is None or live.claim.generation != generation:
+        return
+    identity = (live.claim.payload.get('local_automation_v1') or {}).get('identity', '')
+    if not identity.startswith((f'["{COMPLETION_PRODUCER}",', f'["{UPDATE_PRODUCER}",')):
+        return
+    actor = SessionActor(host_owner_subject(), authority.profile_id,
+                         frozenset({'session:read', 'session:control', 'session:operator'}), 'home-dispatch')
+    from gateway.session_runtime_workers import track_mutation
+
+    async def stop():
+        try:
+            await authority.interrupt(actor, ref, generation)
+        except AuthorityRefusal as exc:  # it ended first
+            logger.info('Summary in %s was over before it could yield: %s', ref.session_id, exc.reason)
+    track_mutation(authority, stop())
 
 
 def guidance(authority, sid, agent=None):

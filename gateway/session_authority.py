@@ -1068,6 +1068,9 @@ class SessionAuthority:
                 # under the same id) names the row the Stop held, and never resumes the queue.
                 from gateway.session_queue_hold import lift
                 lift(self, request.ref.session_id)
+                if home_dispatch and not (finite.get('unattended') or finite.get('hermes_launched')):
+                    from gateway.session_home_dispatch import yield_to_person
+                    yield_to_person(self, request.ref)
             if created and typed_style and own_source and source.platform == Platform.LOCAL:
                 observe_writing_style(self.profile_id, payload["text"], row["admission_id"])
             return self._admitted(request.ref, None, row)
@@ -1631,7 +1634,8 @@ class SessionAuthority:
                         from gateway.session_claim_return import return_unstamped
                         if await return_unstamped(self, ref, live, claimed):
                             raise
-                    if claimed.request_id in live.held_requests:
+                    from gateway.session_queue_hold import automatic
+                    if claimed.request_id in live.held_requests and not automatic(claimed.payload):
                         await self._return_claim(store, claimed)
                         # The Stop's hold may have published this row as started: show it queued (held).
                         self._publish_pending(ref)

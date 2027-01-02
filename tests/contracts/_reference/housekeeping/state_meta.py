@@ -5,7 +5,6 @@ Registered onto the assembled backend as the ``state_meta`` attribute per the ap
 
 from __future__ import annotations
 
-import string
 from typing import Dict, Optional
 
 from persistence import ProfileScope
@@ -14,13 +13,6 @@ from persistence.housekeeping.state_meta import StateMetaEntry
 from ..backend import InMemoryBackend, register_repository
 
 __all__ = ["InMemoryStateMetaRepository", "state_meta_table"]
-
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
-def _fold(text: str) -> str:
-    """ASCII letters lowered, every other character kept: the case rule of SQLite's built-in ``LIKE``."""
-    return text.translate(_ASCII_LOWER)
 
 
 def state_meta_table(backend: InMemoryBackend, scope: ProfileScope) -> dict[str, str]:
@@ -64,9 +56,8 @@ class InMemoryStateMetaRepository:
         scope = self._backend.scope
         require_key(prefix)
         table = state_meta_table(self._backend, scope)
-        folded = _fold(prefix)
         # Insertion order (``set`` on a stored key keeps its place), as the SQLite table scan reads.
-        return tuple(StateMetaEntry(key=key, value=value) for key, value in table.items() if _fold(key[:len(prefix)]) == folded)
+        return tuple(StateMetaEntry(key=key, value=value) for key, value in table.items() if key.startswith(prefix))
 
 
 register_repository("state_meta", InMemoryStateMetaRepository)

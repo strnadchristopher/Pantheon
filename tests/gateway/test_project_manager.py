@@ -314,6 +314,37 @@ async def test_agents_know_their_names_and_the_manager_knows_its_agents(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_finished_card_is_read_again_only_when_it_or_its_chat_changes(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = board_thread(env, 'settled')
+        with sessions.database(env.authority) as db, write_txn(db):
+            project_board.update(db, project_board.get(db, env.pid, 'settled'), status='done')
+        reads, refresh = [], sessions.refresh
+
+        def counted(authority, row, *args):
+            reads.append(row['id'])
+            return refresh(authority, row, *args)
+
+        monkeypatch.setattr(sessions, 'refresh', counted)
+
+        async def listed():
+            reads.clear()
+            card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
+            return card, len(reads)
+
+        for _ in range(3):  # a first read may still settle the row
+            await listed()
+        card, count = await listed()
+        assert (card['status'], count) == ('done', 0)
+        env.store.sessions.set_title(sid, 'A new name')
+        card, count = await listed()
+        assert (card['title'], count) == ('A new name', 1)
+        env.runner._handle_message = lambda event: asyncio.sleep(0, result='Again.')
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='again', text='Once more')
+        assert (await listed())[1] == 1
+
+
+@pytest.mark.asyncio
 async def test_coordinator_can_react_with_the_opt_in_off_and_the_turn_ends_quietly(tmp_path, monkeypatch):
     from gateway.response_filters import is_intentional_silence_agent_result, is_intentional_silence_response
     async with project_gateway(tmp_path, monkeypatch) as env:

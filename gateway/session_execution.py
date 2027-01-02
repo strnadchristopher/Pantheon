@@ -86,6 +86,13 @@ def _refresh_local_compaction(agent: Any) -> None:
         apply_live_compaction_settings(agent, section)
 
 
+def wording_turn() -> bool:
+    """Whether this turn only words a notice or an update for a coordinator's chat."""
+    from gateway.session_home_dispatch import completion_turn
+    from gateway.session_project_manager_tools import update_turn
+    return bool(completion_turn() or update_turn())
+
+
 class GatewaySessionAgentMixin:
     # ── agent resolution (cache reuse vs fresh build) ───────────────────────────────────────
 
@@ -242,7 +249,7 @@ class GatewaySessionAgentMixin:
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
-            skip_memory=bool(policy and policy.ignore_rules),
+            skip_memory=wording_turn() or bool(policy and policy.ignore_rules),
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
@@ -260,6 +267,7 @@ class GatewaySessionAgentMixin:
         hits) or build a fresh one. Returns (agent, reused_cached_agent)."""
         ctx = self._ctx
         runner = self._runner
+        wording = wording_turn()
         skip_context_files = self._skip_context_files(platform_key)
         # The session's user computer (gateway/user_device_bridge.py): its tools and prompt block are
         # built into the agent, so turning it on/off or another device attaching rebuilds it.
@@ -274,8 +282,12 @@ class GatewaySessionAgentMixin:
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
             skip_context_files=skip_context_files,
         )
-        cache_lock = getattr(runner, "_agent_cache_lock", None)
-        cache = getattr(runner, "_agent_cache", None)
+        # A turn that only words a notice has no history and other tools: it must not displace the chat's
+        # agent, which the person's next message would then wait to have rebuilt.
+        parts = {**cache_keys, "model": turn_route["model"], "toolsets": sorted(ctx.enabled_toolsets or ()),
+                 "prompt": combined_ephemeral or ""}
+        cache_lock = None if wording else getattr(runner, "_agent_cache_lock", None)
+        cache = None if wording else getattr(runner, "_agent_cache", None)
         peek_sid, dead = self._cached_sid_is_dead(cache_lock, cache)
         msg_count = self._current_message_count()
         found = self._lookup_cached_agent(sig, cache_lock, cache, max_iterations, peek_sid, dead, msg_count)
@@ -293,6 +305,10 @@ class GatewaySessionAgentMixin:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
             _refresh_local_compaction(agent)
         if found.evicted is not None:
+            built = getattr(found.evicted, "_cache_signature_parts", None)
+            if isinstance(built, dict):
+                logger.info("Rebuilding the agent of session %s: changed %s", ctx.session_key,
+                            sorted(key for key in {*built, *parts} if built.get(key) != parts.get(key)) or "route or count")
             self._release_evicted_agent(found.evicted)
         if agent is None:
             from agent.subagents.config import gateway_delegation_inline, gateway_delegation_inline_scope
@@ -306,6 +322,9 @@ class GatewaySessionAgentMixin:
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
                     skip_context_files,
                 )
+            agent._cache_signature_parts = parts
+            if wording:
+                self._wording_agent = agent
             if cache_lock and cache is not None:
                 with cache_lock:
                     # Record the snapshot's session_id with message_count so the cross-process guard
