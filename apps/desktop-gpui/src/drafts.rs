@@ -1,16 +1,17 @@
 //! Private, profile-scoped native text drafts. The runtime owns session history.
-use crate::tiling::Layout;
+use crate::{saves, tiling::Layout};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_FILE: u64 = 4 * 1024 * 1024;
-static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+/// How long a step that needs the drafts on disk waits for it.
+const SETTLE: Duration = Duration::from_secs(10);
 
 /// The text of a message that is only files.
 pub const ATTACHED_ONLY: &str = "[User attached files]";
@@ -516,6 +517,8 @@ impl Store {
     }
 
     pub fn load(&mut self) -> io::Result<Option<State>> {
+        // Another window of this profile may have just been left.
+        let _ = saves::settle(&self.path, SETTLE);
         let file = match fs::File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -535,7 +538,22 @@ impl Store {
         Ok(Some(document.state.without_trivial_drafts()))
     }
 
+    /// Hands the state to the writer (`saves`). An error is this state's, or the last write's.
     pub fn save(&mut self, state: State) -> io::Result<()> {
+        let failed = saves::failure(&self.path);
+        if failed.is_some() {
+            self.last = None;
+        }
+        self.queue(state)?;
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Waits until the last saved state is on disk.
+    pub fn settle(&mut self) -> io::Result<()> {
+        saves::settle(&self.path, SETTLE).inspect_err(|_| self.last = None)
+    }
+
+    fn queue(&mut self, state: State) -> io::Result<()> {
         let state = state.without_trivial_drafts();
         if self.last.as_ref() == Some(&state) {
             return Ok(());
@@ -549,28 +567,7 @@ impl Store {
         if bytes.len() as u64 > MAX_FILE {
             return Err(io::Error::other("native workspace exceeds the size limit"));
         }
-        let directory = self.path.parent().expect("workspace directory");
-        fs::create_dir_all(directory)?;
-        let serial = TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let temp = directory.join(format!(".draft-{}-{serial}.tmp", std::process::id()));
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &self.path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result?;
+        saves::later(self.path.clone(), bytes);
         self.last = Some(document.state);
         Ok(())
     }
@@ -594,6 +591,9 @@ pub fn app_directory() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn home_tab_is_identified_by_key_before_the_server_resolves_it() {
@@ -876,6 +876,7 @@ mod tests {
 
     /// The file itself, past any filtering `load` does.
     fn on_disk(store: &Store) -> State {
+        saves::settle(&store.path, SETTLE).unwrap();
         let document: Document = serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
         document.state
     }

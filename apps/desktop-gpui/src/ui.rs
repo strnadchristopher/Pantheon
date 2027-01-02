@@ -3803,6 +3803,7 @@ struct DockMotion {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
+        hermes_desktop_gpui::freeze_log::doing("drawing the window");
         self.begin_frame(window, cx);
         self.sync_routine_window(window, cx);
         self.sync_notices(window, cx);

@@ -357,6 +357,11 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
         state.surface.frame(&state.globals.qh, state.surface.id());
         state.resize_throttle = false;
+        if state.renderer.is_busy() {
+            // Ask for the next frame callback and keep the dirty state for it.
+            state.surface.commit();
+            return;
+        }
         drop(state);
 
         let mut cb = self.callbacks.borrow_mut();

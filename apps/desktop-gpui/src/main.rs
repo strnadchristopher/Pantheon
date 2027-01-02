@@ -345,6 +345,7 @@ fn main() -> ExitCode {
         (true, false) => WindowBackgroundAppearance::Transparent,
         (true, true) => WindowBackgroundAppearance::Blurred,
     };
+    let freezes = state_dir.as_ref().map(|dir| dir.join("freezes.log"));
     // Start attaching to the local gateway immediately in parallel with Vulkan/font/window setup
     // so the connection is ready before the first frame even finishes painting.
     let mut preconnect = (matches!(launch.mode, Mode::Attach { .. }) && launch.remote.is_none())
@@ -452,11 +453,21 @@ fn main() -> ExitCode {
                 eprintln!("Hermes could not open the system tray");
             }
             let window = _window;
+            if let Some(path) = freezes {
+                let (asked, answer) = hermes_desktop_gpui::freeze_log::watch(path);
+                cx.spawn(
+                    async move |_| {
+                        while asked.recv().await.is_ok() && answer.send(()).is_ok() {}
+                    },
+                )
+                .detach();
+            }
             cx.on_app_quit(move |cx| {
                 let _ = window.update(cx, |app, _, cx| {
                     app.end_voice(None);
                     app.persist_workspace(cx);
                 });
+                hermes_desktop_gpui::saves::settle_all(std::time::Duration::from_secs(10));
                 std::future::ready(())
             })
             .detach();

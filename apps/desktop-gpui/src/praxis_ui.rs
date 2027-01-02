@@ -3,7 +3,7 @@
 //! call's details right under it.
 use crate::{
     probe,
-    shell_widgets::tooltip,
+    shell_widgets::{FLOW, endless, tooltip},
     theme::Palette,
     ui::{column, row},
     workspace::Workspace,
@@ -61,11 +61,7 @@ fn edge_hues(palette: Palette) -> [Hsla; EDGE_STOPS] {
 /// for as long as the turn runs. It says "working", never how far along, and
 /// leaves the layout alone (it is absolutely positioned over the border).
 /// With reduced motion it holds still.
-pub(crate) fn activity_edge(
-    key: u64,
-    palette: Palette,
-    probe: &Option<probe::Probe>,
-) -> AnyElement {
+pub(crate) fn activity_edge(palette: Palette, probe: &Option<probe::Probe>) -> AnyElement {
     let hues = edge_hues(palette);
     let glow = if palette.dark { 0.5 } else { 0.32 };
     let still = crate::shell_widgets::reduced_motion();
@@ -111,13 +107,10 @@ pub(crate) fn activity_edge(
     let strip = if still {
         strip.left(relative(0.)).into_any_element()
     } else {
-        strip
-            .with_animation(
-                ("turn-edge", key as usize),
-                Animation::new(EDGE_CYCLE).repeat(),
-                |strip, t| strip.left(relative(t - 1.)),
-            )
-            .into_any_element()
+        endless(EDGE_CYCLE, FLOW, |t| {
+            strip.left(relative(t - 1.)).into_any_element()
+        })
+        .into_any_element()
     };
     div()
         .absolute()

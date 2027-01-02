@@ -52,6 +52,60 @@ fn gtk_animations_disabled() -> bool {
         })
 }
 
+/// Redraws a second for an endless loop. Any change redraws the whole window, so a loop that asked
+/// for every frame kept a 144 Hz screen's worth of work going for as long as an agent ran.
+pub(crate) const BREATH: Duration = Duration::from_millis(100);
+pub(crate) const FLOW: Duration = Duration::from_millis(33);
+
+/// The views an endless loop will redraw at its next step: one timer each, however many loops it shows.
+#[derive(Default)]
+struct Stepping(std::collections::HashSet<EntityId>);
+impl Global for Stepping {}
+
+/// Motion that never ends (a dot that breathes while an agent works): `draw` gets the place in the
+/// `cycle`, 0 to 1, and is asked again once per `step`. A window nobody sees stops asking.
+#[derive(IntoElement)]
+pub(crate) struct Endless {
+    cycle: Duration,
+    step: Duration,
+    draw: Box<dyn FnOnce(f32) -> AnyElement>,
+}
+
+pub(crate) fn endless(
+    cycle: Duration,
+    step: Duration,
+    draw: impl FnOnce(f32) -> AnyElement + 'static,
+) -> Endless {
+    Endless {
+        cycle,
+        step,
+        draw: Box::new(draw),
+    }
+}
+
+fn cycle_place(elapsed: Duration, cycle: Duration) -> f32 {
+    (elapsed.as_secs_f64() / cycle.as_secs_f64()).fract() as f32
+}
+
+impl RenderOnce for Endless {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        let view = window.current_view();
+        if cx.default_global::<Stepping>().0.insert(view) {
+            let step = self.step;
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(step).await;
+                let _ = cx.update(|cx| {
+                    cx.default_global::<Stepping>().0.remove(&view);
+                    cx.notify(view);
+                });
+            })
+            .detach();
+        }
+        (self.draw)(cycle_place(START.elapsed(), self.cycle))
+    }
+}
+
 /// One quiet line of text next to the pointer. `detail` is an optional
 /// muted suffix such as a keyboard shortcut.
 pub(crate) struct Tooltip {

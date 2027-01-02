@@ -248,7 +248,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if !self.persist_workspace(cx) {
+        if !self.persist_workspace_now(cx) {
             self.machines.error = Some(
                 "Could not save this machine's drafts. Fix the storage error before switching."
                     .into(),

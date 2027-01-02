@@ -731,7 +731,7 @@ impl Workspace {
                     .gap(px(8.))
                     .min_w_0()
                     .when(running && !shown.pending && ask.is_none(), |line| {
-                        line.child(working_mark(&key, palette))
+                        line.child(working_mark(palette))
                     })
                     .when(shown.pending, |line| {
                         line.child(
@@ -765,9 +765,7 @@ impl Workspace {
                                 &row_data.title,
                             )),
                     ))
-                    .when_some(ask.as_ref(), |line, item| {
-                        line.child(strand(item, "panel", palette))
-                    })
+                    .when_some(ask.as_ref(), |line, item| line.child(strand(item, palette)))
                     .when(!elapsed.is_empty(), |line| {
                         line.child(
                             div()
