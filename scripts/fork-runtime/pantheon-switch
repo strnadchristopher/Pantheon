@@ -11,6 +11,8 @@
 #
 # Each step is reported through backend_update_status.py (docs/backend-update-status.md), best effort.
 #
+# PANTHEON_PAUSE=1: chats are running; pause them and continue each on the new release.
+#
 # Env (for tests and other hosts): HERMES_FORK_RUNTIME_ROOT, PANTHEON_GATEWAY_HEALTH_URL,
 # PANTHEON_DASHBOARD_URL, PANTHEON_PREFLIGHT, XDG_CONFIG_HOME, PANTHEON_SWITCH_WAIT_S.
 set -uo pipefail
@@ -97,6 +99,10 @@ point() {  # point both drop-ins at release $1 and restart
   # One restart job, so systemd still brings the services back if this script dies half way.
   local old job; old=$(systemctl --user show hermes-gateway -p MainPID --value 2>/dev/null)
   report step stopping
+  if [ -n "${PANTHEON_PAUSE:-}" ]; then  # running chats: stop each turn now and have the new version continue it
+    (cd "${TMPDIR:-/tmp}" && timeout 30 "$REL/$to/venv/bin/python" -I -m hermes_cli.force_update_record \
+      pause "switch-$$" $((WAIT_S + 300))) || alert "could not mark the running chats for continuation"
+  fi
   systemctl --user restart "${UNITS[@]}" & job=$!
   while kill -0 "$job" 2>/dev/null; do
     [ "${old:-0}" -gt 0 ] 2>/dev/null && kill -0 "$old" 2>/dev/null || break

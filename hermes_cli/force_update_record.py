@@ -8,6 +8,10 @@ thread the gateway does not know, and ``outcomes`` can prove each one continued 
 ``holding`` names the threads whose current command would be damaged by a cut instead of paused: a
 release, a migration or a system install. It judges the command that is running now, read from the
 transcript, because a remote one (``ssh host '...'``) is not visible in this machine's process list.
+
+``between_steps`` and ``pause`` are for an update nobody forced that has waited long enough on a busy
+system (``scripts/fork-runtime/pantheon-switch-when-idle``): it may go in only at a moment when every
+running turn is between two steps, so no command is cut and each turn continues on the new version.
 """
 from __future__ import annotations
 
@@ -202,6 +206,31 @@ def holding(threads: list[dict[str, Any]]) -> list[str]:
             for t in threads if t["protected"]]
 
 
+def between_steps(homes: list[Path]) -> bool:
+    """Whether every running turn could stop right now with no command part-way, and would be continued."""
+    from gateway.session_restart_resume import _continues
+
+    for home in homes:
+        if any(thread["doing"] or thread["protected"] for thread in running_threads(home)):
+            return False
+        for row in _query(home / "state.db", "SELECT request_id, principal_id, payload_json FROM "
+                                             "session_admissions WHERE status = 'started'"):
+            if not _continues({**dict(row), "payload": json.loads(row["payload_json"] or "{}")}, True):
+                return False
+    return True
+
+
+def pause(run_id: str, seconds: float) -> None:
+    """Stop every turn now, marked so that the version started next continues each one."""
+    from gateway import force_update
+    from gateway.control_socket import pause_gateway_for_update
+    from hermes_constants import get_default_hermes_root
+
+    home = get_default_hermes_root()
+    force_update.begin(run_id, seconds, home=home)
+    pause_gateway_for_update(home, timeout=10, force=True)
+
+
 def save(root: Path, run_id: str, record: dict[str, Any]) -> Path:
     from hermes_cli.fork_runtime_release import _atomic_json
 
@@ -246,3 +275,12 @@ def outcomes(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
             verdict = "not_continued"
         results.append({**thread, "state": verdict, "continuations": continuations, "ledger": outcome or status})
     return results
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1] == "between-steps":
+        from hermes_cli.web_routers.update_wait import _candidate_gateway_homes
+        sys.exit(0 if between_steps(_candidate_gateway_homes()) else 1)
+    pause(sys.argv[2], float(sys.argv[3]))
