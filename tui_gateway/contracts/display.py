@@ -45,11 +45,13 @@ class DisplayImageSwitch(Result):
 
 class DisplayScreen(Result):
     """One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that
-    is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs."""
+    is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. ``open`` is false while the
+    browser has no window, which leaves its screen black (``display.openBrowser`` gives it one)."""
 
     id: str
     display: str | None = None
     missing: str | None = None
+    open: bool = True
 
 
 class DisplayStatus(Result):
@@ -96,6 +98,9 @@ method("display.thumbnail", params=ProfileParams, result=DisplayThumbnailResult,
 
 method("display.start", params=ProfileParams, result=DisplayStatus,
        doc="Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published.")
+
+method("display.openBrowser", params=ProfileParams, result=DisplayStatus,
+       doc="Open a window in the agent's attached browser when it has none; refused when it is on no screen here.")
 
 
 class DisplayStopParams(ProfileParams):

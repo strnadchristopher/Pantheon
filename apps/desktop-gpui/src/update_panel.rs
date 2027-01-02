@@ -1539,11 +1539,13 @@ impl Workspace {
             .rounded(px(8.))
             .bg(palette.ink.opacity(0.03))
             .child(
+                // The line is never broken to make room for the buttons: they go below it.
                 row()
-                    .gap(px(12.))
-                    .justify_between()
+                    .flex_wrap()
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
                     .child(
-                        column().flex_1().min_w_0().gap(px(2.)).child(
+                        div().flex_auto().max_w_full().child(
                             muted(view.line(title), palette)
                                 .relative()
                                 .when(matches!(view, View::Failed { .. }), |line| {
@@ -1556,16 +1558,17 @@ impl Workspace {
                                 )),
                         ),
                     )
-                    .children(beside)
                     .child(
-                        button(id, label, palette)
-                            .flex_none()
-                            .relative()
-                            .children(crate::probe::region(&self.probe, id, None))
-                            .when(!enabled, |b| b.opacity(0.5).cursor_default())
-                            .when(enabled, |b| {
-                                b.on_click(cx.listener(move |app, _, _, cx| update(app, cx)))
-                            }),
+                        row().flex_none().ml_auto().children(beside).child(
+                            button(id, label, palette)
+                                .flex_none()
+                                .relative()
+                                .children(crate::probe::region(&self.probe, id, None))
+                                .when(!enabled, |b| b.opacity(0.5).cursor_default())
+                                .when(enabled, |b| {
+                                    b.on_click(cx.listener(move |app, _, _, cx| update(app, cx)))
+                                }),
+                        ),
                     ),
             )
             .children(below)

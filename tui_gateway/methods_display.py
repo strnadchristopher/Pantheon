@@ -91,6 +91,20 @@ def _(rid, params: dict) -> dict:
         return _err(rid, _DISPLAY_ERR, str(e))
 
 
+@method("display.openBrowser")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Give the agent's attached browser a window when it has none, so its screen has something on it."""
+    from bots.desktop import browser_screen as _bd_screen
+    try:
+        if (browser := _bd_screen.resolve()) is None:
+            return _err(rid, _DISPLAY_ERR, "the agent's browser is not on a screen this host can show")
+        _bd_screen.open_window(browser)
+        return _ok(rid, _display_snapshot())
+    except Exception as e:
+        return _err(rid, _DISPLAY_ERR, str(e))
+
+
 @method("display.stop")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

@@ -4,12 +4,14 @@
 Chrome keeps the DISPLAY it was started with. A viewer that always dials the Bot Desktop then shows an
 empty desktop while the agent works on another X server. This module names that X server and streams it.
 
-Attachment only: nothing here launches, moves or stops a browser. A display counts only when a virtual X
+Attachment only: nothing here launches, moves or stops a browser; on request it opens one window in the
+browser already running, which starts with none and closes its last one between jobs. A display counts only when a virtual X
 server (Xvfb / Xvnc) this user runs owns it, so a CDP browser on someone's physical desktop is never streamed.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import socket
@@ -24,7 +26,9 @@ from urllib.parse import urlsplit
 
 import psutil
 import requests
+from websockets.sync.client import connect
 
+from agent.proxy_bypass import loopback_connect_kwargs
 from bots.desktop import runtime
 from browser import session_cdp
 from hermes_constants import hermes_home_key
@@ -38,6 +42,7 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 _CACHE_S = 3.0
 _MAX_TABS = 256
 _PID = re.compile(r'\("([^"]+)",pid=(\d+)')
+_GEOMETRY = re.compile(r"(\d+)x(\d+)(?:x\d+)?")
 # no-tmp: ok — the X server's own fixed socket path, matched and never created
 _X_SOCKET = re.compile(r"@?/tmp/\.X11-unix/X(\d+)$")
 
@@ -52,6 +57,7 @@ class BrowserScreen:
     display: str
     port: int  # loopback CDP port
     xauthority: Optional[str] = None
+    size: Optional[tuple[int, int]] = None
 
 
 def _ss(*args: str) -> list[str]:
@@ -89,12 +95,15 @@ def _display_of(pid: int, lines: list[str]) -> Optional[tuple[str, int]]:
     return None
 
 
-def _server_auth(pid: int) -> Optional[str]:
+def _server_args(pid: int) -> tuple[Optional[str], Optional[tuple[int, int]]]:
+    """The X server's ``-auth`` file and screen size (``-screen 0 WxHxD`` / ``-geometry WxH``)."""
     try:
         argv = psutil.Process(pid).cmdline()
     except psutil.Error:
-        return None
-    return next((argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-auth"), None)
+        return None, None
+    auth = next((argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-auth"), None)
+    size = next((match for arg in argv if (match := _GEOMETRY.fullmatch(arg))), None)
+    return auth, (int(size[1]), int(size[2])) if size else None
 
 
 def _loopback_port(url: str) -> Optional[int]:
@@ -113,7 +122,7 @@ def _probe(port: int) -> Optional[BrowserScreen]:
     for _, pid in listeners:
         if (found := _display_of(pid, lines)) is not None:
             number, server_pid = found
-            return BrowserScreen(f":{number}", port, _server_auth(server_pid))
+            return BrowserScreen(f":{number}", port, *_server_args(server_pid))
     return None
 
 
@@ -150,13 +159,42 @@ def missing_binary() -> Optional[str]:
     return None if shutil.which("x11vnc") else "x11vnc"
 
 
+def has_window(screen: BrowserScreen) -> bool:
+    """Whether the browser has a page open. Without one its screen is plain black. True when it does not answer:
+    the stream then shows whatever is there."""
+    url = f"http://127.0.0.1:{screen.port}/json/list"
+    try:
+        targets = requests.get(url, timeout=2, **session_cdp.loopback_request_kwargs(url)).json()
+        return any(target.get("type") == "page" for target in targets)
+    except (requests.RequestException, ValueError):
+        return True
+
+
+def open_window(screen: BrowserScreen) -> None:
+    """Open a new tab page over the whole screen, unless a page is already open. There is no window manager to
+    maximize it, so it is created at the screen's size."""
+    if has_window(screen):
+        return
+    url = f"http://127.0.0.1:{screen.port}/json/version"
+    endpoint = requests.get(url, timeout=3, **session_cdp.loopback_request_kwargs(url)).json()["webSocketDebuggerUrl"]
+    params: dict[str, object] = {"url": "chrome://newtab/", "newWindow": True}
+    if screen.size is not None:
+        params |= {"left": 0, "top": 0, "width": screen.size[0], "height": screen.size[1]}
+    with connect(endpoint, open_timeout=5, close_timeout=2, **loopback_connect_kwargs(endpoint)) as ws:
+        ws.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": params}))
+        reply = json.loads(ws.recv(timeout=10))
+    if "error" in reply:
+        raise RuntimeError(f"the browser did not open a window: {reply['error'].get('message')}")
+
+
 def screens(desktop_running: bool, desktop_display: Optional[str]) -> list[dict[str, object]]:
     """What a viewer can open now, the agent's browser first."""
     out: list[dict[str, object]] = []
     if (browser := resolve()) is not None:
-        out.append({"id": BROWSER, "display": browser.display, "missing": missing_binary()})
+        out.append({"id": BROWSER, "display": browser.display, "missing": missing_binary(),
+                    "open": has_window(browser)})
     if desktop_running:
-        out.append({"id": DESKTOP, "display": desktop_display, "missing": None})
+        out.append({"id": DESKTOP, "display": desktop_display, "missing": None, "open": True})
     return out
 
 
@@ -170,6 +208,9 @@ def open_stream(screen: BrowserScreen) -> tuple[socket.socket, subprocess.Popen]
     if screen.xauthority:
         argv += ["-auth", screen.xauthority]
     env = {**served_profile_child_env(inherit_credentials=False), "DISPLAY": screen.display}
+    # x11vnc refuses an X display while the environment names a Wayland session.
+    for name in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+        env.pop(name, None)
     try:
         proc = subprocess.Popen(argv, stdin=theirs, stdout=theirs, stderr=subprocess.DEVNULL, env=env, close_fds=True)
     except OSError:
