@@ -19,6 +19,8 @@ mod highlighting;
 mod icons;
 mod library_ui;
 #[cfg(target_os = "linux")]
+mod linux_status_item;
+#[cfg(target_os = "linux")]
 mod linux_tray;
 mod pages;
 mod paint_swatches;
@@ -459,10 +461,12 @@ fn main() -> ExitCode {
             })
             .detach();
             #[cfg(target_os = "linux")]
-            if let Some(path) = &tray_helper
-                && linux_tray::install(path, window, cx).is_err()
-            {
-                eprintln!("Hermes could not open the X11 tray helper");
+            if let Some(path) = &tray_helper {
+                if linux_tray::install(path, window, cx).is_err() {
+                    eprintln!("Hermes could not open the X11 tray helper");
+                }
+            } else if let Err(error) = linux_status_item::install(window, cx) {
+                eprintln!("Pantheon has no tray icon: {error}");
             }
             #[cfg(not(target_os = "linux"))]
             let _ = tray_helper;

@@ -158,17 +158,28 @@ pub fn set_window_icon(_: &Window) -> Result<()> {
     Ok(())
 }
 
+/// The app icon for a tray, as the ARGB bytes a StatusNotifierItem carries.
+#[cfg(target_os = "linux")]
+pub fn tray_argb(size: u32) -> Result<Vec<u8>> {
+    let image = decode_png(APP_ICON)?
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    Ok(image
+        .pixels()
+        .flat_map(|pixel| {
+            let [r, g, b, a] = pixel.0;
+            [a, r, g, b]
+        })
+        .collect())
+}
+
 #[cfg(target_os = "linux")]
 pub fn tray_pixels() -> Result<String> {
     use std::fmt::Write as _;
 
-    let image = decode_png(APP_ICON)?
-        .resize_exact(24, 24, image::imageops::FilterType::Lanczos3)
-        .into_rgba8();
     let mut encoded = String::with_capacity(24 * 24 * 8);
-    for pixel in image.pixels() {
-        let [r, g, b, a] = pixel.0;
-        write!(encoded, "{a:02x}{r:02x}{g:02x}{b:02x}")?;
+    for byte in tray_argb(24)? {
+        write!(encoded, "{byte:02x}")?;
     }
     Ok(encoded)
 }

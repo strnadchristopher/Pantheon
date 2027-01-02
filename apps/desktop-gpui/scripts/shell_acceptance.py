@@ -1075,6 +1075,10 @@ def focused_chat_journey(window, out, log):
         code_wrap_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
         return True
+    if os.environ.get("PARITY_TRAY_ONLY") == "1":  # closes the window it is given
+        from tray_acceptance import journey as tray_journey
+        tray_journey(window, out, log)
+        return True
     for flag, module in FRESH_CHAT_LANES.items():
         if os.environ.get(flag) == "1":
             reset_journey_chat(window)
@@ -1572,7 +1576,7 @@ def main():
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PROJECT_MANAGER_ONLY",
-                 "PARITY_ORACLE_OVERVIEW_ONLY", "PARITY_ORACLE_ATTENTION_ONLY", "PARITY_APPROVALS_ONLY", "PARITY_CREDENTIALS_ONLY", "PARITY_NOTIFICATIONS_ONLY", "PARITY_CARD_REFS_ONLY",
+                 "PARITY_ORACLE_OVERVIEW_ONLY", "PARITY_ORACLE_ATTENTION_ONLY", "PARITY_APPROVALS_ONLY", "PARITY_CREDENTIALS_ONLY", "PARITY_NOTIFICATIONS_ONLY", "PARITY_TRAY_ONLY", "PARITY_CARD_REFS_ONLY",
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
                  "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_GENUI_GALLERY_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
