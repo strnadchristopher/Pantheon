@@ -216,7 +216,7 @@ fn preparse_tail(messages: &[Message]) -> Vec<(usize, Arc<Vec<MdBlock>>)> {
                     Arc::new(if msg.role == "assistant" {
                         markdown::parse_assistant(&text)
                     } else {
-                        markdown::parse(&text)
+                        crate::user_images::blocks(msg)
                     }),
                 ));
             }

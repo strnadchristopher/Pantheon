@@ -777,11 +777,10 @@ impl Tile {
     pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
         let parse = || {
             let message = &self.messages[msg_ix];
-            let text = message.text_str();
             Arc::new(if message.role == "assistant" {
-                markdown::parse_assistant(&text)
+                markdown::parse_assistant(&message.text_str())
             } else {
-                markdown::parse(&text)
+                hermes_desktop_gpui::user_images::blocks(message)
             })
         };
         match self.parsed_messages.get(msg_ix) {
