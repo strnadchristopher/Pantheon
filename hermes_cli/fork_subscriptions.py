@@ -610,11 +610,11 @@ def rank_thread_accounts(data: dict, candidates: dict[str, str], *, now: float) 
 
 
 def _thread_candidates(snapshot, supported, model_for):
-    from agent.auto_route import offered_id
+    from agent.auto_route import named_id
     from hermes_cli.seat_capability import can_run
 
     return {route: model for route in supported
-            if (model := offered_id(model_for(route), snapshot.verified_models.get(route, ())))
+            if (model := named_id(model_for(route), snapshot.verified_models.get(route, ())))
             and (route == OPENAI_ROUTE or can_run(route, model))}
 
 
@@ -633,7 +633,9 @@ def thread_subscription(config: dict, *, claude_model: str, openai_model: str,
                                     lambda route: requested if explicit else
                                     (openai_model if route == OPENAI_ROUTE else claude_model))
     if explicit and not candidates:
-        raise AuthorityRefusal('model_resolution_failed', detail='The selected model is not verified on a subscription login.')
+        offered = sorted({model for route in supported for model in snapshot.verified_models.get(route, ())})
+        raise AuthorityRefusal('model_resolution_failed', detail=f'No subscription login offers "{requested}". '
+                               f"Choose one of: {', '.join(offered)}.")
     route = rank_thread_accounts(data, candidates, now=time.time())
     if route is None:
         detail = ('No subscription with verified room offers the selected model.' if explicit else

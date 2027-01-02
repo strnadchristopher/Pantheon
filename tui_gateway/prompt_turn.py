@@ -836,14 +836,13 @@ def _invoke_agent(
     # when message.complete is "").
     # A background-completion turn may also answer with a bare marker (a late or already-reported
     # result): hold it the same way so "[SILENT]" never streams into the transcript.
-    from gateway.response_filters import SilenceMarkerStreamHold, is_machinery_display_kind
-    hold = (SilenceMarkerStreamHold()
-            if _is_bot_mode_session(session) or is_machinery_display_kind(display_kind) else None)
+    from gateway.response_filters import SilenceMarkerStreamHold, person_asked
+    hold = SilenceMarkerStreamHold(asked=person_asked(display_kind))
 
     def _stream(delta):
         if getattr(agent, "_mute_notification_reply", False):
             return
-        if hold is not None and isinstance(delta, str):
+        if isinstance(delta, str):
             delta = hold.feed(delta)
             if not delta:
                 return

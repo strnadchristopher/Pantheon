@@ -18,23 +18,33 @@ THREAD_ROUTING_CLASS_DESCRIPTION = (
     'Use routine for small, well-specified checks or mechanical changes; hard for ambiguous or complex work; '
     'design for UI or visual design. Omit to infer from the brief.'
 )
+MODEL_DESCRIPTION = ('Only when the user named a model for this work: its name as they said it, such as "Opus 5.6", or '
+                     'provider:model. Omit otherwise.')
+ThreadEffort = Literal['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+EFFORT_DESCRIPTION = 'Only when the user named a reasoning effort for this work. Omit otherwise.'
 _DECLARED_TIERS = {'routine': 'quick', 'hard': 'hard', 'design': 'design'}
-_THREAD_CREATION: ContextVar[tuple[str, ThreadRoutingClass | None] | None] = ContextVar(
+_THREAD_CREATION: ContextVar[tuple[str, ThreadRoutingClass | None, str | None] | None] = ContextVar(
     'agent_thread_creation', default=None)
 THREAD_ROUTE = '_agent_thread_route'
 
 
 @contextmanager
-def agent_thread_creation(brief: str, routing_class: ThreadRoutingClass | None = None):
+def agent_thread_creation(brief: str, routing_class: ThreadRoutingClass | None = None, effort: str | None = None):
     """Owner-local marker, never accepted from a client or written to a creation receipt."""
-    token = _THREAD_CREATION.set((brief, routing_class))
+    token = _THREAD_CREATION.set((brief, routing_class, effort))
     try:
         yield
     finally:
         _THREAD_CREATION.reset(token)
 
 
-def thread_route(config, brief, explicit=None, *, routing_class: ThreadRoutingClass | None = None):
+def thread_route(config, brief, explicit=None, *, routing_class: ThreadRoutingClass | None = None, effort=None):
+    """Where an agent's new thread runs. A named *effort* wins over the one its model or tier would get."""
+    choice = _thread_route(config, brief, explicit, routing_class)
+    return replace(choice, effort=effort, reason=f'{choice.reason}; {effort} effort as asked') if effort else choice
+
+
+def _thread_route(config, brief, explicit, routing_class):
     if explicit:
         tier, reason = None, 'Manager picked the model'
     elif routing_class is not None:
@@ -103,7 +113,7 @@ def stage_desktop_route(policy, config, params):
             raise AuthorityRefusal('model_resolution_failed', detail='Agent-started threads need a verified subscription binding.')
         return policy
     provider = params.get("provider")
-    choice = (thread_route(config, thread[0], params.get('model'), routing_class=thread[1])
+    choice = (thread_route(config, thread[0], params.get('model'), routing_class=thread[1], effort=thread[2])
               if thread is not None else None)
     if choice is not None:
         provider, model, effort = choice.provider, choice.model, choice.effort

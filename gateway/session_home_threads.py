@@ -15,7 +15,7 @@ from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_cache_clock import event_from_json
 from gateway import asks, session_manager_handoff
-from gateway.response_filters import LIVE_GATEWAY_SILENT_MARKERS, MACHINERY_DISPLAY_KINDS
+from gateway.response_filters import LIVE_GATEWAY_SILENT_MARKERS, MACHINERY_DISPLAY_KINDS, readable_reply
 from gateway.session_authorities import active_authority
 from gateway.session_home import is_home
 from gateway.session_job_chat import job_of
@@ -294,7 +294,7 @@ def _home_replay(history):
             yield _single_line(row, 'Internal update received.')
         elif machinery_turn and role in {'assistant', 'tool'} and row.get('display_kind') != HOME_HISTORY_DIGEST:
             if role == 'assistant' and not row.get('tool_calls'):
-                if text := flatten_message_text(row.get('content') or row.get('api_content')):
+                if text := readable_reply(flatten_message_text(row.get('content') or row.get('api_content')), asked=False):
                     yield _single_line(row, text)
         else:
             yield row

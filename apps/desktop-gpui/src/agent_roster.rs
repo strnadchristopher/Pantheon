@@ -263,7 +263,7 @@ impl Workspace {
                 .map(|key| match key {
                     GroupKey::NeedsYou => Status::NeedsYou,
                     GroupKey::Running => Status::Running,
-                    GroupKey::Done => Status::Done,
+                    GroupKey::Review | GroupKey::Done => Status::Done,
                 });
             for row in group.projects.iter().flat_map(|project| &project.rows) {
                 if let (Some(name), Some(session)) = (&row.agent_name, &row.session_id) {

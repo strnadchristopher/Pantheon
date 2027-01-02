@@ -10,6 +10,9 @@ pub struct ReadDays {
     /// Only days before this one (a page's `next`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Each day as what was asked and what came of it (`work::FEATURE`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub work: bool,
 }
 impl Method for ReadDays {
     const NAME: &'static str = "results.days";
@@ -30,12 +33,62 @@ pub struct Day {
     /// The gateway is still writing this day.
     pub pending: bool,
     pub projects: Vec<Project>,
+    /// Asked for that day and not finished yet.
+    #[serde(default)]
+    pub open: Vec<OpenAsk>,
+    #[serde(default)]
+    pub asked: usize,
+    #[serde(default)]
+    pub shipped: usize,
+}
+
+impl Day {
+    /// The day's own account of what was asked and what shipped.
+    pub fn tally(&self) -> Option<String> {
+        let parts = [
+            (self.asked, "asked for"),
+            (self.shipped, "finished"),
+            (self.open.len(), "still open"),
+        ];
+        let said: Vec<String> = (parts.iter())
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, word)| format!("{count} {word}"))
+            .collect();
+        (!said.is_empty()).then(|| said.join(" · "))
+    }
+}
+
+/// One thing the person asked for that finished that day, with its threads.
+#[derive(Debug, Deserialize)]
+pub struct Ask {
+    pub title: String,
+    #[serde(default)]
+    pub asked: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub line: String,
+    #[serde(default)]
+    pub how: String,
+    pub results: Vec<Outcome>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenAsk {
+    pub title: String,
+    #[serde(default)]
+    pub asked: Option<String>,
+    pub session_id: String,
+    #[serde(default)]
+    pub project_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Project {
     pub name: String,
     pub results: Vec<Outcome>,
+    /// In place of `results` when the days are read as asks.
+    #[serde(default)]
+    pub asks: Vec<Ask>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +105,8 @@ pub struct Outcome {
 
 #[derive(Debug, Default)]
 pub struct Results {
+    /// Days are read as asks.
+    pub work: bool,
     /// Newest first, each with the cursor it was read at.
     pages: Vec<(Option<String>, Page)>,
     reading: Option<ReadDays>,
@@ -60,12 +115,19 @@ pub struct Results {
 }
 
 impl Results {
+    pub fn read(&self, before: Option<String>) -> ReadDays {
+        ReadDays {
+            before,
+            work: self.work,
+        }
+    }
+
     /// Days with something to show.
     pub fn days(&self) -> impl Iterator<Item = &Day> {
         self.pages
             .iter()
             .flat_map(|(_, page)| &page.days)
-            .filter(|day| !day.projects.is_empty())
+            .filter(|day| !day.projects.is_empty() || !day.open.is_empty())
     }
 
     pub fn loaded(&self) -> bool {
@@ -82,15 +144,13 @@ impl Results {
         self.pages
             .iter()
             .find(|(_, page)| page.days.iter().any(|day| day.pending))
-            .map(|(before, _)| ReadDays {
-                before: before.clone(),
-            })
+            .map(|(before, _)| self.read(before.clone()))
     }
 
     /// The page after the last one. Waits while a loaded day has nothing to show yet: its rows may
     /// be all the room there is.
     pub fn older(&self) -> Option<ReadDays> {
-        let blank = |day: &Day| day.pending && day.projects.is_empty();
+        let blank = |day: &Day| day.pending && day.projects.is_empty() && day.open.is_empty();
         if self
             .pages
             .iter()
@@ -99,9 +159,7 @@ impl Results {
             return None;
         }
         let (_, last) = self.pages.last()?;
-        last.next
-            .clone()
-            .map(|next| ReadDays { before: Some(next) })
+        last.next.clone().map(|next| self.read(Some(next)))
     }
 
     /// Claim the one read in flight.
@@ -112,12 +170,13 @@ impl Results {
         self.failed = false;
         self.reading = Some(ReadDays {
             before: read.before.clone(),
+            work: read.work,
         });
         true
     }
 
     pub fn finish(&mut self, reply: Result<Page, String>) {
-        let Some(ReadDays { before }) = self.reading.take() else {
+        let Some(ReadDays { before, .. }) = self.reading.take() else {
             return;
         };
         let Ok(page) = reply else {
@@ -162,9 +221,13 @@ mod tests {
                     .then(|| Project {
                         name: "Other".into(),
                         results: Vec::new(),
+                        asks: Vec::new(),
                     })
                     .into_iter()
                     .collect(),
+                open: Vec::new(),
+                asked: 0,
+                shipped: 0,
             })
             .collect();
         Page {
@@ -174,9 +237,8 @@ mod tests {
     }
 
     fn read(results: &mut Results, before: Option<&str>, reply: Page) {
-        assert!(results.begin(&ReadDays {
-            before: before.map(Into::into)
-        }));
+        let read = results.read(before.map(Into::into));
+        assert!(results.begin(&read));
         results.finish(Ok(reply));
     }
 
@@ -225,10 +287,23 @@ mod tests {
     }
 
     #[test]
+    fn a_day_with_only_open_asks_shows_and_says_so() {
+        let mut results = Results::default();
+        let reply = serde_json::json!({"days": [{"label": "Today", "summary": "", "pending": false, "projects": [],
+            "open": [{"title": "Maps", "asked": "Save maps offline", "session_id": "s", "project_name": null}],
+            "asked": 2, "shipped": 0}]});
+        read(&mut results, None, serde_json::from_value(reply).unwrap());
+        assert_eq!(
+            results.days().next().unwrap().tally().as_deref(),
+            Some("2 asked for · 1 still open")
+        );
+    }
+
+    #[test]
     fn a_failed_read_keeps_what_was_shown() {
         let mut results = Results::default();
         read(&mut results, None, page(&[("a", false, true)], None));
-        let again = ReadDays { before: None };
+        let again = results.read(None);
         assert!(
             results.begin(&again) && !results.begin(&again),
             "one read at a time"

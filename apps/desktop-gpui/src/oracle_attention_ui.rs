@@ -7,6 +7,7 @@ use super::Workspace;
 use super::approval_ui::wait_label;
 use super::board_ui::{card_fill, status_tone};
 use super::manager_ui::working_mark;
+use super::work_ui::strand;
 use crate::{
     icons, probe,
     scrollbar::Scrolls,
@@ -27,11 +28,12 @@ const ROW_RADIUS: f32 = 10.;
 /// The space above a group after the first.
 const GROUP_GAP: f32 = 24.;
 
-fn group_tone(key: GroupKey, palette: Palette) -> Hsla {
+pub(crate) fn group_tone(key: GroupKey, palette: Palette) -> Hsla {
     match key {
         GroupKey::NeedsYou => status_tone(Status::NeedsYou, palette),
         GroupKey::Running => status_tone(Status::Running, palette),
-        GroupKey::Done => status_tone(Status::Done, palette),
+        GroupKey::Review => status_tone(Status::Done, palette),
+        GroupKey::Done => palette.muted.opacity(0.55),
     }
 }
 
@@ -74,7 +76,7 @@ fn checks_tone(checks: Checks, palette: Palette) -> Hsla {
 }
 
 /// A compact action on a row: the filled one leads, the rest are outlined.
-pub(super) fn action(
+pub(crate) fn action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     filled: bool,
@@ -207,6 +209,23 @@ impl Workspace {
                 app.attention_scroll_to_selected();
                 cx.stop_propagation();
             }))
+            .children(
+                (attention.feed.as_ref())
+                    .and_then(|feed| feed.headline.clone())
+                    .filter(|_| !everything_quiet)
+                    .map(|headline| {
+                        div()
+                            .relative()
+                            .flex_none()
+                            .px(px(PAD))
+                            .pt(px(PAD))
+                            .text_size(scaled(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.ink)
+                            .children(probe::region(&self.probe, "attention-headline", None))
+                            .child(headline)
+                    }),
+            )
             .when(offline || attention.error.is_some(), |panel| {
                 panel.child(self.attention_notice(offline, palette, cx))
             })
@@ -524,6 +543,20 @@ impl Workspace {
                         app.attention_fold(key.id().to_owned(), !collapsed, cx)
                     })),
             )
+            .when(key == GroupKey::Review && !collapsed, |header| {
+                header.child(
+                    button("attention-review-all", "Mark all reviewed", palette)
+                        .relative()
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .text_size(scaled(12.5))
+                        .text_color(palette.muted)
+                        .children(probe::region(&self.probe, "attention-review-all", None))
+                        .on_click(cx.listener(|app, _, _, cx| app.attention_review_all(cx))),
+                )
+            })
             .when(dismissible && !collapsed, |header| {
                 header.child(
                     button("attention-dismiss-all", "Dismiss all", palette)
@@ -634,13 +667,18 @@ impl Workspace {
         let row_data = &shown.row;
         let key = row_data.key.clone();
         let selected = self.home.attention.selected.as_deref() == Some(key.as_str());
-        let needs = shown.group == GroupKey::NeedsYou && !shown.pending;
+        let ask = row_data.work.clone();
+        let asks = shown.group == GroupKey::NeedsYou && !shown.pending;
+        let review = shown.group == GroupKey::Review && !shown.pending;
+        let needs = asks || review;
         let running = shown.group == GroupKey::Running;
         let done = shown.group == GroupKey::Done;
         let elapsed = model::elapsed(row_data.since, now);
         let line = crate::workspace::session_links::plain(self.attention_line(row_data), cx);
         let confirm = self.home.attention.confirm_merge.as_deref() == Some(key.as_str());
         let open_key = key.clone();
+        // Several threads: the row opens to them, and each opens its own chat.
+        let many = (ask.as_ref().filter(|item| item.many())).map(|item| item.id.clone());
         let fill = if needs {
             card_fill(palette)
         } else {
@@ -681,7 +719,7 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .min_w_0()
-                    .when(running && !shown.pending, |line| {
+                    .when(running && !shown.pending && ask.is_none(), |line| {
                         line.child(working_mark(&key, palette))
                     })
                     .when(shown.pending, |line| {
@@ -716,6 +754,9 @@ impl Workspace {
                                 &row_data.title,
                             )),
                     ))
+                    .when_some(ask.as_ref(), |line, item| {
+                        line.child(strand(item, "panel", palette))
+                    })
                     .when(!elapsed.is_empty(), |line| {
                         line.child(
                             div()
@@ -757,7 +798,7 @@ impl Workspace {
             .children(
                 row_data
                     .waiting_on
-                    .filter(|_| needs)
+                    .filter(|_| asks)
                     .and_then(|kind| wait_label(kind, palette))
                     .map(|label| {
                         label.relative().children(probe::region(
@@ -767,13 +808,18 @@ impl Workspace {
                         ))
                     }),
             )
+            .children(
+                (ask.as_ref().filter(|_| review))
+                    .and_then(|item| self.result_kind(item, palette))
+                    .map(|chip| row().child(chip)),
+            )
             // The second line: the ask, the live step, or the outcome.
             .child(
                 div()
                     .min_w_0()
                     // An ask is shown whole, however many lines it takes: the last one is often the question.
                     .when(!needs, |text| text.line_clamp(1).text_ellipsis())
-                    .pl(px(if running || done || shown.pending {
+                    .pl(px(if (running && ask.is_none()) || done || shown.pending {
                         14.
                     } else {
                         0.
@@ -829,6 +875,7 @@ impl Workspace {
                     ))
                     .child(why)
             }))
+            .children((ask.as_ref()).and_then(|item| self.ask_details(item, palette, cx)))
             .when(needs, |row| {
                 row.child(self.attention_actions(shown, confirm, palette, cx))
             })
@@ -836,7 +883,10 @@ impl Workspace {
                 if event.is_keyboard() {
                     return;
                 }
-                app.attention_open(open_key.clone(), window, cx)
+                match &many {
+                    Some(id) => app.toggle_ask(id, cx),
+                    None => app.attention_open(open_key.clone(), window, cx),
+                }
             }))
             .into_any_element()
     }
@@ -982,7 +1032,24 @@ impl Workspace {
             }
             _ => {}
         }
-        if let Some(review) = &row_data.review {
+        if let Some(item) = (row_data.work.as_ref()).filter(|item| item.key() == GroupKey::Review) {
+            buttons.extend(self.delivered_buttons(item, palette, cx));
+            if primary == Primary::Reviewed {
+                let target = key.clone();
+                let seen = action(named("reviewed"), "Looks good", true, palette)
+                    .children(probe::region(
+                        &self.probe,
+                        format!("attention-reviewed:{key}"),
+                        None,
+                    ))
+                    .tooltip(tooltip_with("Move to Done", Some("Ctrl+Enter"), palette))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        app.attention_reviewed(vec![target.clone()], cx)
+                    }));
+                buttons.insert(0, seen.into_any_element());
+            }
+        } else if let Some(review) = &row_data.review {
             let target = key.clone();
             let label = if review.is_pr() {
                 "Review PR"
@@ -1051,6 +1118,23 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // Several threads: the row opens to them, so the one that waits gets its own way in.
+        if buttons.is_empty() {
+            let target = key.clone();
+            buttons.push(
+                action(named("open"), "Open chat", true, palette)
+                    .children(probe::region(
+                        &self.probe,
+                        format!("attention-open:{key}"),
+                        None,
+                    ))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.attention_open(target.clone(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         row().pt(px(6.)).gap(px(8.)).flex_wrap().children(buttons)
     }
 
@@ -1085,17 +1169,10 @@ impl Workspace {
 
     /// The open chat's status chip in the pane, as the list last read it.
     pub(crate) fn attention_status(&self, session: &str, palette: Palette) -> (SharedString, Hsla) {
-        let shown = self.home.attention.groups().into_iter().find_map(|group| {
-            group
-                .projects
-                .iter()
-                .flat_map(|project| project.rows.iter())
-                .find(|shown| shown.row.session_id.as_deref() == Some(session))
-                .map(|shown| {
-                    let wait = shown.row.waiting_on.and_then(|kind| kind.label());
-                    let waits = group.key == GroupKey::NeedsYou && !shown.pending;
-                    (group.key, wait.filter(|_| waits))
-                })
+        let shown = self.home.attention.placed().remove(session).map(|shown| {
+            let wait = shown.row.waiting_on.and_then(|kind| kind.label());
+            let waits = shown.group == GroupKey::NeedsYou && !shown.pending;
+            (shown.group, wait.filter(|_| waits))
         });
         match shown {
             Some((key, wait)) => (wait.unwrap_or(key.label()).into(), group_tone(key, palette)),

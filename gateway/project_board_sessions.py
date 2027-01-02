@@ -5,6 +5,7 @@ from functools import partial
 import json
 import logging
 import re
+import time
 import uuid
 import weakref
 from pathlib import Path
@@ -41,7 +42,7 @@ def database(authority):
 
 
 async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
-                           model=None, brief=None, routing_class: ThreadRoutingClass | None = None):
+                           model=None, brief=None, routing_class: ThreadRoutingClass | None = None, effort=None):
     """Create a native task chat without attaching the caller as a viewer. Its agent gets a name to be reached by."""
     from gateway.session_assist import record_thread_route
     from gateway.session_local import _authorize_local_create, commit_local_session, stage_local_session
@@ -71,7 +72,7 @@ async def create_task_chat(authority, actor, request_id, project, *, client_loca
             if authority_persistence(authority).sessions.get(sid) is None:
                 await asyncio.to_thread(warm_thread_route)
         # No await in the scope; exact retries bypass selection in stage_local_session.
-        with agent_thread_creation(brief or '', routing_class):
+        with agent_thread_creation(brief or '', routing_class, effort):
             staged = stage_local_session(authority, actor, params, client_local=client_local,
                                          desktop_local=desktop_local, project_chat=True)
     if isinstance(staged, dict):
@@ -292,8 +293,9 @@ def project_guidance(authority, sid):
     return '\n'.join(filter(None, (agent_note(agent_name(authority, sid)), policy)))
 
 
-def complete_from_agent(authority, sid):
-    """``desktop_project complete``: the running turn declares its board task finished.
+def complete_from_agent(authority, sid, result=None):
+    """``desktop_project complete``: the running turn declares its board task finished, and what came of it
+    (*result*, ``work.result``). One of the main agent's assignments outside projects only leaves its result.
 
     The declaration covers the turn that made it; a later user turn clears it (see
     ``_declared``). A machinery turn (a background notification) does not. Work that still waits on an
@@ -318,8 +320,10 @@ def complete_from_agent(authority, sid):
     with database(authority) as db, write_txn(db):
         row = db.execute("SELECT * FROM project_cards WHERE session_id=? AND status!='todo'", (sid,)).fetchone()
         if row is None:
+            if db.execute('UPDATE work_items SET result=? WHERE id=?', (result, sid)).rowcount:
+                return
             raise ValueError('Only a project board task can be completed')
-        board.update(db, row, completed_by='agent', completed_seq=turn.seq if turn else 0)
+        board.update(db, row, completed_by='agent', completed_seq=turn.seq if turn else 0, result=result or row['result'])
 
 
 def latest_turn_seq(authority, sid):
@@ -617,6 +621,8 @@ def _still_going(authority, row, link, seq, summary):
         text=_UNSAID, why=f'Its last words: {summary or "none"}', worded=False, level='manager', climbs=False)
     if ask['state'] != 'open' and ask['reason'] != asks.REPLACED:
         return None  # its manager read the result and settled it
+    if time.time() - ask['created_at'] >= asks.HOLD:
+        return None  # nobody said there is more to do: the person sees what it ended on
     return dict(status='running', detail='Not marked complete. ' + (summary or ''))
 
 

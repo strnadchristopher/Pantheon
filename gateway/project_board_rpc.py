@@ -319,7 +319,8 @@ async def _act(connection, request):
         seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
         await asyncio.to_thread(clear_missed, authority, row['session_id'])
         return board.card(await asyncio.to_thread(read, _change, row, dict(
-            status='done', completed_by='user', completed_seq=seq)))
+            status='done', completed_by='user', completed_seq=seq,
+            reviewed_at=None if actor.transport_id == 'project_manager' else board.now())))
     if action == 'shelve':
         pending = getattr(authority, '_board_jobs', {}).get(row['attempt'])
         if pending is not None:
@@ -375,7 +376,8 @@ def _merge(authority, row, request):
                                         request.expected_base, before_write=before_write)
     verifying = merged['detail'] == project_pull_request.PENDING_VERIFICATION
     current = _read(authority, _change, row, dict(status='pr_open' if verifying else 'done',
-                                                  detail=merged['detail'], pr=json.dumps(merged)))
+                                                  detail=merged['detail'], pr=json.dumps(merged),
+                                                  reviewed_at=None if verifying else board.now()))
     if verifying:
         raise AuthorityRefusal('github_unavailable', detail=merged['detail'])
     if (merged['base'], merged['head_sha']) != (request.expected_base, request.expected_head_sha):

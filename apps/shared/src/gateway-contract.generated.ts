@@ -4927,6 +4927,23 @@ export interface Artifact {
   size?: number | null
   created_at: number
 }
+export interface ChangesListParams {
+  profile?: string | null
+}
+export interface ChangesListResult {
+  changes: Change[]
+  pending: Change[]
+}
+export interface Change {
+  id: string
+  day: string
+  label: string
+  title: string
+  kind: 'new' | 'better' | 'fix'
+  where: string
+  what: string
+  how: string
+}
 export interface ComputeFleetParams {
   profile?: string | null
 }
@@ -5006,6 +5023,7 @@ export interface ComputeControlParams {
 export interface ResultsDaysParams {
   profile?: string | null
   before?: string | null
+  work?: boolean
 }
 export interface ResultsDaysResult {
   days: DailyResultDay[]
@@ -5017,11 +5035,15 @@ export interface DailyResultDay {
   summary: string
   pending: boolean
   projects: DailyResultProject[]
+  open?: DailyOpenAsk[] | null
+  asked?: number | null
+  shipped?: number | null
 }
 export interface DailyResultProject {
   id?: string | null
   name: string
   results: DailyResult[]
+  asks?: DailyAsk[] | null
 }
 export interface DailyResult {
   session_id: string
@@ -5030,13 +5052,36 @@ export interface DailyResult {
   outcome: string
   pr?: number | null
 }
+/** One thing the person asked for that finished that day, with its threads. */
+export interface DailyAsk {
+  id: string
+  title: string
+  asked: string | null
+  asked_at: number | null
+  kind: 'new' | 'better' | 'fix' | 'answer' | null
+  line: string
+  how: string
+  state: 'review' | 'done'
+  results: DailyResult[]
+}
+export interface DailyOpenAsk {
+  title: string
+  asked: string | null
+  asked_at: number
+  session_id: string
+  project_id: string | null
+  project_name: string | null
+}
 export interface AttentionParams {
   profile?: string | null
   if_none_match?: string
+  work?: boolean
 }
 export interface AttentionResult {
   revision: string
   groups: AttentionGroup[]
+  work?: WorkItem[] | null
+  headline?: string | null
   not_modified?: boolean
 }
 export interface AttentionGroup {
@@ -5108,6 +5153,34 @@ export interface AttentionCard {
   revision: number
   status: string
 }
+export interface WorkItem {
+  id: string
+  title: string
+  project_id: string | null
+  project_name: string | null
+  state: 'needs_you' | 'running' | 'review' | 'done'
+  line: string
+  line_kind: 'status' | 'ask' | 'action' | 'thinking' | 'stalled' | 'summary'
+  since: number
+  lead: string | null
+  session_id: string | null
+  asked: string | null
+  asked_at: number | null
+  parts: WorkPart[]
+  kind: 'new' | 'better' | 'fix' | 'answer' | null
+  how: string
+  delivered: WorkDelivered[]
+}
+export interface WorkPart {
+  state: 'needs_you' | 'running' | 'review' | 'done'
+  row: AttentionRow
+}
+export interface WorkDelivered {
+  kind: 'artifact' | 'pr'
+  target: string
+  label: string
+  session_id: string | null
+}
 export interface AttentionDismissParams {
   profile?: string | null
   rows: AttentionDismissRow[]
@@ -5118,6 +5191,13 @@ export interface AttentionDismissRow {
 }
 export interface AttentionDismissResult {
   dismissed: number
+}
+export interface AttentionReviewParams {
+  profile?: string | null
+  ids: string[]
+}
+export interface AttentionReviewResult {
+  reviewed: number
 }
 export interface AttentionFoldParams {
   profile?: string | null
@@ -6516,6 +6596,12 @@ export interface PushRegisterResult {
 export interface PushUnregisterParams {
   profile?: string | null
   token: string
+}
+export interface PushActivityParams {
+  profile?: string | null
+  token: string
+  environment: 'sandbox' | 'production'
+  ended?: boolean
 }
 export interface VoiceLiveDefaultParams {
   profile?: string | null
@@ -8453,6 +8539,8 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
+  /** Everything that changed for the person in Pantheon, and what the next update brings. */
+  'changes.list': { params: ChangesListParams; result: ChangesListResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
@@ -8504,6 +8592,8 @@ export interface CanonicalRpcMethods {
   'home.attention.dismiss': { params: AttentionDismissParams; result: AttentionDismissResult }
   /** Fold or open a group or a project inside one, on every client. */
   'home.attention.fold': { params: AttentionFoldParams; result: AttentionFoldResult }
+  /** Move finished work from Ready for Review to Done; repeating is safe. */
+  'home.attention.review': { params: AttentionReviewParams; result: AttentionReviewResult }
   'home.overview': { params: HomeOverviewParams; result: HomeOverviewResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
@@ -8558,6 +8648,8 @@ export interface CanonicalRpcMethods {
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Pictures join with the text; an admission with other attachments is refused and stays queued. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
+  /** Keep this iPhone's Live Activity of all work up to date through Apple push, also while the app is closed. */
+  'push.activity': { params: PushActivityParams; result: PushRegisterResult }
   /** Send this iPhone routine alerts through Apple push, also while the app is closed. */
   'push.register': { params: PushRegisterParams; result: PushRegisterResult }
   /** Stop sending this iPhone routine alerts (sign-out). */
@@ -8651,6 +8743,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
+  'changes.list',
   'clarify.lock',
   'clarify.respond',
   'client.hello',
@@ -8679,6 +8772,7 @@ export const CANONICAL_RPC_METHODS = [
   'home.attention.answer',
   'home.attention.dismiss',
   'home.attention.fold',
+  'home.attention.review',
   'home.overview',
   'image.attach_bytes',
   'inbox.list',
@@ -8711,6 +8805,7 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.retry_with',
   'prompt.steer_queued',
   'prompt.submit',
+  'push.activity',
   'push.register',
   'push.unregister',
   'results.days',

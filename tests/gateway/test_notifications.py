@@ -148,7 +148,7 @@ def test_a_finished_assignment_says_done_once(world):
         await look(world)
         done, = opened(world)
         assert (done['kind'], done['title'], done['body'], done['session_id'], done['answers']) == (
-            'done', f"Done: {done['session_name']}", 'Renamed.', sid, [])
+            'done', f"Ready for Review: {done['session_name']}", 'Renamed.', sid, [])
         # A later silent wake, a second look and a restarted gateway tell nothing new.
         say(world, sid, 'Process finished', '[SILENT]', automation=True)
         world.authority.__dict__.pop('_notifications')
@@ -171,13 +171,13 @@ def request_cards(world, *statuses):
     cards = [{'id': f'c{i}', 'title': f'Part {i}', 'status': status, 'session_id': None, 'detail': f'Result {i}.', 'pr': None,
               'moved_at': now} for i, status in enumerate(statuses)]
     notifications.cards_seen(world.authority, SimpleNamespace(id='p', name='Sample'), cards,
-                             [{'id': card['id'], 'completed_by': 'agent', 'request': 'turn-1', 'pr': None}
+                             [{'id': card['id'], 'completed_by': 'agent', 'request': 'turn-1', 'goal': None, 'result': None, 'pr': None}
                               for card in cards])
 
 
 @pytest.mark.parametrize('words, bodies', [
     ('All three fixes are in.', ['All three fixes are in.']),  # the main agent's own text
-    ('', []),                                                  # it chose silence
+    ('', ['The work is finished.']),                           # silence never hides finished work
     (None, ['The work is finished.']),                         # no main agent: told plainly, never dropped
 ])
 def test_a_request_is_told_once_when_its_last_thread_is_done(world, monkeypatch, words, bodies):
@@ -222,7 +222,7 @@ def test_a_stopped_thread_is_not_announced_as_done(world, monkeypatch, outcome, 
     monkeypatch.setattr(notifications, '_card_result', lambda authority, card: ('done:s:a1', 'Result.'))
     card = {'id': 'c', 'title': 'Part', 'status': 'done', 'session_id': 's', 'moved_at': int(time.time()) + 1,
             'pr': pr and {'detail': pr}}
-    row = {'id': 'c', 'completed_by': declared, 'request': 'turn-1', 'pr': pr and json.dumps({'detail': pr})}
+    row = {'id': 'c', 'completed_by': declared, 'request': 'turn-1', 'goal': None, 'result': None, 'pr': pr and json.dumps({'detail': pr})}
     held = notifications.gate(world.authority)
     notifications.cards_seen(world.authority, SimpleNamespace(id='p', name='Sample'), [card], [row])
     found, _ = notifications._finished_requests(world.authority, held)
@@ -238,7 +238,7 @@ def test_a_merge_outranks_the_threads_older_words(world, monkeypatch):
     pr = {'detail': 'Merged'}
     card = {'id': 'c', 'title': 'Export fix', 'status': 'done', 'session_id': None, 'pr': pr,
             'detail': 'The pull request is ready to merge.', 'moved_at': int(time.time()) + 1}
-    row = {'id': 'c', 'completed_by': None, 'request': 'turn-1', 'pr': json.dumps(pr)}
+    row = {'id': 'c', 'completed_by': None, 'request': 'turn-1', 'goal': None, 'result': None, 'pr': json.dumps(pr)}
 
     async def go():
         await notifications.look(world.authority)
@@ -278,7 +278,7 @@ def test_an_oracle_assignment_waits_for_its_answer_and_survives_a_restart(world)
         world.authority.__dict__.pop('_notifications')
         world.authority.__dict__.pop('_notification_ended')
         await look(world)
-        assert [(wire['kind'], wire['title']) for wire in opened(world)][1:] == [('done', 'Done: Fix the bug')]
+        assert [(wire['kind'], wire['title']) for wire in opened(world)][1:] == [('done', 'Ready for Review: Fix the bug')]
     run(go(), world.env)
 
 

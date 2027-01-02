@@ -649,7 +649,7 @@ impl Workspace {
         }
         if self.settings_tab == UPDATES_TAB {
             self.refresh_updates(cx);
-            self.load_patch_notes(cx);
+            self.load_changes(cx);
         }
         if self.settings_tab == crate::workspace::voice_settings::VOICE_TAB {
             self.read_stt_providers(cx);

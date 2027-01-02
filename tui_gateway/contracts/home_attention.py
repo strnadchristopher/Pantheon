@@ -26,6 +26,8 @@ CHOICE_MAX = 200
 class AttentionParams(ProfileParams):
     # The ``revision`` of the copy the client holds: an unchanged feed answers ``not_modified``.
     if_none_match: str = ''
+    # Also answer ``work``, one item for each thing the person asked for (feature ``work``).
+    work: bool = False
 
 
 class AttentionChoice(Result):
@@ -119,9 +121,47 @@ class AttentionGroup(Result):
     projects: list[AttentionProject]
 
 
+class WorkPart(Result):
+    # The part's own state: a finished row is ``review`` until the person has seen it.
+    state: Literal['needs_you', 'running', 'review', 'done']
+    row: AttentionRow
+
+
+class WorkDelivered(AttentionReview):
+    session_id: str | None
+
+
+class WorkItem(Result):
+    # Stable while the work lives: ``goal:<project>:<goal>``, ``ask:<handoff>`` while it is being planned, else
+    # the key of its one row.
+    id: str
+    title: str = Field(max_length=120)
+    project_id: str | None
+    project_name: str | None
+    # Its most urgent part: needs_you, then running, then review, then done.
+    state: Literal['needs_you', 'running', 'review', 'done']
+    line: str = Field(max_length=ASK_MAX)
+    line_kind: Literal['status', 'ask', 'action', 'thinking', 'stalled', 'summary']
+    since: float
+    # The key of the part that speaks for the item, and the chat a click opens. No part yet: its manager's chat.
+    lead: str | None
+    session_id: str | None
+    # What the person asked for, in their words, and when. Absent for a chat of their own.
+    asked: str | None
+    asked_at: float | None
+    parts: list[WorkPart]
+    # Ready for Review and Done only: what came of it.
+    kind: Literal['new', 'better', 'fix', 'answer'] | None
+    how: str
+    delivered: list[WorkDelivered] = Field(max_length=8)
+
+
 class AttentionResult(Result):
     revision: str
     groups: list[AttentionGroup] = Field(max_length=3)
+    # With ``work: true``: every ask, most urgent state first and newest first inside one, and the list in a sentence.
+    work: list[WorkItem] | None = None
+    headline: str | None = None
     not_modified: bool = False
 
 
@@ -137,6 +177,15 @@ class AttentionDismissParams(ProfileParams):
 
 class AttentionDismissResult(Result):
     dismissed: int
+
+
+class AttentionReviewParams(ProfileParams):
+    # The ids of work items Ready for Review: the person has seen them, so they are Done.
+    ids: list[str] = Field(min_length=1, max_length=120)
+
+
+class AttentionReviewResult(Result):
+    reviewed: int
 
 
 class AttentionFoldParams(ProfileParams):
@@ -184,6 +233,8 @@ canonical_method('home.attention', params=AttentionParams, result=AttentionResul
                  doc="Every session that needs the person, is working, or recently finished, for Oracle's panel.")
 canonical_method('home.attention.dismiss', params=AttentionDismissParams, result=AttentionDismissResult,
                  doc='Hide Done rows on every client until they finish again.')
+canonical_method('home.attention.review', params=AttentionReviewParams, result=AttentionReviewResult,
+                 doc='Move finished work from Ready for Review to Done; repeating is safe.')
 canonical_method('home.attention.fold', params=AttentionFoldParams, result=AttentionFoldResult,
                  doc='Fold or open a group or a project inside one, on every client.')
 canonical_method('home.attention.answer', params=AttentionAnswerParams, result=AttentionAnswerResult,

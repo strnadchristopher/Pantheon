@@ -195,7 +195,7 @@ impl Workspace {
                                     app.native_update.release = release;
                                     app.native_update.check_error = None;
                                     if app.updates_page_shown() {
-                                        app.load_patch_notes(cx);
+                                        app.load_changes(cx);
                                     }
                                 }
                                 Err(error) => app.native_update.check_error = Some(error),

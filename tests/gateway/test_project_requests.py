@@ -32,3 +32,9 @@ def test_a_follow_up_joins_an_open_request_and_starts_a_new_one_after_it(tmp_pat
         with write_txn(db):
             db.execute("UPDATE project_cards SET status='done' WHERE id='b'")
         assert project_requests.for_send(db, row, 'turn-9') == 'turn-9'
+
+
+def test_threads_with_one_goal_are_told_together_whoever_started_them():
+    rows = [{'id': 'a', 'request': 'turn-1', 'goal': 'Faster sidebar'}, {'id': 'b', 'request': 'turn-9', 'goal': 'Faster sidebar'},
+            {'id': 'c', 'request': 'turn-1', 'goal': None}, {'id': 'd', 'request': None, 'goal': None}]
+    assert [project_requests.key(row) for row in rows] == ['goal:Faster sidebar', 'goal:Faster sidebar', 'turn-1', 'card:d']

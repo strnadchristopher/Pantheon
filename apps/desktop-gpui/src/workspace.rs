@@ -94,7 +94,7 @@ mod oracle_ui;
 #[path = "workspace_outbox.rs"]
 mod outbox;
 #[path = "page_ui.rs"]
-mod page_ui;
+pub(crate) mod page_ui;
 #[path = "pantheon_state.rs"]
 pub(crate) mod pantheon_state;
 #[path = "plugin_install.rs"]
@@ -171,6 +171,8 @@ mod user_device;
 mod voice;
 #[path = "voice_settings.rs"]
 pub(crate) mod voice_settings;
+#[path = "work_ui.rs"]
+pub(crate) mod work_ui;
 #[path = "workflow_pages.rs"]
 mod workflow;
 
@@ -532,6 +534,7 @@ enum Operation {
     Workflow(u64, WorkflowRead),
     Routines(routine_hub::Request),
     Results,
+    Changes,
     Fleet,
     /// A pause or resume of this computer.
     FleetControl(String),
@@ -708,7 +711,7 @@ pub struct Workspace {
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
-    pub(super) patch_notes: updates_page::Notes,
+    pub(super) whats_new: updates_page::Changes,
     pub(super) installs: plugin_install::Installs,
     pub library: crate::library_ui::Library,
     pub management: management::Management,
@@ -885,7 +888,7 @@ impl Workspace {
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
-            patch_notes: Default::default(),
+            whats_new: Default::default(),
             installs: Default::default(),
             library: crate::library_ui::Library::new(cx),
             management: management::Management::new(cx),

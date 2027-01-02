@@ -16,6 +16,7 @@ use hermes_desktop_gpui::{
     tiling::Direction,
     ui_settings::SessionGrouping,
     wire::{Event, SettleMissed, latest_line},
+    work,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -28,6 +29,7 @@ pub(crate) enum Op {
     /// The row key acted on.
     Act(String),
     Dismiss(Vec<String>),
+    Reviewed(Vec<String>),
     Fold,
 }
 
@@ -54,6 +56,8 @@ pub(crate) struct Attention {
     /// What Review last opened (for the probe).
     pub reviewed: Option<String>,
     pub scroll: ScrollHandle,
+    /// The asks open to their threads, by id.
+    pub open: std::collections::BTreeSet<String>,
     /// The answer being written to an agent's ask, in the main agent's chat.
     pub answer: super::ask_card_ui::AskDraft,
 }
@@ -70,18 +74,52 @@ impl Attention {
             .unwrap_or_default()
     }
 
-    /// Where each chat shows, with its row.
-    pub(crate) fn chats(&self) -> HashMap<String, model::Shown> {
-        self.groups()
+    /// Every chat of the feed with its own row, whatever ask it serves.
+    pub(crate) fn chats(&self) -> Vec<model::Shown> {
+        self.feed
+            .as_ref()
+            .map(|feed| model::shown_chats(feed, &self.overlay))
+            .unwrap_or_default()
+    }
+
+    /// The asks as shown, when the gateway lists them that way.
+    pub(crate) fn asks(&self) -> Option<Vec<model::Shown>> {
+        self.feed.as_ref()?.headline.as_ref()?;
+        Some(
+            self.groups()
+                .into_iter()
+                .flat_map(|group| group.projects)
+                .flat_map(|project| project.rows)
+                .collect(),
+        )
+    }
+
+    /// Where the sidebar files each chat, with its row: its part of an ask says when it is Ready for Review.
+    pub(crate) fn placed(&self) -> HashMap<String, model::Shown> {
+        let mut placed: HashMap<String, model::Shown> = self
+            .chats()
             .into_iter()
-            .flat_map(|group| {
-                group
-                    .projects
-                    .into_iter()
-                    .flat_map(|project| project.rows)
-                    .filter_map(|shown| Some((shown.row.session_id.clone()?, shown)))
-            })
-            .collect()
+            .filter_map(|shown| Some((shown.row.session_id.clone()?, shown)))
+            .collect();
+        for ask in self.asks().unwrap_or_default() {
+            let Some(item) = &ask.row.work else { continue };
+            for part in &item.parts {
+                let Some(session) = part.row.session_id.clone() else {
+                    continue;
+                };
+                let shown = placed.entry(session).or_insert_with(|| model::Shown {
+                    row: part.row.clone(),
+                    group: part.key(),
+                    ..ask.clone()
+                });
+                if item.many() {
+                    shown.group = part.key();
+                } else {
+                    *shown = ask.clone();
+                }
+            }
+        }
+        placed
     }
 
     /// What waits on the person, as shown (an answered row no longer counts).
@@ -97,7 +135,7 @@ impl Attention {
         self.feed
             .as_ref()
             .and_then(|feed| feed.row(key))
-            .map(|(_, project, _)| project.name.clone())
+            .map(|(_, project, _)| project.to_owned())
             .unwrap_or_default()
     }
 }
@@ -110,11 +148,6 @@ impl Workspace {
                 Some(_) => self.gateway_features.contains(model::FEATURE),
                 None => self.home.offered.attention,
             }
-    }
-
-    /// The group Oracle's list shows each chat in, for the sidebar.
-    pub(crate) fn chat_groups(&self) -> HashMap<String, model::Shown> {
-        self.home.attention.chats()
     }
 
     // --- reading -----------------------------------------------------------------------------
@@ -132,7 +165,10 @@ impl Workspace {
         }
         if !self.call(
             Operation::Attention(Op::Read),
-            model::ReadAttention::default(),
+            model::ReadAttention {
+                work: self.gateway_features.contains(work::FEATURE),
+                ..Default::default()
+            },
             cx,
         ) {
             self.home.attention.refresh.reset();
@@ -328,20 +364,12 @@ impl Workspace {
                 let _ = reply.decode::<model::Fold>();
             }
             Op::Dismiss(keys) => {
-                let now = Instant::now();
-                if let Err(reason) = reply.decode::<model::Dismiss>() {
-                    for key in keys {
-                        self.home.attention.overlay.refused(
-                            &key,
-                            model::refusal(&Act::Dismiss, &reason),
-                            now,
-                        );
-                    }
-                } else {
-                    for key in keys {
-                        self.home.attention.overlay.applied(&key, now);
-                    }
-                }
+                let result = reply.decode::<model::Dismiss>().map(|_| ());
+                self.settle_rows(keys, &Act::Dismiss, result);
+            }
+            Op::Reviewed(keys) => {
+                let result = reply.decode::<work::Reviewed>().map(|_| ());
+                self.settle_rows(keys, &Act::Reviewed, result);
             }
             Op::Act(key) => {
                 let act = self
@@ -391,6 +419,17 @@ impl Workspace {
         // Read what is true now; a push follows too, but this answer is the person's own.
         self.read_attention(cx);
         cx.notify();
+    }
+
+    /// One answer for several rows.
+    fn settle_rows(&mut self, keys: Vec<String>, act: &Act, result: Result<(), String>) {
+        let (now, overlay) = (Instant::now(), &mut self.home.attention.overlay);
+        for key in keys {
+            match &result {
+                Ok(()) => overlay.applied(&key, now),
+                Err(reason) => overlay.refused(&key, model::refusal(act, reason), now),
+            }
+        }
     }
 
     /// An accepted answer hides its question only so long: a gateway still asking then is right.
@@ -533,6 +572,55 @@ impl Workspace {
         }
     }
 
+    /// "Looks good": the person has seen these results.
+    pub(crate) fn attention_reviewed(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        let (mut ids, mut begun) = (Vec::new(), Vec::new());
+        for key in keys {
+            let item = self.home.attention.row(&key).and_then(|row| row.work);
+            if let Some(item) = item.filter(|item| item.key() == GroupKey::Review)
+                && self.begin(&key, Act::Reviewed, cx)
+            {
+                ids.push(item.id.clone());
+                begun.push(key);
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        if !self.call(
+            Operation::Attention(Op::Reviewed(begun.clone())),
+            work::Reviewed { ids },
+            cx,
+        ) {
+            for key in begun {
+                self.refuse_offline(&key, &Act::Reviewed);
+            }
+        }
+    }
+
+    /// Everything Ready for Review. A pull request still waiting to be merged stays.
+    pub(crate) fn attention_review_all(&mut self, cx: &mut Context<Self>) {
+        let keys = self
+            .home
+            .attention
+            .asks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|shown| model::primary(&shown.row) == Primary::Reviewed && !shown.pending)
+            .map(|shown| shown.row.key)
+            .collect();
+        self.attention_reviewed(keys, cx);
+    }
+
+    /// Show or hide the threads of an ask.
+    pub(crate) fn toggle_ask(&mut self, id: &str, cx: &mut Context<Self>) {
+        let open = &mut self.home.attention.open;
+        if !open.remove(id) {
+            open.insert(id.to_owned());
+        }
+        cx.notify();
+    }
+
     /// An approval nobody answered in time: ask for it again, or let it go (`approval.missed`).
     pub(crate) fn attention_missed(&mut self, key: String, act: Act, cx: &mut Context<Self>) {
         let Some(row) = self.home.attention.row(&key) else {
@@ -607,6 +695,17 @@ impl Workspace {
             return;
         }
         let keys: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        // An ask goes with every thread that served it.
+        let threads = |key: &String| self.home.attention.row(key).and_then(|row| row.work);
+        let served: Vec<model::DismissRow> = (keys.iter().filter_map(threads))
+            .flat_map(|item| item.parts.clone())
+            .map(|part| model::DismissRow {
+                key: part.row.key,
+                since: part.row.since,
+            })
+            .collect();
+        let mut rows = rows;
+        rows.extend(served.into_iter().filter(|row| !keys.contains(&row.key)));
         for key in &keys {
             self.begin(key, Act::Dismiss, cx);
         }
@@ -725,6 +824,7 @@ impl Workspace {
             Primary::Choice(choice) => self.attention_answer(key, choice, cx),
             Primary::Merge => self.attention_merge(key, cx),
             Primary::MarkDone => self.attention_mark_done(key, cx),
+            Primary::Reviewed => self.attention_reviewed(vec![key], cx),
             Primary::Review => self.attention_review(key, window, cx),
             Primary::AskAgain => self.attention_missed(key, Act::AskAgain, cx),
             Primary::Dismiss => self.attention_dismiss(vec![key], cx),
@@ -840,6 +940,7 @@ impl Workspace {
                                 "waiting": shown.row.waiting_on.and_then(|kind| kind.label()),
                                 "ask": shown.row.ask.as_ref().map(|ask| format!("{:?}", ask.kind).to_lowercase()),
                                 "checks": shown.row.ask.as_ref().and_then(|ask| ask.pr.as_ref()).map(|pr| pr.checks.id()),
+                                "dots": shown.row.work.as_ref().map(|item| item.dots().0.iter().map(|key| key.id()).collect::<Vec<_>>()),
                                 "pending": shown.pending,
                                 "refused": shown.refused,
                                 "elapsed": model::elapsed(shown.row.since, now),
@@ -856,6 +957,8 @@ impl Workspace {
             "reads": attention.reads,
             "error": attention.error,
             "needsYou": attention.needs_you(),
+            "headline": attention.feed.as_ref().and_then(|feed| feed.headline.clone()),
+            "open": attention.open,
             "selected": attention.selected,
             "held": attention.held.is_some(),
             "confirmMerge": attention.confirm_merge,

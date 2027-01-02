@@ -18,6 +18,13 @@ RECAP_INSTRUCTION = (
     'verification, and any blocker.'
 )
 
+# What the person reads when the work is done (``gateway/work.py``): the same fields from every agent.
+DELIVER_INSTRUCTION = (
+    'When the work is complete, call desktop_project complete with summary (one or two plain sentences on what the user '
+    'has now that they did not have before), how (how to see or use it, for something they can try) and result (new, '
+    'better, fix or answer). That is the report the user reads, so write it for them, without file names or jargon.'
+)
+
 
 def assignment_digest(admission_id, project_id, brief):
     return hashlib.sha256(json.dumps((admission_id, project_id, ' '.join(brief.split()))).encode()).hexdigest()

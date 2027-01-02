@@ -140,7 +140,6 @@ src/palette_ui.rs PARITY_R5_ONLY=1,PARITY_STUDIO_ONLY=1
 src/pane_motion.rs logic
 src/pantheon_state.rs PARITY_R5_ONLY=1
 src/pantheon_ui.rs PARITY_R5_ONLY=1
-src/patch_notes.rs logic
 src/plugin_app.rs PARITY_GENUI_APP_ONLY=1
 src/plugin_chart.rs PARITY_GENUI_APP_ONLY=1,PARITY_PLUGIN_FOCUS=1
 src/plugin_images.rs PARITY_PLUGIN_FOCUS=1
@@ -242,6 +241,9 @@ src/windows_identity.rs logic
 src/wire.rs logic
 src/workflow_pages.rs logic
 src/workflow_reads.rs logic
+src/whats_new.rs logic
+src/work.rs logic
+src/work_ui.rs PARITY_SIDEBAR_GOALS_ONLY=1,PARITY_PAGES_ONLY=1
 src/workspace.rs full
 src/workspace_attachments.rs PARITY_PANE_PASTE=1,PARITY_SESSION_AGENT_TRACKER_ONLY=1,PARITY_MEDIA_ONLY=1
 src/workspace_busy_input.rs logic

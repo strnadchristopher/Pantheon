@@ -790,6 +790,13 @@ class PushUnregisterParams(ProfileParams):
     token: str
 
 
+class PushActivityParams(ProfileParams):
+    # The running Live Activity's own push token. ``ended``: it is gone, stop updating it.
+    token: str
+    environment: Literal['sandbox', 'production']
+    ended: bool = False
+
+
 class PushRegisterResult(Result):
     # False when this gateway has no APNs key: the app keeps to its own local notifications.
     registered: bool
@@ -826,6 +833,8 @@ canonical_method('push.register', params=PushRegisterParams, result=PushRegister
                  doc="Send this iPhone routine alerts through Apple push, also while the app is closed.")
 canonical_method('push.unregister', params=PushUnregisterParams, result=PushRegisterResult,
                  doc="Stop sending this iPhone routine alerts (sign-out).")
+canonical_method('push.activity', params=PushActivityParams, result=PushRegisterResult,
+                 doc="Keep this iPhone's Live Activity of all work up to date through Apple push, also while the app is closed.")
 event("routines.needs_you", RoutineNeedsYouPayload,
       doc="A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines.")
 

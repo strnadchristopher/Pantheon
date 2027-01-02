@@ -80,6 +80,10 @@ def completion_payload(row, settled, response, captured):
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final
+        if complete['status'] == 'complete':
+            from gateway.response_filters import person_asked, readable_reply
+            asked = person_asked((row['payload'].get('display_v1') or {}).get('kind')) and not row['payload'].get('local_automation_v1')
+            complete['text'] = complete['content'] = readable_reply(complete['text'], asked=asked)
         if captured_result.get('response_previewed'):
             complete['response_previewed'] = True
         if captured_result.get('response_transformed'):

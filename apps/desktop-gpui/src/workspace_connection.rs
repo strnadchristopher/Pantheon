@@ -504,6 +504,7 @@ impl Workspace {
                     | Operation::Workflow(..)
                     | Operation::Routines(_)
                     | Operation::Results
+                    | Operation::Changes
                     | Operation::Fleet
                     | Operation::FleetControl(_)
                     | Operation::Artifacts(_)
@@ -690,6 +691,7 @@ impl Workspace {
                         | Operation::Routines(..)
                         | Operation::Files(..)
                         | Operation::Results
+                        | Operation::Changes
                         | Operation::Fleet
                         | Operation::FleetControl(_)
                         | Operation::Artifacts(_)

@@ -13,7 +13,7 @@ import os
 from typing import Callable, Optional
 
 from agent.delegation_context import is_delegated_child_context
-from gateway import project_board_sessions
+from gateway import project_board_sessions, work
 from gateway.ask_flow import act as act_on_ask
 from gateway.local_desktop_ui import project_session, project_turn
 from gateway.session_agent_message import find as find_agents, send as send_agent_message
@@ -209,7 +209,8 @@ def _complete_action(args, task_id):
     if turn is None:
         return json.dumps({'success': False, 'error': 'Only a project board task can be completed'})
     try:
-        project_board_sessions.complete_from_agent(*turn)
+        project_board_sessions.complete_from_agent(*turn, work.result(
+            args.get('summary') or '', args.get('result') or '', args.get('how') or ''))
     except (OSError, ValueError) as exc:
         return json.dumps({'success': False, 'error': str(exc)})
     return json.dumps({'success': True, 'note': 'The card moves to Done when this turn ends.'})
@@ -273,8 +274,7 @@ PROJECT_SCHEMA = {
         "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
         "list: all projects + which one this chat is in. configure: set repo/base_branch. "
         "link_pr: bind an opened pull request number to this chat. complete: this board task is "
-        "finished and verified and the user has nothing left to decide or review, including after "
-        "you carry out their closing instruction (file it, send it, drop it). "
+        "finished and verified; say what the user has now (summary), how to use it (how) and what it is (result). "
         "agents: who else is working, on what, in which project (name: one project, finished threads included). "
         "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
         "project) to ask about their work, flag a conflict or hand over a finding; "
@@ -299,6 +299,10 @@ PROJECT_SCHEMA = {
             "why": {"type": "string", "description": "ask: why no agent can settle it."},
             "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
             "ask": {"type": "string", "description": "escalate, settle, release, stopped: its id. message: the ask this answers."},
+            "summary": {"type": "string", "description": "complete: what the user has now, in one or two plain sentences."},
+            "how": {"type": "string", "description": "complete: how to see or use it."},
+            "result": {"type": "string", "enum": ["new", "better", "fix", "answer"],
+                       "description": "complete: a new feature, an improvement, a fix, or an answer or document."},
             "repo": {"type": "string", "description": "GitHub owner/repository"},
             "base_branch": {"type": "string"},
             "number": {"type": "integer"},

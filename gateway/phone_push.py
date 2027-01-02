@@ -32,9 +32,10 @@ RETRY_WAITS = (2, 5)
 _TOKEN = re.compile(r'[0-9a-f]{64,200}')
 _GONE = ('BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic')
 _lock = threading.Lock()
+_signed = {}  # key file -> (when, the token signed with it)
 
 
-def _settings():
+def settings():
     """The complete ``cron.routine_push_apns`` block, or None when no key is set up."""
     from hermes_cli.config import load_config_readonly
     cron = load_config_readonly().get('cron')
@@ -44,8 +45,9 @@ def _settings():
     return apns if Path(apns['key_path']).expanduser().is_file() else None
 
 
-def _change(home, edit):
-    path = Path(home) / DEVICES
+def change(home, name, edit):
+    """Edit the JSON file *name* under the profile's home, one writer at a time."""
+    path = Path(home) / name
     with _lock:
         devices = read_json_or_empty(path)
         edit(devices)
@@ -58,14 +60,14 @@ def _add(home, token, environment):
         devices[token] = {'environment': environment, 'at': time.time()}
         for old in sorted(devices, key=lambda key: devices[key]['at'])[:-MAX_DEVICES]:
             del devices[old]
-    _change(home, edit)
+    change(home, DEVICES, edit)
 
 
 def _drop(home, token):
-    _change(home, lambda devices: devices.pop(token, None))
+    change(home, DEVICES, lambda devices: devices.pop(token, None))
 
 
-def _authorize(connection, params, allowed):
+def authorized_token(connection, params, allowed):
     if set(params) - allowed:
         raise AuthorityRefusal('invalid_params')
     if 'session:control' not in connection.actor.capabilities:
@@ -79,25 +81,28 @@ def _authorize(connection, params, allowed):
 
 
 async def register_rpc(connection, ref, params):
-    token = _authorize(connection, params, {'profile', 'token', 'environment'})
+    token = authorized_token(connection, params, {'profile', 'token', 'environment'})
     if params.get('environment') not in HOSTS:
         raise AuthorityRefusal('invalid_params', field='environment')
-    if await asyncio.to_thread(_settings) is None:
+    if await asyncio.to_thread(settings) is None:
         return {'registered': False}
     await asyncio.to_thread(_add, connection.authority.profile_id, token, params['environment'])
     return {'registered': True}
 
 
 async def unregister_rpc(connection, ref, params):
-    token = _authorize(connection, params, {'profile', 'token'})
+    token = authorized_token(connection, params, {'profile', 'token'})
     await asyncio.to_thread(_drop, connection.authority.profile_id, token)
     return {'registered': False}
 
 
-def _post(token, environment, payload, bearer, topic, collapse=None):
+def _post(token, environment, payload, bearer, topic, collapse=None, activity=None):
     """One send. ``(status, Apple's reason)``; status 0 when Apple was not reached. Without *collapse* it is
-    a silent push, which Apple only takes as a low-priority background one."""
+    a silent push, which Apple only takes as a low-priority background one. *activity* is the priority of a
+    Live Activity update."""
     kind, priority = ('alert', 10) if collapse else ('background', 5)
+    if activity:
+        kind, priority, topic = 'liveactivity', activity, topic + '.push-type.liveactivity'
     headers = (f'authorization: bearer {bearer}\napns-topic: {topic}\napns-push-type: {kind}\napns-priority: {priority}\n'
                f'apns-expiration: {int(time.time()) + KEEP_SECONDS}\n')
     if collapse:
@@ -114,23 +119,46 @@ def _post(token, environment, payload, bearer, topic, collapse=None):
     return int(status) if status.isdigit() else 0, reason
 
 
+def _bearer(apns):
+    """The signed token Apple asks for. It refuses one made more than every 20 minutes, and one older than an hour."""
+    import jwt
+    made, bearer = _signed.get(apns['key_path'], (0, None))
+    if time.time() - made > 40 * 60:
+        made = time.time()
+        bearer = jwt.encode({'iss': apns['team_id'], 'iat': int(made)},
+                            Path(apns['key_path']).expanduser().read_text(encoding='utf-8-sig'),
+                            algorithm='ES256', headers={'kid': apns['key_id']})
+        _signed[apns['key_path']] = made, bearer
+    return bearer
+
+
+def send_activity(tokens, payload, priority):
+    """Update the Live Activities behind *tokens*. Returns the tokens Apple no longer knows."""
+    apns, gone = settings() if tokens else None, []
+    if apns is None:
+        return gone
+    for token, held in tokens.items():
+        status, reason = _post(token, held['environment'], payload, _bearer(apns), apns['topic'], activity=priority)
+        if status != 200:
+            logger.warning('Apple did not take a Live Activity update (%s %s)', status, reason)
+        if reason in (*_GONE, 'ExpiredToken'):
+            gone.append(token)
+    return gone
+
+
 def registered(home):
     """How many phones a push goes to."""
     devices = read_json_or_empty(Path(home) / DEVICES)
-    return len(devices) if devices and _settings() else 0
+    return len(devices) if devices and settings() else 0
 
 
 def _send(home, payload, collapse=None):
     """Send *payload* to every registered phone. Returns how many Apple accepted it for."""
     devices = read_json_or_empty(Path(home) / DEVICES)
-    apns = _settings() if devices else None
+    apns = settings() if devices else None
     if apns is None:
         return 0
-    import jwt
-    bearer = jwt.encode({'iss': apns['team_id'], 'iat': int(time.time())},
-                        Path(apns['key_path']).expanduser().read_text(encoding='utf-8-sig'),
-                        algorithm='ES256', headers={'kid': apns['key_id']})
-    payload, accepted = json.dumps(payload), 0
+    bearer, payload, accepted = _bearer(apns), json.dumps(payload), 0
     for token, device in devices.items():
         for wait in (*RETRY_WAITS, None):
             status, reason = _post(token, device['environment'], payload, bearer, apns['topic'], collapse)

@@ -11,7 +11,7 @@ mod settings_projects;
 #[path = "settings_ui.rs"]
 mod settings_ui;
 #[path = "sidebar_ui.rs"]
-mod sidebar_ui;
+pub(crate) mod sidebar_ui;
 #[path = "thread_ui.rs"]
 mod thread_ui;
 pub(crate) use thread_ui::ThreadView;
@@ -25,6 +25,7 @@ pub(crate) mod transcript_edge;
 mod user_bubble_tests;
 
 use crate::discovery;
+use crate::workspace::work_ui::{AskLine, Line};
 use crate::{
     editor::Editor,
     scrollbar::Scrolls,
@@ -41,7 +42,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::oracle_attention::{GroupKey, chat_group};
-use hermes_desktop_gpui::sidebar_groups::{self, GoalState};
+use hermes_desktop_gpui::sidebar_groups;
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::ui_settings::SessionGrouping;
@@ -859,6 +860,7 @@ impl Workspace {
                     .into_any_element()
             }));
         }
+        rows.extend(self.work_headline(palette, cx).filter(|_| !history));
         // Chats open on some client that the listed page does not reach are listed too.
         let beyond = if history {
             Vec::new()
@@ -867,13 +869,12 @@ impl Workspace {
         };
         let open = self.open_chats();
         let board_supported = self.board_shown();
-        let placed = self.chat_groups();
+        let placed = self.placed_chats();
         let shown_of = |session: &SessionRow| {
             placed
                 .get(&crate::workspace::shell_state::session_id(session))
                 .or_else(|| placed.get(&session.session_id))
         };
-        let goal_of = |session: &SessionRow| shown_of(session)?.row.goal.as_deref();
         let status_of = |session: &SessionRow| {
             let sid = crate::workspace::shell_state::session_id(session);
             chat_group(
@@ -883,7 +884,7 @@ impl Workspace {
             )
         };
         let on_screen = self.tile().stored.as_deref();
-        let mut ordered: Vec<_> = sessions
+        let ordered: Vec<_> = sessions
             .iter()
             .chain(beyond.iter())
             .filter(|session| {
@@ -920,48 +921,43 @@ impl Workspace {
                 (session, view, status)
             })
             .collect();
-        let line_kind = |session: &SessionRow, status: GroupKey| {
-            shown_of(session)
-                .filter(|shown| shown.group == status)
-                .map_or("", |shown| shown.row.line_kind.as_str())
-        };
+        // An ask with one chat is that chat's row. Any other ask is a line of its own, which opens to its
+        // threads: they are not listed beside it.
+        let asks: Vec<AskLine> = (!history)
+            .then(|| {
+                self.own_lines(|sid| {
+                    ordered.iter().any(|(session, ..)| {
+                        crate::workspace::shell_state::session_id(session) == sid
+                    })
+                })
+            })
+            .unwrap_or_default();
+        let (threads, chats): (Vec<_>, Vec<_>) = ordered.into_iter().partition(|(session, ..)| {
+            let sid = crate::workspace::shell_state::session_id(session);
+            asks.iter()
+                .any(|ask| ask.serves(&sid) || ask.serves(&session.session_id))
+        });
+        let mut ordered: Vec<Line> = chats.into_iter().map(Line::Chat).collect();
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
-        let section = |view: &crate::workspace::pantheon_state::RowView, status: GroupKey| {
-            let project = view.project.as_ref().map(|project| project.id.as_str());
-            sidebar_groups::section(status, project, by_project)
-        };
-        let goal_section = |session: &SessionRow,
-                            view: &crate::workspace::pantheon_state::RowView,
-                            status: GroupKey| {
-            let project = view.project.as_ref().map(|project| project.id.as_str());
-            sidebar_groups::goal_section(status, project, goal_of(session), by_project)
-                .filter(|_| !history)
-        };
-        // Each goal heading's one state and count, both over the chats that sit under it.
-        let mut goals = std::collections::HashMap::<String, (GoalState, usize)>::new();
-        for (session, view, status) in &ordered {
-            if let Some(key) = goal_section(session, view, *status) {
-                let state = GoalState::of(line_kind(session, *status));
-                let goal = goals.entry(key).or_insert((state, 0));
-                *goal = (goal.0.max(state), goal.1 + 1);
-            }
-        }
+        ordered.extend(asks.into_iter().map(Line::Ask));
+        let section =
+            |line: &Line| sidebar_groups::section(line.status(), line.project(), by_project);
         if !history {
             let order = {
                 let chats: Vec<_> = ordered
                     .iter()
-                    .map(|(session, view, status)| sidebar_groups::Chat {
-                        status: *status,
-                        project: view.project.as_ref().map(|project| project.id.as_str()),
-                        goal: goal_of(session),
-                        pinned: view.pinned,
+                    .map(|line| sidebar_groups::Chat {
+                        status: line.status(),
+                        project: line.project(),
+                        pinned: line.pinned(),
                         // A row acted on moves before the gateway says when it did.
-                        entered: shown_of(session)
-                            .filter(|shown| {
-                                shown.group == *status && shown.row.state == status.id()
-                            })
-                            .map(|shown| shown.row.since)
-                            .or(session.last_active_at),
+                        entered: match line {
+                            Line::Ask(ask) => Some(ask.item.since),
+                            Line::Chat((session, _, status)) => shown_of(session)
+                                .filter(|shown| shown.group == *status && !shown.pending)
+                                .map(|shown| shown.row.since)
+                                .or(session.last_active_at),
+                        },
                     })
                     .collect();
                 sidebar_groups::order(&chats, by_project)
@@ -971,53 +967,48 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|index| unplaced[index].take())
                 .collect();
-            let shown = ordered.iter().filter(|(session, view, status)| {
-                !self.ui_settings.section_collapsed(&section(view, *status))
-                    && !goal_section(session, view, *status)
-                        .is_some_and(|goal| self.ui_settings.section_collapsed(&goal))
-            });
-            self.observe_row_motion(shown.map(|(session, view, status)| {
-                (
-                    crate::workspace::shell_state::session_id(session),
-                    status.id(),
-                    view.title.clone(),
-                )
-            }));
+            let shown = ordered
+                .iter()
+                .filter(|line| !self.ui_settings.section_collapsed(&section(line)));
+            self.observe_row_motion(
+                shown.map(|line| (line.id(), line.status().id(), line.title().to_owned())),
+            );
         } else {
             // Search results: pinned matches first, then the gateway's order.
-            ordered.sort_by_key(|(_, view, _)| !view.pinned);
+            ordered.sort_by_key(|line| !line.pinned());
         }
         let mut counts = std::collections::HashMap::new();
         // By project, a heading says how many of its chats are unread.
         let mut unread = std::collections::HashMap::<String, usize>::new();
-        for (_, view, status) in &ordered {
-            if by_project && view.unread && self.pantheon_supported() {
-                *unread.entry(section(view, *status)).or_default() += 1;
+        for line in &ordered {
+            let new = line.unread() && self.pantheon_supported();
+            if by_project && new {
+                *unread.entry(section(line)).or_default() += 1;
             }
             // Done counts what is unread, not its chats: the list pages in, so a total would only
             // say how far it has scrolled. An older gateway can't say what is unread.
-            if *status != GroupKey::Done || (view.unread && self.pantheon_supported()) {
-                *counts.entry(*status).or_insert(0) += 1;
+            if line.status() != GroupKey::Done || new {
+                *counts.entry(line.status()).or_insert(0) += 1;
             }
         }
         let mut group = String::new();
         let mut folded = false;
-        let mut under: Option<String> = None;
-        for (session, mut view, of) in ordered {
-            let goal = goal_section(session, &view, of);
+        for line in ordered {
+            let of = line.status();
             if !history {
-                let key = section(&view, of);
-                let label = match &view.project {
-                    _ if !by_project => of.label().to_owned(),
-                    Some(project) => project.name.clone(),
-                    None => "No project".to_owned(),
-                };
+                let key = section(&line);
                 if key != group {
                     let first = group.is_empty() && !headed;
                     folded = self.ui_settings.section_collapsed(&key);
+                    let project = line.project_ref().filter(|_| by_project);
+                    let label = match &project {
+                        _ if !by_project => of.label().to_owned(),
+                        Some(project) => project.name.clone(),
+                        None => "No project".to_owned(),
+                    };
                     let heading = if by_project {
                         self.project_group_name(
-                            view.project.as_ref(),
+                            project.as_ref(),
                             &label,
                             unread.get(&key).copied().unwrap_or(0),
                             palette,
@@ -1026,7 +1017,7 @@ impl Workspace {
                         self.chat_group_name(of, counts.get(&of).copied().unwrap_or(0), palette)
                     };
                     let heading = self.section_heading(&key, &label, heading, first, palette, cx);
-                    let heading = match view.project.as_ref().filter(|_| by_project) {
+                    let heading = match project {
                         Some(project) => self.with_project_menu(project.id.clone(), heading, cx),
                         None => heading,
                     };
@@ -1036,129 +1027,24 @@ impl Workspace {
                 if folded {
                     continue;
                 }
-                if goal != under {
-                    under = goal.clone();
-                    if let (Some(key), Some(name)) = (&goal, goal_of(session)) {
-                        let (state, count) =
-                            goals.get(key).copied().unwrap_or((GoalState::Working, 1));
-                        let heading = self.goal_heading(key, name, state, count, palette, cx);
-                        rows.push(self.moving_row(key, heading));
-                    }
+            }
+            let id = line.id();
+            match line {
+                Line::Chat(chat) => {
+                    let shown = shown_of(chat.0);
+                    let item = self.listed_chat_row(chat, shown, &open, by_project, palette, cx);
+                    rows.push(if history {
+                        item
+                    } else {
+                        self.moving_row(&id, item)
+                    });
                 }
-                if goal
-                    .as_deref()
-                    .is_some_and(|goal| self.ui_settings.section_collapsed(goal))
-                {
-                    continue;
-                }
-                if by_project {
-                    // The heading already names it.
-                    view.project = None;
+                Line::Ask(ask) => {
+                    let item = self.ask_line(&ask, by_project, palette, cx);
+                    rows.push(self.moving_row(&id, item));
+                    rows.extend(self.ask_threads(&ask, &threads, &open, &placed, palette, cx));
                 }
             }
-            let sid = session
-                .resolved_id
-                .clone()
-                .unwrap_or_else(|| session.session_id.clone());
-            // The dot says what the line under it says.
-            let state = match (of, line_kind(session, of), self.row_activity(session)) {
-                (GroupKey::Running, "stalled", _) => ActivityState::Stalled,
-                (GroupKey::Running, "status", ActivityState::Working) => {
-                    ActivityState::WaitingOnBackground
-                }
-                (_, _, state) => state,
-            };
-            let waiting = self
-                .waiting
-                .get(&sid)
-                .and_then(|kind| crate::workspace::approval_ui::wait_label(*kind, palette));
-            let waits = waiting.is_some();
-            let status = row()
-                .gap(px(8.))
-                .children(self.native_session_tag(&sid))
-                // Waiting on the person says for what; the dot is for work in motion.
-                .children(waiting.map(|label| {
-                    label.relative().children(probe::region(
-                        &self.probe,
-                        format!("session-waiting/{sid}"),
-                        None,
-                    ))
-                }))
-                // Idle is the norm; only a chat doing something gets a dot.
-                .when(state != ActivityState::Idle && !waits, |status| {
-                    status.child(
-                        div()
-                            .flex_none()
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(crate::activity_ui::activity_color(state, palette)),
-                    )
-                })
-                // Finished and not read yet: the rows a Done heading counts as new.
-                .when(
-                    of == GroupKey::Done
-                        && state == ActivityState::Idle
-                        && view.unread
-                        && self.pantheon_supported(),
-                    |status| {
-                        status.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .size(px(7.))
-                                .rounded_full()
-                                .bg(palette.brand_ink)
-                                .children(probe::region(
-                                    &self.probe,
-                                    format!("unread:{sid}"),
-                                    None,
-                                )),
-                        )
-                    },
-                )
-                // Open in this window: a mark on the row, which stays in its group.
-                .when(
-                    open.contains(&sid) || open.contains(&session.session_id),
-                    |status| {
-                        status.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .children(probe::region(
-                                    &self.probe,
-                                    format!("open-here:{sid}"),
-                                    None,
-                                ))
-                                .child(crate::theme::icon("split", palette.muted, 14.)),
-                        )
-                    },
-                )
-                .into_any_element();
-            let control = self.native_session_control(&sid, palette, cx);
-            let id = sid.clone();
-            let item = self.session_row(
-                sid,
-                view,
-                Some(status),
-                control,
-                sidebar_ui::RowAction::Archive,
-                palette,
-                cx,
-            );
-            rows.push(if history {
-                item
-            } else {
-                let item = match goal {
-                    Some(_) => div()
-                        .w_full()
-                        .flex_none()
-                        .pl(px(14.))
-                        .child(item)
-                        .into_any_element(),
-                    None => item,
-                };
-                self.moving_row(&id, item)
-            });
         }
         if history && let Some(error) = &self.history.error {
             rows.push(

@@ -62,6 +62,36 @@ def att_merge(sid, number, checks, mergeable):
                    "detail": f"checks: {checks}"}}
 
 
+def work_feed(lane, rows):
+    """`work` and `headline` as `gateway/work.py` says them, for the lane's rows."""
+    order = {"needs_you": 0, "running": 1, "review": 2, "done": 3}
+    names = {pid: project["name"] for pid, project in lane.fixture.projects.items()}
+    asks = {}
+    for row in sorted(rows, key=lambda row: row["since"]):
+        state = "review" if row["state"] == "done" and row["key"] not in lane.work["seen"] else row["state"]
+        key = f"goal:{row['project_id']}:{row['goal']}" if row.get("goal") else row["key"]
+        asks.setdefault(key, []).append({"state": state, "row": {**row, "dismissible": row["state"] == "done"}})
+    items = []
+    for key, parts in asks.items():
+        lead = min(parts, key=lambda part: (order[part["state"]], -part["row"]["since"]))
+        row = lead["row"]
+        said = lane.work["asks"].get(row.get("goal") or row["key"], {})
+        finished = lead["state"] in ("review", "done")
+        items.append({"id": key, "title": row.get("goal") or row["title"], "project_id": row["project_id"],
+                      "project_name": names.get(row["project_id"]), "state": lead["state"],
+                      "line": said.get("summary") if finished and said.get("summary") else row["line"],
+                      "line_kind": row["line_kind"], "since": row["since"], "lead": row["key"],
+                      "session_id": row["session_id"], "asked": said.get("asked"), "asked_at": None, "parts": parts,
+                      "kind": said.get("kind") if finished else None, "how": said.get("how", "") if finished else "",
+                      "delivered": said.get("delivered", []) if finished else []})
+    items += lane.work["planning"]
+    items.sort(key=lambda item: (order[item["state"]], -item["since"]))
+    count = [sum(item["state"] == state for item in items) for state in order]
+    words = ("needs you" if count[0] == 1 else "need you", "in progress", "ready to review")
+    return {"work": items, "headline": " · ".join(f"{n} {word}" for n, word in zip(count, words) if n)
+            or "Nothing in progress"}
+
+
 class OracleAttentionLane:
     def __init__(self, fixture, write):
         self.fixture, self.write = fixture, write
@@ -74,11 +104,12 @@ class OracleAttentionLane:
         self.pushed = 0.0
         self.revision = 0
         self.streaming = []
+        self.work = None  # the asks lane (`sidebar_groups_fixture.seed_goals`): what was asked, and what was seen
         if self.on and "1" not in (os.environ.get("PARITY_APPROVALS_ONLY"), os.environ.get("PARITY_SIDEBAR_GOALS_ONLY")):
             self.seed()
 
     def features(self):
-        return ["home_attention"] if self.on else []
+        return ["home_attention", *(["work"] if self.work else [])] if self.on else []
 
     def flag(self, name):
         log = self.fixture.quota_log_path
@@ -242,7 +273,7 @@ class OracleAttentionLane:
         if method == "projects.board.list" and p.get("project_id") in (ATT_GIMME, ATT_FIN):
             return {"cards": self.cards(p["project_id"])}
         if method == "home.attention":
-            if set(p) - {"if_none_match", "profile"}:
+            if set(p) - {"if_none_match", "work", "profile"} or p.get("work") and not self.work:
                 raise ValueError("invalid_params")
             if self.held("attention-fail"):
                 self.failed.append(time.time())
@@ -252,7 +283,17 @@ class OracleAttentionLane:
             feed = self.feed()
             if p.get("if_none_match") == feed["revision"]:
                 return {"revision": feed["revision"], "groups": [], "not_modified": True}
+            if p.get("work"):
+                feed.update(work_feed(self, [row for group in feed["groups"] for project in group["projects"]
+                                             for row in project["rows"]]))
             return feed
+        if method == "home.attention.review" and self.work:
+            self.refuse()
+            for item in work_feed(self, list(self.rows.values()))["work"]:
+                if item["id"] in p["ids"]:
+                    self.work["seen"].update(part["row"]["key"] for part in item["parts"])
+            self.changed()
+            return {"reviewed": len(p["ids"])}
         if method == "home.attention.answer":
             return self.answer(p)
         if method == "home.attention.dismiss":

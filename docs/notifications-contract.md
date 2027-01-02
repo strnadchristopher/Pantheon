@@ -4,7 +4,7 @@ The gateway decides whether the person is notified and what the notification say
 show exactly what it sends, on every device, and send answers back. There are two kinds and no others:
 
 - `Needs You: {session name}` with a very short ask.
-- `Done: {session name}` when an assignment is finished.
+- `Ready for Review: {session name}` when everything the person asked for in one go is finished (kind `done`).
 
 Status: v1, settled 2026-12-26. After this, v1 only gains optional fields.
 
@@ -31,7 +31,7 @@ Times are epoch seconds (float).
 | `session_id` | string, null | The chat to open. |
 | `routine_id` | string, null | Set for a routine. Open the routine when `session_id` is null. |
 | `session_name` | string | At most 60 characters. |
-| `title` | string | `Needs You: {session_name}` or `Done: {session_name}`. |
+| `title` | string | `Needs You: {session_name}` or `Ready for Review: {session_name}`. |
 | `body` | string | Always whole sentences. A Done body is at most 140 characters. A Needs You body is the ask itself, complete, up to 600 characters: let it wrap. |
 | `answers` | list | Empty, or exactly `[{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]`. |
 | `created_at` | float | |

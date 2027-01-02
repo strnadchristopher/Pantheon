@@ -244,3 +244,27 @@ def test_the_model_reply_cannot_add_results(monkeypatch):
                 {'summary': '', 'results': [{'id': 'r1', 'noise': False, 'outcome': 'Done'}]}):
         with pytest.raises(ValueError):
             answer(bad)
+
+
+def test_a_day_is_what_was_asked_what_shipped_and_what_is_still_open(env, model):
+    async def go():
+        pid = project(env, 'Alpha')
+        one, two, late = [await chat(env, title, noon(0)) for title in ('List', 'Icons', 'Export')]
+        for sid, status in ((one, 'done'), (two, 'done'), (late, 'running')):
+            card(env, pid, sid, noon(0), status=status)
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            db.execute("UPDATE project_cards SET goal=?,request=?,result=?,id='c-'||id WHERE session_id IN (?,?)", (
+                'Faster sidebar', 'home-project:a', json.dumps({'kind': 'better', 'summary': 'It opens at once.',
+                                                                'how': 'Open it.'}), one, two))
+            db.execute('INSERT INTO work_items(id,owner,project_id,title,asked,session_id,created_at) VALUES(?,?,?,?,?,?,?)',
+                       ('home-project:a', env['owner'].actor.subject, pid, 'Faster sidebar', 'the sidebar is slow', 'pm',
+                        int(noon(0))))
+        day, = (await settled(env, work=True))['days']
+        ask, = day['projects'][0]['asks']
+        assert (ask['title'], ask['asked'], ask['kind'], ask['line'], ask['how'], ask['state']) == (
+            'Faster sidebar', 'the sidebar is slow', 'better', 'It opens at once.', 'Open it.', 'review')
+        assert len(ask['results']) == 2 and day['projects'][0]['results'] == []
+        assert [item['session_id'] for item in day['open']] == [late]
+        assert (day['asked'], day['shipped']) == (2, 1)
+        assert 'open' not in (await settled(env))['days'][0]
+    run(go(), env)

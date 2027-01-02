@@ -75,10 +75,19 @@ def results_sample():
                 ("Reading list", [
                     result("Remove duplicate books", "Removed 12 duplicates and kept your notes.", 17),
                     result("Compare e-reader sizes", "The 7 inch model fits your coat pocket.")])])]},
-        {"next": None, "days": [
-            day("2026-01-02", "Friday, January 2", "Planned the balcony and set up its watering.", [
-                ("Garden", [result("Plan the balcony beds", "Three beds fit, with room for the chair."),
-                            result("Set up the watering job", "It runs every morning at 8.")])])]},
+        {"next": None, "days": [{
+            # A day read as what was asked for (`work`).
+            **day("2026-01-02", "Friday, January 2", "Planned the balcony and set up its watering.", []),
+            "asked": 3, "shipped": 1,
+            "projects": [{"id": None, "name": "Garden", "results": [], "asks": [{
+                "id": "goal:garden:Balcony", "title": "Balcony garden", "kind": "new", "state": "done",
+                "asked": "Plan the balcony beds and have them watered every morning.", "asked_at": 1.0,
+                "line": "Three beds fit, with room for the chair, and they are watered every morning at 8.",
+                "how": "Open the watering job to change the time.",
+                "results": [result("Plan the balcony beds", "Three beds fit."),
+                            result("Set up the watering job", "It runs every morning at 8.")]}]}],
+            "open": [{"title": "Order the seeds", "asked": "Order tomato and basil seeds.", "asked_at": 1.0,
+                      "session_id": "synthetic-096", "project_id": None, "project_name": "Garden"}]}]},
     ]
 
 

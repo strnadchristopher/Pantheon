@@ -69,7 +69,7 @@ def sidebar_goals_enabled():
     return os.environ.get("PARITY_SIDEBAR_GOALS_ONLY") == "1"
 
 
-# The goals lane (`PARITY_SIDEBAR_GOALS_ONLY=1`): id, title, project, agent, state, goal, line, its kind,
+# The asks lane (`PARITY_SIDEBAR_GOALS_ONLY=1`): id, title, project, agent, state, goal, line, its kind,
 # seconds in that state, and the tool command a chat's newest line shows.
 GOAL_ROWS = (
     ("goal-tiles", "Offline map tiles", "p_trail", "Juniper", "running", "Coast walk release",
@@ -86,9 +86,33 @@ GOAL_ROWS = (
      "No progress for a while", "stalled", 2400, "execute_code: proof_time(18.5)"),
     ("goal-hut", "Hut packing list", "p_trail", "Lark", "done", "Coast walk release",
      "The list is ready: 31 items, 9.4 kg.", "summary", 900, "write_file: hut/packing.md"),
+    ("goal-form", "Guest book form", "p_trail", "Finch", "done", "Guest book",
+     "The form is on the hut page.", "summary", 1500, "patch: hut/guestbook.html"),
+    ("goal-notes", "Older notes list", "p_trail", "Lark", "done", "Guest book",
+     "Older notes show under the form.", "summary", 2100, "patch: hut/notes.html"),
     ("goal-compost", "Compost ratios", "p_garden", "Moss", "done", None,
      "Three parts brown to one part green.", "summary", 7200, "read_file: compost.md"),
 )
+
+
+# What the person asked for, and what came of it, by the ask's goal or its one thread.
+ASKS = {
+    "Coast walk release": {"asked": "Get the coast walk ready to publish: maps, photos and the store page."},
+    "Spring planting": {"asked": "Plan the spring planting, seeds and beds."},
+    "Guest book": {
+        "asked": "I want visitors to be able to leave a note on the hut page, and read the older ones.",
+        "kind": "new", "summary": "Visitors can leave a note on the hut page, and older notes show under it.",
+        "how": "Open the hut page and write in the box under the photo. Notes show at once.",
+        "delivered": [{"kind": "pr", "target": "https://example.invalid/trail/pull/12", "label": "PR #12",
+                       "session_id": "goal-form"},
+                      {"kind": "artifact", "target": "/synthetic/trail/guest-book.png", "label": "Guest book preview",
+                       "session_id": "goal-form"}]},
+    "goal-compost": {"asked": "What ratio should the compost be?", "kind": "answer"},
+}
+PLANNING = {"id": "ask:plan", "title": "Hut booking calendar", "project_id": "p_trail", "project_name": "Trail Guide",
+            "state": "running", "line": "Juniper is working out the plan", "line_kind": "status", "lead": None,
+            "session_id": "goal-manager", "asked": "Let people book the hut.", "asked_at": None, "parts": [],
+            "kind": None, "how": "", "delivered": []}
 
 
 def seed_goals(attention):
@@ -98,6 +122,7 @@ def seed_goals(attention):
     lane.hidden |= set(attention.fixture.sessions)
     lane.staged.clear()
     now = time.time()
+    attention.work = {"asks": ASKS, "seen": {"goal-hut"}, "planning": [{**PLANNING, "since": now - 200}]}
     for index, (sid, title, project, agent, state, goal, line, kind, ago, latest) in enumerate(GOAL_ROWS):
         attention.add({"key": sid, "session_id": sid, "title": title, "kind": "task", "state": state,
                        "project_id": project, "line": line, "line_kind": kind, "since": now - ago, "ask": None,

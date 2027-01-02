@@ -9,7 +9,8 @@ _WORKING = {'triage', 'running', 'needs_you'}
 
 
 def key(row):
-    return row['request'] or 'card:' + row['id']
+    """What a card is told with: everything that serves its goal, as the work list shows it (``gateway/work.py``)."""
+    return 'goal:' + row['goal'] if row['goal'] else row['request'] or 'card:' + row['id']
 
 
 def for_send(db, row, turn):
