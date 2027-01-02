@@ -13,7 +13,7 @@
 //! picker (one action, one home); every other command goes to `command.dispatch`
 //! and its directive is followed (output shown as a quiet row, `send`/`skill`
 //! submitted, `prefill` put in the draft).
-use super::{Boot, Operation, Workspace};
+use super::{Boot, Operation, Tile, Workspace};
 use crate::{
     editor::Editor,
     probe,
@@ -502,12 +502,24 @@ pub(super) fn skill_invocation<'a>(
 }
 
 /// `/name args`, whatever the name is.
-fn invocation(text: &str) -> Option<(&str, &str)> {
+pub(super) fn invocation(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim().strip_prefix('/')?;
     Some(
         rest.split_once(char::is_whitespace)
             .map_or((rest, ""), |(name, arg)| (name, arg.trim())),
     )
+}
+
+/// What an expanded `/skill` says to the model.
+pub(super) fn skill_message(reply: Reply) -> Result<String, String> {
+    let value = reply.decode::<DispatchSkill>()?;
+    let field = |name| value.get(name).and_then(Value::as_str).unwrap_or_default();
+    let message = field("message").trim();
+    if matches!(field("type"), "skill" | "send") && !message.is_empty() {
+        Ok(message.to_owned())
+    } else {
+        Err("Skill could not be loaded".to_owned())
+    }
 }
 
 impl Workspace {
@@ -1185,23 +1197,12 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let message = reply.decode::<DispatchSkill>().and_then(|value| {
-            let kind = value
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let message = value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            if matches!(kind, "skill" | "send") && !message.is_empty() {
-                Ok(message.to_owned())
-            } else {
-                Err("Skill could not be loaded".to_owned())
-            }
-        });
-        match message {
+        // The chat ran out of usage meanwhile: it waits like any other message.
+        if self.tile_ref(key).is_some_and(Tile::waits_for_usage) {
+            self.hold_optimistic_send(key, cx);
+            return;
+        }
+        match skill_message(reply) {
             Ok(message) => {
                 if !self.submit_prompt(key, text, Some(message), typed, cx) {
                     self.fail_optimistic_send(key, true, cx);

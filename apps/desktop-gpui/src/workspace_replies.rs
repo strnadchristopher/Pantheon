@@ -457,7 +457,13 @@ impl Workspace {
                 tile,
                 session_id,
                 input_id,
-            } => self.usage_login_read(tile, &session_id, &input_id, reply, cx),
+                expanded,
+            } => self.usage_login_read(tile, &session_id, &input_id, expanded, reply, cx),
+            Operation::ExpandWaiting {
+                tile,
+                session_id,
+                input_id,
+            } => self.waiting_skill_expanded(tile, &session_id, &input_id, reply, cx),
             Operation::ChooseUsageHold {
                 tile,
                 session_id,

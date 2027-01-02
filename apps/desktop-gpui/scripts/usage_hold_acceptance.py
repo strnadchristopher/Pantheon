@@ -1,13 +1,35 @@
 """The out-of-usage card above the text box, messages sent meanwhile waiting in order until it goes: Wait then a changed mind, another client's choice clearing
 it, Dismiss, and the new chat linked when compaction failed. The unsent draft survives all of it, and the
-client never retries or continues a turn itself."""
+client never retries or continues a turn itself. A waiting `/skill` cut off while it is expanded, by the
+gateway or by the whole app dying, never leaves on a paid login."""
 import json
+import os
+import signal
 import time
 
-from parity_driver import apply_rect, require
+from parity_driver import apply_rect, eventually, require
 
 DRAFT = "keep this unsent draft"
 CARD = "usage-hold"
+CHAT = "synthetic-096"
+SKILL = "/release-notes for Friday"
+
+
+def reopen_behind_16_chats(window):
+    """Start the app again on its saved state, with 16 other chats open ahead of this one."""
+    path, saved = next((path, state) for path in (window.private / "state").rglob("*.json")
+                       if isinstance(state := json.loads(path.read_text()), dict) and "tiles" in state)
+    chat = next(tile for tile in saved["tiles"] if tile.get("stored") == CHAT)
+    top = max(tile["key"] for tile in saved["tiles"] + saved.get("parked", []))
+    others = [{"key": top + n, "text": "", "title": f"Other chat {n}", "stored": f"synthetic-{n:03d}"}
+              for n in range(1, 17)]
+    saved.update(tiles=[*others, chat], active=others[0]["key"])
+    path.write_text(json.dumps(saved))
+    again = type(window)(window.runner, private=window.private)
+    window.__dict__.update(again.__dict__)  # the runner goes on with, and stops, the new process
+    window.ready()
+    tabs = window.read()["state"]["navigationTabs"]
+    require(len(tabs) == 16 and CHAT not in [tab["session"] for tab in tabs], f"reopened with {len(tabs)} chats")
 
 
 def journey(window, out, log):
@@ -174,3 +196,59 @@ def journey(window, out, log):
     sent = [json.loads(line) for line in log.with_name("composer-calls.jsonl").read_text().splitlines()]
     sent = [r for r in sent if r["method"] == "prompt.submit"][-1]
     require(sent["session_id"] == "usage-hold-moved" and sent["queued"], f"the held message was sent as: {sent}")
+
+    # A waiting /skill is expanded first. Cut off there, it must read the login again before it goes.
+    from shell_acceptance import reveal_row
+
+    def open_chat():
+        reveal_row(window, "stored:" + CHAT)
+        window.click("stored:" + CHAT, from_edge=(18, 18))
+        window.state(session=CHAT, refreshing=False)
+
+    def switch_with_skill(prompt, cut=None):
+        run_out(prompt)
+        sent = submitted()
+        send(SKILL)
+        require(waiting() == 1, "the /skill did not wait")
+        if cut:
+            log.with_name("usage-hold-was-cut").unlink(missing_ok=True)
+            log.with_name("usage-hold-cut").write_text(cut)
+        window.click(f"{CARD}/switch:claude-1")
+        if cut:
+            eventually(log.with_name("usage-hold-was-cut").exists, bool, "the /skill was never expanded")
+        return sent
+
+    def left_on_paid(sent):
+        window.wait(lambda f: submitted() > sent or "outbox-send/0" in f["anchors"], "the cut-off /skill is gone")
+        time.sleep(1.5)
+        return submitted() > sent
+
+    open_chat()
+    before = switch_with_skill("run out before a skill")
+    window.wait(lambda f: ["user", "Draft synthetic release notes."] in [list(m[:2]) for m in f["state"]["messages"]]
+                and not f["state"]["running"], "the waiting /skill did not go out expanded on a subscription")
+    require(submitted() == before + 1 and waiting() == 0, "the waiting /skill did not leave once")
+
+    leaks = []
+    before = switch_with_skill("run out before the gateway dies", "drop")
+    if left_on_paid(before):
+        leaks.append("a disconnect")
+    else:
+        window.png(out / "usage-hold-skill-disconnected.png")
+        window.click("outbox-edit/0")
+        window.state(draft=SKILL)
+    log.with_name("usage-hold-login").unlink()
+
+    before = switch_with_skill("run out before the app dies", "stall")
+    os.killpg(window.proc.pid, signal.SIGKILL)
+    window.proc.wait()
+    reopen_behind_16_chats(window)
+    open_chat()
+    if left_on_paid(before):
+        leaks.append("a restart")
+    require(not leaks, f"a waiting /skill left on a paid login after {' and '.join(leaks)}")
+    window.png(out / "usage-hold-skill-restarted.png")
+    log.with_name("usage-hold-login").unlink()
+    window.click("outbox-send/0")
+    window.wait(lambda f: submitted() == before + 1 and waiting() == 0 and not f["state"]["running"],
+                "Send did not send the kept /skill")

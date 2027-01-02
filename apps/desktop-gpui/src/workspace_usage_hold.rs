@@ -8,11 +8,11 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     clock,
-    drafts::{Kept, OutboxDelivery, Settled, keep_first, queue_outbox, settle_held},
+    drafts::{Kept, OutboxDelivery, OutboxPrompt, Settled, keep_first, queue_outbox, settle_held},
     gateway::Reply,
     model_routing::is_subscription,
     usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining, settled},
-    wire::{ChooseUsageHold, ReadLogin, ReadUsageHold},
+    wire::{ChooseUsageHold, DispatchSkill, ReadLogin, ReadUsageHold},
 };
 
 /// Marks a file id already renumbered for the chat it moves to.
@@ -22,6 +22,55 @@ impl Tile {
     /// Out of usage: messages wait here until the gateway's hold ends.
     pub(crate) fn waits_for_usage(&self) -> bool {
         self.usage_hold.open().is_some()
+    }
+
+    /// The message a request was about, while it may still go out.
+    fn still_first(&mut self, session_id: &str, input_id: &str) -> Option<&mut OutboxPrompt> {
+        let current = !self.waits_for_usage()
+            && !self.refreshing
+            && self.submission.pending().is_none()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.session_id == session_id);
+        self.outbox
+            .first_mut()
+            .filter(|entry| current && entry.id == input_id && entry.settled)
+    }
+
+    /// The gateway may already have it, so it keeps its id and only this chat sends it again.
+    fn take_interrupted_send(&mut self, skill: bool) -> Option<OutboxPrompt> {
+        let send = self.optimistic.as_ref().filter(|send| send.waiting())?;
+        let audience = send.audience;
+        let files: Vec<_> = self
+            .composer_images(audience)
+            .into_iter()
+            .filter(|image| {
+                send.attachments.is_empty() && send.attachment_names.contains(&image.name)
+            })
+            .map(|image| image.id)
+            .collect();
+        // Files of the view that is not on screen cannot be uploaded from here: the person resends.
+        if !files.is_empty() && self.transcript_view().is_some_and(|view| view != audience) {
+            self.optimistic.as_mut()?.fail(true);
+            return None;
+        }
+        let send = self.optimistic.take()?;
+        Some(OutboxPrompt {
+            id: send.id,
+            text: send.text,
+            typed: send.typed,
+            attachments: send.attachments,
+            delivery: OutboxDelivery::Queued,
+            busy: None,
+            audience: send.audience,
+            files,
+            held: false,
+            settled: false,
+            tried: true,
+            kept: None,
+            skill,
+        })
     }
 }
 
@@ -62,9 +111,20 @@ impl Workspace {
 
     /// The hold is open: everything still to send waits for how it ends.
     pub(super) fn wait_for_usage(&mut self, key: u64, cx: &mut Context<Self>) {
+        let skill = self
+            .tile_ref(key)
+            .and_then(|tile| tile.optimistic.as_ref())
+            .is_some_and(|send| {
+                send.held_skill
+                    || super::slash::skill_invocation(&send.text, &self.known_skills).is_some()
+            });
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
+        // A send the connection dropped waits with the rest, and ahead of them.
+        if let Some(entry) = tile.take_interrupted_send(skill) {
+            tile.outbox.insert(0, entry);
+        }
         let mut waiting = Vec::new();
         for entry in &mut tile.outbox {
             if entry.held || entry.kept.is_some() || entry.delivery == OutboxDelivery::Sending {
@@ -190,20 +250,94 @@ impl Workspace {
         }
     }
 
+    /// Ask what the first message's `/skill` stands for. False when it is not one.
+    pub(super) fn expand_waiting_skill(
+        &mut self,
+        key: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((name, arg)) = super::slash::invocation(text) else {
+            return false;
+        };
+        let Some((session_id, input_id)) = self.first_waiting(key) else {
+            return false;
+        };
+        let operation = Operation::ExpandWaiting {
+            tile: key,
+            session_id: session_id.clone(),
+            input_id,
+        };
+        let request = DispatchSkill {
+            name: name.to_owned(),
+            arg: arg.to_owned(),
+            session_id: Some(session_id),
+        };
+        let sent = self.call(operation, request, cx);
+        if let Some(tile) = self.tile_mut(key) {
+            tile.usage_hold.login = sent;
+        }
+        true
+    }
+
+    /// The login is read only now: it can change while the skill is being expanded.
+    pub(super) fn waiting_skill_expanded(
+        &mut self,
+        key: u64,
+        session_id: &str,
+        input_id: &str,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        tile.usage_hold.login = false;
+        let Some(entry) = tile.still_first(session_id, input_id) else {
+            self.drain_outbox(key, false, cx);
+            return;
+        };
+        let unknown = reply.retryable();
+        match super::slash::skill_message(reply) {
+            Ok(message) => self.read_usage_login(key, Some(message), cx),
+            Err(reason) => {
+                entry.delivery = OutboxDelivery::Failed {
+                    retry_on_attach: unknown,
+                };
+                tile.sync_list_tail();
+                if unknown {
+                    self.retry_delivery_later(key, cx);
+                } else {
+                    tile.notice = Some(format!("{reason} · try again"));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn first_waiting(&self, key: u64) -> Option<(String, String)> {
+        let tile = self.tile_ref(key)?;
+        Some((
+            tile.session.as_ref()?.session_id.clone(),
+            tile.outbox.first()?.id.clone(),
+        ))
+    }
+
     /// Read which login the chat is on, right before a message that waited goes out.
-    pub(super) fn read_usage_login(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some((session_id, input_id)) = self.tile_ref(key).and_then(|tile| {
-            Some((
-                tile.session.as_ref()?.session_id.clone(),
-                tile.outbox.first()?.id.clone(),
-            ))
-        }) else {
+    pub(super) fn read_usage_login(
+        &mut self,
+        key: u64,
+        expanded: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((session_id, input_id)) = self.first_waiting(key) else {
             return;
         };
         let operation = Operation::ReadLogin {
             tile: key,
             session_id: session_id.clone(),
             input_id,
+            expanded,
         };
         let sent = self.call(operation, ReadLogin { session_id }, cx);
         if let Some(tile) = self.tile_mut(key) {
@@ -217,6 +351,7 @@ impl Workspace {
         key: u64,
         session_id: &str,
         input_id: &str,
+        expanded: Option<String>,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -224,18 +359,7 @@ impl Workspace {
             return;
         };
         tile.usage_hold.login = false;
-        let current = !tile.waits_for_usage()
-            && !tile.refreshing
-            && tile.submission.pending().is_none()
-            && tile
-                .session
-                .as_ref()
-                .is_some_and(|session| session.session_id == session_id);
-        let Some(entry) = tile
-            .outbox
-            .first_mut()
-            .filter(|entry| current && entry.id == input_id && entry.settled)
-        else {
+        let Some(entry) = tile.still_first(session_id, input_id) else {
             self.drain_outbox(key, false, cx);
             return;
         };
@@ -245,7 +369,7 @@ impl Workspace {
             .and_then(|info| info.provider)
             .filter(|provider| !provider.is_empty());
         match login {
-            Some(login) if is_subscription(&login) => self.deliver_outbox(key, true, cx),
+            Some(login) if is_subscription(&login) => self.deliver_outbox(key, true, expanded, cx),
             Some(_) => {
                 keep_first(&mut tile.outbox, Kept::Paid);
                 tile.sync_list_tail();

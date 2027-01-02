@@ -5,8 +5,12 @@ A prompt starting "run out" fails a moment later and opens a hold. Choosing "Cla
 work here; choosing OpenAI fails to compact and continues in a new chat. ``session.info`` names the login:
 the one chosen, or what a ``usage-hold-login`` file beside the call log says. A ``usage-hold-other`` file
 beside the call log is another client pressing Claude 1. This client's presses go to ``usage-hold-calls``.
+
+``/release-notes`` is a skill. A ``usage-hold-cut`` file ("drop" or "stall") catches the next time it is
+expanded: the login turns paid, ``usage-hold-was-cut`` appears, and the gateway dies or stops answering.
 """
 import os
+import signal
 import time
 
 # The app joins the fixture modules into one script; only standalone tests import them.
@@ -105,6 +109,10 @@ class UsageHoldLane:
             said = self.beside("usage-hold-login")
             login = said.read_text() if said.exists() else self.logins.get(p["session_id"], "claude-max")
             return {**self.fixture.snapshot_info(p["session_id"]), "provider": login}
+        if usage_hold_enabled() and method == "complete.slash":
+            return {"items": [{"text": "/release-notes", "meta": "⚡ Draft release notes", "kind": "skill"}]}
+        if usage_hold_enabled() and method == "command.dispatch" and p["name"] == "release-notes":
+            return self.expand()
         if not usage_hold_enabled() or not method.startswith("usage_hold."):
             return None
         sid = p["session_id"]
@@ -126,6 +134,18 @@ class UsageHoldLane:
             else:
                 self.switch(sid, option)
         return {"outcome": "accepted", "hold": dict(self.holds[sid])}
+
+    def expand(self):
+        cut = self.beside("usage-hold-cut")
+        if cut.exists():
+            how = cut.read_text()
+            cut.unlink()
+            self.beside("usage-hold-login").write_text("fork-deepseek")
+            self.beside("usage-hold-was-cut").touch()
+            if how == "drop":
+                os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(60)
+        return {"type": "skill", "message": "Draft synthetic release notes."}
 
     def submit(self, sid, text):
         if not usage_hold_enabled() or not text.startswith("run out"):

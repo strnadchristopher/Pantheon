@@ -566,6 +566,7 @@ impl Workspace {
                     | Operation::RetryTurn(..)
                     | Operation::ReadUsageHold(..)
                     | Operation::ReadLogin { .. }
+                    | Operation::ExpandWaiting { .. }
                     | Operation::ChooseUsageHold { .. }
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
@@ -716,6 +717,7 @@ impl Workspace {
                         | Operation::RetryTurn(..)
                         | Operation::ReadUsageHold(..)
                         | Operation::ReadLogin { .. }
+                        | Operation::ExpandWaiting { .. }
                         | Operation::ChooseUsageHold { .. }
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)

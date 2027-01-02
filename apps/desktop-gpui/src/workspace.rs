@@ -604,6 +604,12 @@ enum Operation {
         tile: u64,
         session_id: String,
         input_id: String,
+        expanded: Option<String>,
+    },
+    ExpandWaiting {
+        tile: u64,
+        session_id: String,
+        input_id: String,
     },
     ChooseUsageHold {
         tile: u64,
