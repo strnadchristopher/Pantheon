@@ -126,11 +126,6 @@ impl Turn {
     /// Follows the messages that moved this turn. True once every one went back to the queue unread: the turn
     /// never answered the main chat, so it is the Conclave's again.
     pub fn handed_back(&mut self, pending: &[PendingAdmission]) -> bool {
-        for row in pending.iter().filter(|row| row.steers_main()) {
-            if !self.joined.contains(&row.input_id) {
-                self.joined.push(row.input_id.clone());
-            }
-        }
         let back = self.steered
             && !self.joined.is_empty()
             && self.joined.iter().all(|id| {
@@ -143,8 +138,14 @@ impl Turn {
             self.steered = false;
             self.before_steer.clear();
             self.joined.clear();
+            return true;
         }
-        back
+        for row in pending.iter().filter(|row| row.steers_main()) {
+            if !self.joined.contains(&row.input_id) {
+                self.joined.push(row.input_id.clone());
+            }
+        }
+        false
     }
 
     pub fn after_steer<'a>(&self, text: &'a str) -> &'a str {
@@ -280,6 +281,11 @@ mod tests {
         assert!(turn.handed_back(&rows(&[("a", false), ("b", false)])));
         assert_eq!(turn.view, View::Conclave);
         assert_eq!(turn.after_steer("Before and after"), "Before and after");
+        let next_turn = rows(&[("a", false), ("b", false), ("c", true)]);
+        assert!(
+            moved().handed_back(&next_turn),
+            "c joined the turn after it"
+        );
         let mut turn = moved();
         turn.start(&json!({}));
         assert!(!turn.handed_back(&rows(&[("a", false), ("b", false)])));

@@ -9,7 +9,7 @@ use hermes_desktop_gpui::{
     conclave::{self, Header, Role, Turn, View},
     markdown::MdBlock,
     oracle_steps::{self, Steps},
-    wire::{Event, Message, Snapshot},
+    wire::{Event, Message, PendingAdmission, Snapshot},
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -497,10 +497,18 @@ impl Tile {
         if self.pending.iter().any(|row| row.steers_main()) {
             self.main_steer(View::Main);
         }
+        let pending = std::mem::take(&mut self.pending);
+        let back = self.take_back_turn(&pending);
+        self.pending = pending;
+        back
+    }
+
+    /// Forgets a turn's split once `pending` shows that it read no joined message.
+    pub(super) fn take_back_turn(&mut self, pending: &[PendingAdmission]) -> bool {
         let Some(state) = self.conclave.as_mut().filter(|s| s.enabled) else {
             return false;
         };
-        if !state.turn.handed_back(&self.pending) {
+        if !state.turn.handed_back(pending) {
             return false;
         }
         if let Some(id) = state.turn.split_row.take() {

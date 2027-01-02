@@ -42,7 +42,8 @@ The reply keeps the existing fields (`status: "queued"`, `text`, `execution_gene
 
 - `execution_generation` is a hint. A stale one never refuses an identified steer: it joins the turn running
   now, or is the next turn when none is. In the reply, the receipt and the pending row, `execution_generation`
-  names the joined turn; a message that went back to the queue has none until it runs.
+  names the joined turn; a message that went back to the queue has none until it runs. One sent before the
+  turn's agent exists reads `queued` with none, and its pending row shows the number once it joins.
 - `prompt.submit` joins the running turn the same way, so a client does not have to name one. Its receipt then
   reads `started`. `queued: true` still waits for its own turn.
 - Pictures join with their text, up to 20 in one turn; a message that would pass that is the next turn. Audio

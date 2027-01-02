@@ -53,9 +53,28 @@ async def test_a_message_that_names_no_turn_joins_the_running_one(tmp_path, monk
         sent = await _call(_connection(authority), 'prompt.submit', text='also this', input_id='plain')
         assert turn.agent.steers == ['also this']
         shown = authority._pending_receipt(_row(authority, 'plain'))
-        assert sent['result']['execution_generation'] == shown.execution_generation == generation, 'the turn it joined'
+        assert (sent['result']['status'], sent['result']['execution_generation']) == ('started', generation)
+        assert (shown.steering, shown.execution_generation) == (True, generation), 'the turn it joined'
         await _finish(authority, turn)
     assert turn.ran == ['running']
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_before_the_agent_exists_names_its_turn_once_it_joins(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        agent = authority.adopted.pop('s')
+        sent = await _call(_connection(authority), 'prompt.submit', text='early', input_id='early')
+        shown = authority._pending_receipt(_row(authority, 'early'))
+        assert (sent['result']['status'], sent['result']['execution_generation']) == ('queued', None)
+        assert (bool(shown.steering), shown.execution_generation) == (False, None)
+        authority.adopted['s'] = agent
+        await async_wait_until(lambda: turn.agent.steers == ['early'], what='it joins')
+        await async_wait_until(lambda: authority._pending_receipt(_row(authority, 'early')).steering, what='its row says so')
+        assert authority._pending_receipt(_row(authority, 'early')).execution_generation == generation
+        await _finish(authority, turn)
 
 
 @pytest.mark.asyncio
@@ -573,6 +592,8 @@ async def test_a_later_message_never_passes_one_the_ended_turn_left_unread(tmp_p
         turn.release.set()
         turn.release = asyncio.Event()
         await async_wait_until(lambda: authority.executing.get('s') not in (None, generation), what='the next turn')
+        back = authority._pending_receipt(_row(authority, 'unread'))
+        assert (back.status, bool(back.steering), back.execution_generation) == ('queued', False, None)
         if by_steer:  # the TUI's steer carries no id
             await _call(conn, 'session.steer', text='later', execution_generation=authority.executing['s'])
         else:
@@ -644,3 +665,39 @@ async def test_only_pictures_count_against_the_room_for_pictures():
         await controls._room_for(SimpleNamespace(), None, 1, ('p',) * 5)
         with pytest.raises(controls.AuthorityRefusal):
             await controls._room_for(SimpleNamespace(), None, 1, ('p',) * 6)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('by_steer', [False, True])
+async def test_a_later_message_never_passes_one_still_waiting_for_the_ended_turns_agent(tmp_path, monkeypatch, by_steer):
+    """The next turn starts before the waiting message's poll sees that its own turn is over."""
+    from gateway import session_queued_controls as controls
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    polled = asyncio.Event()
+
+    class Held:
+        sleep = staticmethod(lambda _: polled.wait())
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        conn = _connection(authority)
+        await _call(conn, 'prompt.submit', text='next', input_id='next', queued=True)
+        authority.adopted.pop('s')  # the turn is still building its agent
+        monkeypatch.setattr(controls, 'asyncio', Held())
+        await _call(conn, 'prompt.submit', text='earlier', input_id='earlier')
+        turn.release.set()
+        turn.release = asyncio.Event()
+        await async_wait_until(lambda: authority.adopted.get('s', (None, None))[0] not in (None, generation), what='the next turn')
+        if by_steer:
+            await _call(conn, 'session.steer', text='later', execution_generation=authority.executing['s'])
+        else:
+            await _call(conn, 'prompt.submit', text='later', input_id='later')
+        assert turn.agent.steers == [], 'it joined the turn ahead of the earlier one'
+        polled.set()
+        await async_wait_until(lambda: not authority.__dict__['steers_awaiting_agent'], what='the waiting one is decided')
+        await _finish(authority, turn)
+    assert turn.ran[:3] == ['running', 'next', 'earlier'], turn.ran

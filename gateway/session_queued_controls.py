@@ -201,9 +201,15 @@ def _miss(authority, session_id, admission_id):
         missed.append(admission_id)
 
 
-async def _behind_missed(authority, session_id, admission_id):
-    """Whether an earlier message no turn took is still queued; this one then waits behind it."""
+async def _behind_missed(authority, session_id, admission_id, generation):
+    """Whether an earlier message no turn took is still queued; this one then waits behind it. One that still waits
+    for the agent of a turn other than *generation* missed it: that turn is over."""
     missed = authority.__dict__.setdefault('missed_turn', {})
+    for (waiting_session, other), (ids, _) in authority.__dict__.get('steers_awaiting_agent', {}).items():
+        if waiting_session == session_id and other != generation:
+            for key, by_person in ids:
+                if by_person and key != admission_id:
+                    _miss(authority, session_id, key)
     if not (waiting := tuple(missed.get(session_id, ()))):
         return False
     rows = await asyncio.to_thread(lambda: [authority_persistence(authority).admissions.get(admission_id=key) for key in waiting])
@@ -261,7 +267,7 @@ def steer_when_adopted(connection, ref, admission_id, generation, *, person):
             while ids:
                 key, by_person = ids[0]
                 try:
-                    if not (by_person and await _behind_missed(authority, session_id, key)):
+                    if not (by_person and await _behind_missed(authority, session_id, key, generation)):
                         await steer_own(connection, ref, key, generation, person=by_person)
                 except AuthorityRefusal:
                     if by_person:
@@ -295,7 +301,8 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
     One the turn cannot take stays queued and runs next, and so does every later one until it has started."""
     authority = connection.authority
     handle = authority._handle(ref) if status == 'queued' else None
-    if person and handle is not None and await _behind_missed(authority, ref.session_id, admission_id):
+    if person and handle is not None and await _behind_missed(authority, ref.session_id, admission_id,
+                                                              handle.execution_generation):
         return False
     if handle is not None and handle.execution_state == 'running' and generation in (None, handle.execution_generation):
         running = handle.execution_generation

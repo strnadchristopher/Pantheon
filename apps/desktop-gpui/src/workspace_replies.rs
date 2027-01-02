@@ -796,6 +796,7 @@ impl Workspace {
         }
         let spoken = self.voice.spoken_lines(&stored_session_id).to_vec();
         let home = self.home.saved.owns(key);
+        let reread;
         if let Some(tile) = self.tile_mut(key) {
             let first = (tile.messages.is_empty() || tile.preview)
                 && tile.stream.is_empty()
@@ -811,7 +812,7 @@ impl Workspace {
                     s.media_scope = Some(stored_session_id.clone());
                 }
             });
-            tile.install(hydrated, home);
+            reread = tile.install(hydrated, home);
             tile.place_spoken(&spoken);
             if let Some(text) = tile
                 .messages
@@ -876,7 +877,7 @@ impl Workspace {
             }
         }
         self.finish_voice_task(key, true);
-        if replay_overflowed {
+        if replay_overflowed || reread {
             self.resume(key, cx);
         }
         self.drain_outbox(key, false, cx);
