@@ -813,7 +813,7 @@ impl Workspace {
             | View::Terminal(_)
             | View::Failed { .. } => self.check_backend_update(true, cx),
         }
-        self.load_patch_notes(cx);
+        self.load_changes(cx);
         cx.notify();
     }
 

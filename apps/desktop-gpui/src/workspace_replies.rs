@@ -146,6 +146,7 @@ impl Workspace {
             }
             Operation::Routines(request) => self.routine_response(request, reply, cx),
             Operation::Results => self.results_response(reply, cx),
+            Operation::Changes => self.changes_response(reply, cx),
             Operation::Fleet => self.fleet_response(reply, cx),
             Operation::FleetControl(host) => self.fleet_control_response(host, reply, cx),
             Operation::Artifacts(token) => self.artifacts_response(token, reply, cx),

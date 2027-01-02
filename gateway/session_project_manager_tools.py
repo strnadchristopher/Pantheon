@@ -9,18 +9,19 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests, thread_reuse
+from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests, thread_reuse, work
 from gateway.agent_identity import MESSAGING_NOTE, agent_name, main_agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_display import ORACLE_HANDOFF
-from gateway.session_coordinator_tools import (AGENT_TOOL, RECAP_INSTRUCTION, assignment_digest, check_claim,
-                                               scoped_tools, tool_turn, turn_tools)
+from gateway.session_coordinator_tools import (AGENT_TOOL, DELIVER_INSTRUCTION, RECAP_INSTRUCTION, assignment_digest,
+                                               check_claim, scoped_tools, tool_turn, turn_tools)
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import board_snapshot, get_project, is_project_manager, short_line
 from gateway.session_runtime_workers import tracked_write
-from gateway.session_subscriptions import THREAD_ROUTING_CLASS_DESCRIPTION, ThreadRoutingClass
+from gateway.session_subscriptions import (EFFORT_DESCRIPTION, MODEL_DESCRIPTION, THREAD_ROUTING_CLASS_DESCRIPTION,
+                                           ThreadEffort, ThreadRoutingClass)
 from hermes_cli import project_board as board
 from hermes_cli.sqlite_util import write_txn
 from persistence.authority.bindings import local_session_id
@@ -70,7 +71,8 @@ class Thread(ToolInput):
     title: str = Field(min_length=1, max_length=80, description=TITLE_RULE)
     brief: str = Field(min_length=1, max_length=24000)
     goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE)
-    model: str | None = Field(default=None, max_length=200, description='Optional model ID or provider:model.')
+    model: str | None = Field(default=None, max_length=200, description=MODEL_DESCRIPTION)
+    effort: ThreadEffort | None = Field(default=None, description=EFFORT_DESCRIPTION)
     routing_class: ThreadRoutingClass | None = Field(default=None, description=THREAD_ROUTING_CLASS_DESCRIPTION)
 
 
@@ -272,7 +274,13 @@ def _started(sid, cid, admission, agent):
 async def thread(authority, parent, row, generation, task):
     async with async_owner_scope(authority):
         pid, actor = await _authorize(authority, parent, row, generation)
+        store = authority_persistence(authority)
         digest = assignment_digest(row['admission_id'], pid, task.brief)
+        # The user's own ask, when the main agent passed it on: its title groups the threads that serve it, and a
+        # model or effort they named holds however the manager worded the thread.
+        if asked := await asyncio.to_thread(rpc._read, authority, work.handoff, work.turn_of(store, row)):
+            task = task.model_copy(update={'goal': task.goal or asked['title'], 'model': task.model or asked['model'],
+                                           'effort': task.effort or asked['effort']})
         return await start_thread(authority, parent, row, generation, actor, pid, task, digest)
 
 
@@ -293,7 +301,8 @@ async def start_thread(authority, parent, row, generation, actor, pid, task, dig
                 return _started(sid, cid, existing, await asyncio.to_thread(agent_name, authority, sid))
             project = await asyncio.to_thread(get_project, authority, pid)
             child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model,
-                                                    brief=task.brief, routing_class=task.routing_class)
+                                                    brief=task.brief, routing_class=task.routing_class,
+                                                    effort=task.effort)
             if not (await asyncio.to_thread(store.sessions.get, sid)).title:
                 available_title = await asyncio.to_thread(store.sessions.next_title_in_lineage, title)
                 await tracked_write(authority, partial(title_new_session, authority, child, available_title,
@@ -305,14 +314,14 @@ async def start_thread(authority, parent, row, generation, actor, pid, task, dig
             if notes:
                 context += f'\n\nProject notes and standing preferences:\n{notes}'
             text = (f'{context}\n\n{task.brief}\n\n{RECAP_INSTRUCTION}\n'
-                    'When the work is complete, mark the card done with desktop_project complete. '
+                    f'{DELIVER_INSTRUCTION} '
                     'If you cannot go on without one specific answer, or a task you are certain no agent can do, '
                     'call desktop_project ask; it goes to your Project Manager first. Finished work, a ready pull '
                     'request, a handoff or waiting on another agent is never an ask.')
             async with authority.sessions[sid].claim_gate:
                 check_claim(authority, parent, row, generation)
                 card = await tracked_write(authority, partial(_stage_card, authority, actor, pid, cid, sid, request_id, task,
-                                                              row['admission_id']))
+                                                              work.turn_of(store, row)))
                 try:
                     receipt = await authority.submit(actor, Submission(request_id, child, {'text': text}, 'queue'))
                 except (AuthorityRefusal, *STORE_FAILURES):
@@ -384,7 +393,8 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                 to = await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
             if to == thread_reuse.OLD:
                 # Before the words: a finished request must not swallow them.
-                await tracked_write(authority, partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id']))
+                await tracked_write(authority, partial(rpc._read, authority, _join_request, pid, current['id'],
+                                                       work.turn_of(store, row)))
                 if track:
                     await track(running is not None)
                 status = await send_or_steer(authority, actor, Submission(request_id, ref, {'text': text}, 'queue'), running)
@@ -402,7 +412,7 @@ async def _follow_up(authority, parent, row, generation, actor, pid, card, text,
     """Start *text* as new work that links to *card*'s thread, which is left as it is."""
     # Not validated again: the pointer may carry a brief at the length limit past it.
     task = Thread.model_construct(title=title or board.title(text.rpartition("on the user's behalf:")[2]),
-                                  goal=card['goal'] or '', brief=f'{text}\n\n{thread_reuse.earlier(card)}', model=None)
+                                  goal=card['goal'] or '', brief=f'{text}\n\n{thread_reuse.earlier(card)}', model=None, effort=None)
     started = await start_thread(authority, parent, row, generation, actor, pid, task, digest)
     return {**started, **thread_reuse.moved(card)}
 

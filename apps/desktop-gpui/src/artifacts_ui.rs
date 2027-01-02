@@ -294,7 +294,7 @@ impl Workspace {
             })
             .child(self.hub_button(
                 "artifacts-recap",
-                "Daily recap",
+                "History",
                 true,
                 palette,
                 |app, window, cx| app.show(super::Overlay::Page(Page::Results), window, cx),

@@ -14,12 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from gateway.agent_identity import MESSAGING_NOTE, main_agent_name
 from gateway.owner_identity import same_owner
-from gateway import thread_reuse
+from gateway import thread_reuse, work
 from gateway.project_board_sessions import create_task_chat, opened_pull_requests, spoken, sync_membership
 from gateway.project_intent import match_existing
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
-from gateway.session_coordinator_tools import (AGENT_TOOL, RECAP_INSTRUCTION, REPORT_TOOL_NOTE, assignment_digest,
+from gateway.session_coordinator_tools import (AGENT_TOOL, DELIVER_INSTRUCTION, RECAP_INSTRUCTION, REPORT_TOOL_NOTE, assignment_digest,
                                                bounded_facts, check_claim as _check_claim, report_tools, scoped_tools,
                                                tool_turn, turn_tools)
 from gateway.session_home import COMPLETION_PRODUCER, admit_attention, admit_completion, host_owner_subject, is_home
@@ -27,7 +27,8 @@ from gateway.session_home_overview import snapshot
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import UPDATE_PRODUCER, active_projects, resolve as resolve_manager, short_line
 from gateway.session_runtime_workers import tracked_write
-from gateway.session_subscriptions import THREAD_ROUTING_CLASS_DESCRIPTION, ThreadRoutingClass
+from gateway.session_subscriptions import (EFFORT_DESCRIPTION, MODEL_DESCRIPTION, THREAD_ROUTING_CLASS_DESCRIPTION,
+                                           ThreadEffort, ThreadRoutingClass)
 from hermes_cli.project_board import title as board_title, whole_line
 from persistence.authority.admissions import steer_replayed
 from persistence.authority.bindings import local_session_id
@@ -59,6 +60,8 @@ class Task(BaseModel):
     project: str = Field(default='', max_length=200, description=(
         'For project work, use home_project to contact its manager.'))
     routing_class: ThreadRoutingClass | None = Field(default=None, description=THREAD_ROUTING_CLASS_DESCRIPTION)
+    model: str | None = Field(default=None, max_length=200, description=MODEL_DESCRIPTION)
+    effort: ThreadEffort | None = Field(default=None, description=EFFORT_DESCRIPTION)
 
 
 class Steer(BaseModel):
@@ -75,6 +78,11 @@ class ProjectMessage(BaseModel):
 
     project: str = Field(min_length=1, max_length=200, description='An existing project ID or name.')
     text: str = Field(min_length=1, max_length=24000, description='The request and context for its Project Manager.')
+    title: str = Field(default='', max_length=80, description=(
+        'For work, what the user asked for: one line on their screen follows it until it ships. ' + TITLE_RULE
+        + ' Send each separate thing they asked for as its own call. Leave it empty for a question or a preference.'))
+    model: str | None = Field(default=None, max_length=200, description=MODEL_DESCRIPTION)
+    effort: ThreadEffort | None = Field(default=None, description=EFFORT_DESCRIPTION)
 
 
 _PROJECT_SCHEMA = {
@@ -98,9 +106,12 @@ _STEER_SCHEMA = {
 }
 
 _GUIDANCE = """You are {agent}, the user's top-level orchestrator.
-Send work that belongs to an existing project to its Project Manager with home_project. Send project-specific
-status questions and standing preferences there too. State the user's intent, relevant context, constraints and
-what you need back. Give the user's loose work to home_dispatch once per independent assignment outside projects.
+One rule decides where work goes: work about an existing project goes to its Project Manager with home_project, and
+everything else to home_dispatch. Never do either kind yourself, and never send project work to home_dispatch, however
+small. Each separate thing the user asked for is its own call with its own title, because they follow it under that
+title until it ships. Send project-specific status questions and standing preferences to home_project without a title.
+When the user names a model or a reasoning effort, pass both in model and effort exactly as named.
+State the user's intent, relevant context, constraints and what you need back.
 Include requirements, limits, relevant decisions and source references in every self-contained handoff.
 Confirm a handoff in one short line that names where it went, like "Gotcha, sent this to Pantheon.", or explain a
 blocker. The app lists the thread and its status beside the chat, so leave its status and next steps out. Updates arrive automatically.
@@ -342,13 +353,18 @@ async def send_to_manager(authority, parent, row, generation, request):
         actor = SessionActor(principal, authority.profile_id, _CAPABILITIES, PROJECT_TOOL)
         sid = (await resolve_manager(authority, actor, project.id))['session_id']
         ref = SessionRef(authority.profile_id, sid)
-        request_id = 'home-project:' + assignment_digest(row['admission_id'], project.id, request.text)
+        request_id = work.HANDOFF + assignment_digest(row['admission_id'], project.id, request.text)
         existing = await asyncio.to_thread(store.admissions.find, principal_id=principal,
                                            session_id=sid, request_id=request_id)
         if existing is None:
             _check_claim(authority, parent, row, generation)
             name = await asyncio.to_thread(main_agent_name, store)
             text = f"From {name}, on the user's behalf:\n\n{request.text}"
+            if request.title:  # before its manager can start on it
+                await tracked_write(authority, partial(
+                    work.record, store, identity=request_id, owner=principal, project_id=project.id,
+                    title=short_title(request.title), asked=row['payload'].get('text') or request.text, session_id=sid,
+                    model=request.model, effort=request.effort))
             existing = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
                                               _oracle_project=project.id)
         return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': existing.status}
@@ -422,7 +438,7 @@ async def _steer_assignment(authority, parent, row, generation, principal, sid, 
 async def _follow_up(authority, parent, row, generation, principal, text, project, card):
     """Start *text* as a new assignment of Home's that links to *card*'s thread, which is left as it is."""
     # Not validated again: the pointer may carry a brief at the length limit past it.
-    task = Task.model_construct(title=board_title(text), project=project, brief=f'{text}\n\n{thread_reuse.earlier(card)}')
+    task = Task.model_construct(title=board_title(text), project=project, model=None, effort=None, brief=f'{text}\n\n{thread_reuse.earlier(card)}')
     return {**await _dispatch(authority, parent, row, generation, principal, task), **thread_reuse.moved(card)}
 
 
@@ -494,7 +510,7 @@ async def _dispatch(authority, parent, row, generation, principal, task):
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': existing.status}
         title = validate_title(short_title(task.title))
         child = await create_task_chat(authority, actor, request_id, project, brief=task.brief,
-                                       routing_class=task.routing_class)
+                                       routing_class=task.routing_class, model=task.model, effort=task.effort)
         if child.session_id != sid or child == parent:
             raise AuthorityRefusal('admission_conflict')
         _check_claim(authority, parent, row, generation)
@@ -506,9 +522,11 @@ async def _dispatch(authority, parent, row, generation, principal, task):
             title = saved.title
         text = (f'Task assigned from Home\n\n{task.brief}\n\n'
                 f'Home conversation for reference if needed: @session:{parent.session_id}\n'
-                f'{RECAP_INSTRUCTION}')
+                f'{RECAP_INSTRUCTION}\n{DELIVER_INSTRUCTION}')
         board_text = text
         _check_claim(authority, parent, row, generation)
+        await tracked_write(authority, partial(work.record, store, identity=sid, owner=principal, title=title,
+                                               asked=row['payload'].get('text') or task.brief, session_id=sid))
         await _track(authority, store, sid, principal, request_id, title)
         _check_claim(authority, parent, row, generation)
         if project is not None:

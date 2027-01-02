@@ -35,17 +35,6 @@ def _archive():
     return data.getvalue()
 
 
-def _commits():
-    """The fork's commit list as GitHub returns it, newest first (the fixture build has no base)."""
-    def commit(sha, message, parents=1):
-        return {"sha": sha * 40, "parents": [{}] * parents,
-                "commit": {"message": message, "committer": {"date": "2026-12-15T18:00:00Z"}}}
-    return [commit("c", "feat(gpui): settings gets an Updates page with patch notes"),
-            commit("d", "Merge pull request #99 from strnadchristopher/feat/x", 2),
-            commit("e", "fix(gpui): the update key downloads instead of the background watch"),
-            commit("f", "Use OS-owned locks for the release root")]
-
-
 def exercise(parent, out):
     archive = _archive()
     served = {"corrupt": True}
@@ -57,9 +46,7 @@ def exercise(parent, out):
 
         def do_GET(self):
             requests.append(self.path)
-            if self.path.startswith("/commits"):
-                body = json.dumps(_commits()).encode()
-            elif self.path.endswith(".tar.gz"):
+            if self.path.endswith(".tar.gz"):
                 body = archive
             else:
                 digest = hashlib.sha256(archive).hexdigest()
@@ -78,7 +65,6 @@ def exercise(parent, out):
            "PARITY_BACKEND_UNSTAGED": "1", "PARITY_BACKEND_BUSY": "1"}
     with HTTPServer(("127.0.0.1", 0), Feed) as server, patch.dict(os.environ, env):
         port = server.server_port
-        os.environ["PANTHEON_PATCH_NOTES_URL"] = f"http://127.0.0.1:{port}/commits"
         # health: allow HX012 -- a loopback HTTP feed thread in a test harness; no profile scope
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -161,13 +147,8 @@ def journey(window, out, served, requests, root):
     _wait(window, "update-app-state-available", "the background check did not offer the release")
     assert not any(path.endswith(".tar.gz") for path in requests), "downloaded before Update app"
     _wait(window, "updates-page", "Updates is not a Settings page")
-    _wait(window, "update-patch-notes", "the patch notes column did not paint")
-    for _ in range(50):
-        if any(path.startswith("/commits") for path in requests):
-            break
-        time.sleep(0.2)
-    else:
-        raise AssertionError("patch notes were never requested")
+    _wait(window, "change:2026-01-03-23", "What's New does not show what the update brings")
+    _wait(window, "older-changes", "older changes are not offered")
     time.sleep(0.5)
     _shot(window, out, "available")
 

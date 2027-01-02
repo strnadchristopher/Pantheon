@@ -62,7 +62,7 @@ impl Page {
             Self::Library => "Library",
             Self::Routines => "Jobs",
             Self::Artifacts => "Artifacts",
-            Self::Results => "Daily recap",
+            Self::Results => "History",
             Self::Fleet => "Fleet",
             Self::Agents => "Agents",
         }

@@ -13,11 +13,12 @@ pub mod native_update;
 pub mod notifications;
 #[cfg(feature = "desktop")]
 pub mod os_notice;
-pub mod patch_notes;
 pub mod remote;
+pub mod whats_new;
 pub mod window_chrome;
 pub mod windows_identity;
 pub mod wire;
+pub mod work;
 pub mod workflow_reads;
 
 pub mod clock;

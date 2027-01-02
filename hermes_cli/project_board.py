@@ -72,16 +72,14 @@ def configure(db, pid, changes):
         return settings(db, pid)
 
 
-BOARD_GUIDANCE = ('This chat is a project board task. When your turn ends its card waits in Needs You unless you call '
-                  'desktop_project complete, which moves it to Done. Before every final reply, decide which one is true. '
-                  'Call complete when the work is finished and verified (for a code change: its quick check passed) and '
-                  'the user has nothing left to decide, answer, approve or review. A closing instruction counts: when '
-                  'the user has seen the result and asks only to file, save, send, clean up or drop it, do that and '
-                  'call complete in the same turn. A short confirmation, or an optional extra you could offer, is not a '
-                  'reason to wait. Leave the card in Needs You when you ask a question, are blocked, or deliver '
-                  'something the user has not seen yet: a first result or new version, a research report, review '
-                  'findings or a proposal. A new message from the user reopens a completed card. A pull '
-                  'request you open moves the card to PR Open, and to Done once merged. One opened other than by '
+BOARD_GUIDANCE = ('This chat is a project board task. Before every final reply, decide whether the work is finished. '
+                  'When it is finished and verified (for a code change: its quick check passed), call desktop_project '
+                  'complete with a summary, how to use it, and its result kind. The card then goes to Ready for Review, '
+                  'where the user reads it in their own time: a result, a report or a proposal they have not seen yet '
+                  'is finished work, never a reason to wait. Call it in the same turn when you carry out a closing '
+                  'instruction (file, save, send, clean up or drop it). Do not call it while you ask a question, are '
+                  'blocked, or still have work to do. A new message from the user reopens a completed card. A pull '
+                  'request you open moves the card to PR Open, and to finished once merged. One opened other than by '
                   'gh pr create, the GitHub pulls API or a GitHub tool needs desktop_project link_pr with its number.')
 
 
@@ -193,7 +191,7 @@ def whole_line(text, limit=None):
 def card(row):
     values = dict(row)
     for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark',
-                'chat_archived', 'request'):
+                'chat_archived', 'request', 'result', 'reviewed_at'):
         values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
     if values['status'] == 'needs_you' and values['detail']:
@@ -227,6 +225,7 @@ def update(db, row, **changes):
         changes['moved_at'] = now()
         # Work that leaves Done (reopened, continued) comes back to the board.
         changes['dismissed_at'] = None
+        changes.setdefault('reviewed_at', None)  # a new result is one the person has not seen
     if changes:
         assignments = ', '.join(f'{key}=?' for key in changes)
         updated = db.execute(f'UPDATE project_cards SET {assignments}, revision=revision+1 '

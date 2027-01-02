@@ -9,8 +9,8 @@ What opens one:
 - a prompt parked on a running turn (approval, clarify, password): the ask is the prompt itself;
 - a finished turn that leaves something only the person can decide: a short model call reads that turn's
   last reply only (``notification_wording.judge``) and writes the ask;
-- a project request whose every thread is Done (``project_requests``), once, in the main agent's words, or not
-  at all when it says there is nothing to tell; an Oracle dispatch that reached Done;
+- everything that serves one ask is finished (``project_requests``), once, in the main agent's words; an Oracle
+  dispatch that reached Done;
 - a routine that needs the person (``routine_attention.look`` calls :func:`open_routine`).
 
 Every event has a stable key; a key is spent once, in ``state_meta`` (``notifications.v1``), so neither a
@@ -27,7 +27,7 @@ import json
 import logging
 import time
 
-from gateway import asks, notification_wording as wording, phone_push, project_requests
+from gateway import asks, notification_wording as wording, phone_push, project_requests, work
 from gateway.agent_identity import agent_name
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_pull_request
@@ -185,7 +185,7 @@ async def open_notification(authority, key, kind, name, body, *, session_id=None
         project, agent = await asyncio.to_thread(_place, authority, session_id)
         wire = {'id': identity, 'kind': kind, 'session_id': session_id, 'routine_id': routine_id,
                 'session_name': name, 'project_name': project, 'agent_name': agent,
-                'title': f"{'Done' if kind == 'done' else 'Needs You'}: {name}", 'body': body,
+                'title': f"{'Ready for Review' if kind == 'done' else 'Needs You'}: {name}", 'body': body,
                 'answers': [dict(choice) for choice in _YES_NO] if answers else [], 'created_at': time.time(),
                 'state': 'open', 'cleared_reason': None}
         subject = ('session_id', session_id) if session_id else ('routine_id', routine_id)
@@ -394,7 +394,7 @@ def cards_seen(authority, project, cards, rows):
     saved = {row['id']: row for row in rows}
     authority.__dict__.setdefault('_notification_cards', {})[project.id] = [
         dict(card, by_user=saved[card['id']]['completed_by'] == 'user', finished=_vouched(saved[card['id']]),
-             project_name=project.name,
+             project_name=project.name, said=(work.stored(saved[card['id']]['result']) or {}).get('summary'),
              request=project_requests.key(saved[card['id']])) for card in cards]
 
 
@@ -433,12 +433,12 @@ async def _open_done(authority, key, title, reply, sid):
 
 def _card_result(authority, card):
     from gateway.project_board_sessions import _settled
-    sid, detail = card['session_id'], card.get('detail') or ''
+    sid, detail = card['session_id'], card.get('said') or card.get('detail') or ''
     if not sid:
         return f"done:{card['id']}:{card.get('moved_at')}", detail
     _, reported = _standing(authority, sid)
     reply = _settled(authority_persistence(authority), reported).get('final_response') if reported else None
-    return _assignment(authority, sid), reply or detail
+    return _assignment(authority, sid), card.get('said') or reply or detail
 
 
 def _stopped(authority, card):
@@ -471,7 +471,9 @@ def _finished_requests(authority, held):
             if held.looked.get(group[0]['request']) == looked:
                 continue
             held.looked[group[0]['request']] = looked
-            results = [(card, *_card_result(authority, card)) for card in group if not _stopped(authority, card)]
+            recent = [card for card in group if (card.get('moved_at') or card.get('created_at') or 0)
+                      >= max(int(held.since), time.time() - KEEP['done'])]  # a goal outlives one request
+            results = [(card, *_card_result(authority, card)) for card in recent if not _stopped(authority, card)]
             if last['by_user']:
                 his += [turn for _, turn, _ in results]
                 continue
@@ -484,7 +486,8 @@ def _finished_requests(authority, held):
             key = turns[0] if len(turns) == 1 else 'request:' + hashlib.sha256(json.dumps(turns).encode()).hexdigest()
             one = group[0] if len(group) == 1 else None
             found[key] = {
-                'project': last['project_name'], 'name': (one['title'] if one else last['project_name']) or 'Task',
+                'project': last['project_name'],
+                'name': last.get('goal') or (one['title'] if one else last['project_name']) or 'Task',
                 'session_id': one['session_id'] if one else manager or last['session_id'],
                 'turns': turns,
                 'results': [{'title': card['title'], 'result': wording.tail(reply, 6000 // len(results)),
@@ -507,19 +510,18 @@ async def _look_at_requests(authority, held):
 
 
 async def _tell_request(authority, key, facts):
-    """The main agent decides whether the person hears about this request, and in what words."""
+    """The person hears once about every request that is done, in the main agent's words."""
     held = gate(authority)
     try:
         said = await _main_agent_words(authority, key, facts)
-        if said is None:  # no main agent, or its turn failed: a finished request is never dropped
+        if not said:  # no main agent, or it said nothing: a finished request is never dropped
             # A thread's last words may predate its merge ("ready to merge"), so a merge speaks for itself.
             results = [dict(item, result='Merged.') if item.get('pull_request') else item for item in facts['results']]
             said = results[0]['result'] if len(results) == 1 and not results[0].get('pull_request') else '\n'.join(
                 f"{item['title']}: {item['result']}" for item in results)
-        if said:
-            await open_notification(authority, key, 'done', facts['name'],
-                                    await asyncio.to_thread(wording.done, facts['name'], said),
-                                    session_id=facts['session_id'])
+        await open_notification(authority, key, 'done', facts['name'],
+                                await asyncio.to_thread(wording.done, facts['name'], said),
+                                session_id=facts['session_id'])
         async with held.lock:
             held.seen.update(dict.fromkeys([key, *facts['turns']], time.time()))
             held.telling.pop(key, None)

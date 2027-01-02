@@ -28,6 +28,10 @@ FEATURES = (
     'home_attention',
     # home.attention rows and project cards carry goal: text, or null for work that stands alone.
     'thread_goals',
+    # home.attention takes work: true and answers one item per ask, Ready for Review included; home.attention.review.
+    'work',
+    # changes.list: what is new in Pantheon, by day, and what the next update brings.
+    'changes',
     # The one gate for Needs You / Done (docs/notifications-contract.md): notification.changed, notifications.*.
     'notifications',
     # G8: a seat that cannot run the chat's model is moved (receipt / session.updated route_notice).
@@ -37,6 +41,8 @@ FEATURES = (
     'cold_compaction_hold',
     # push.register / push.unregister: routine alerts reach the iPhone app through Apple, open or closed.
     'routine_push',
+    # push.activity: the iPhone's Live Activity of all work is updated through Apple.
+    'work_activity',
     # routines.chat.resolve: each job's own ongoing chat, opened from the job's details.
     'routine_chat',
     # projects.set_logo / .get_logo: a project's picture, kept by the gateway.

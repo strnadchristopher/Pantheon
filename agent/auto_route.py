@@ -161,6 +161,30 @@ def offered_id(model: str, models: Iterable[str]) -> Optional[str]:
     return next((m for m in models if base_id(m) == model), None)
 
 
+def named_id(text: str, models: Iterable[str]) -> Optional[str]:
+    """The catalog's id for a model the way a person says it: "Opus 5.6", "opus", "gpt 5.6 sol".
+
+    Every word must be in the id and the numbers must open its version, so "Opus 6" never lands on
+    ``claude-opus-5-6``. Without a number the newest one that fits wins."""
+    models = list(models or ())
+    if exact := offered_id(text, models):
+        return exact
+
+    def parts(name):
+        found = re.findall(r"[a-z]+|\d+", name.lower())
+        return {item for item in found if item.isalpha()}, [int(item) for item in found if item.isdigit()]
+
+    words, version = parts(text)
+    fits = [(model, *parts(base_id(model))) for model in models]
+    fits = [(model, names, numbers) for model, names, numbers in fits
+            if words and words <= names and numbers[:len(version)] == version]
+    if not fits:
+        return None
+    fewest = min(len(names) for _, names, _ in fits)
+    fits = [(model, numbers) for model, names, numbers in fits if len(names) == fewest]
+    return (min(fits, key=lambda fit: len(fit[1])) if version else max(fits, key=lambda fit: fit[1]))[0]
+
+
 def _family(route: str) -> Optional[str]:
     if route in subscriptions.CLAUDE_SEATS:
         return "claude"

@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from agent import day_summary
 from gateway import project_board_sessions as sessions
 from gateway.agent_identity import agents_for
+from gateway.daily_asks import Book
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -88,11 +89,26 @@ async def _days(connection, params):
     except ValueError as exc:
         raise AuthorityRefusal('invalid_params', field='before') from exc
     today = datetime.now(get_timezone()).date()
-    days, more = await asyncio.to_thread(_page, authority, actor, before)
+    book = await asyncio.to_thread(Book, authority, actor.subject) if request.work else None
+    days, more = await asyncio.to_thread(_page, authority, actor, before, book)
     shown = [_shown(day, today, _refresh(authority, actor.subject, day, today)) for day in days]
     await asyncio.to_thread(_name_agents, authority, shown)
-    return {'days': [day for day in shown if day['projects'] or day['pending']],
+    if book:
+        _by_ask(book, shown)
+    return {'days': [day for day in shown if day['projects'] or day['pending'] or day.get('open')],
             'next': days[-1].day.isoformat() if more else None}
+
+
+def _by_ask(book, shown):
+    """Each day as asks: what shipped, and what was asked that day and is still open."""
+    made = {day.isoformat(): asks for day, asks in book.days(get_timezone()).items()}
+    for day in shown:
+        asked = made.get(day['day'], [])
+        for project in day['projects']:
+            project['asks'] = book.shipped(project.pop('results'))
+            project['results'] = []
+        day['open'] = book.still_open(asked)
+        day['asked'], day['shipped'] = len(asked), sum(len(project['asks']) for project in day['projects'])
 
 
 def _summaries_since():
@@ -167,10 +183,11 @@ def _chats(authority, actor, carded):
             return
 
 
-def _page(authority, actor, before):
+def _page(authority, actor, before, book=None):
     """``(the next days with finished work, whether older ones exist)``, newest first."""
     done, carded = _cards(authority, actor)
-    found = {}
+    # A day whose asks are all still open has nothing finished, and is a day all the same.
+    found = {day: [] for day, asks in book.days(get_timezone()).items() if book.still_open(asks)} if book else {}
     for card in done:
         found.setdefault(_local_day(card.at), []).append(card)
     if before is not None:
@@ -282,7 +299,7 @@ def _store(authority, key, fingerprint, summary, judged):
                    'VALUES(?,?,?,?,?,?)', (*key, fingerprint, summary, json.dumps(judged), int(time.time())))
 
 
-def _label(day, today):
+def day_label(day, today):
     if day == today:
         return 'Today'
     if day == today - timedelta(days=1):
@@ -306,5 +323,5 @@ def _shown(day, today, state):
     # Projects by their latest result; chats outside projects last.
     projects = [{'id': project[0] if project else None, 'name': project[1] if project else 'Other', 'results': results}
                 for project, results in sorted(groups.items(), key=lambda group: group[0] is None)]
-    return {'day': day.day.isoformat(), 'label': _label(day.day, today), 'pending': pending, 'projects': projects,
+    return {'day': day.day.isoformat(), 'label': day_label(day.day, today), 'pending': pending, 'projects': projects,
             'summary': day.stored['summary'] if day.stored and holds and projects else ''}

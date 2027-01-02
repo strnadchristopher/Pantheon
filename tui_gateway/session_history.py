@@ -368,14 +368,18 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
+    from gateway.response_filters import person_asked, readable_reply
     from session_rules.turns import withheld_prompt_text
     from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
     messages = []
     tool_call_args = {}
+    asked = True
     for m in history:
         if not isinstance(m, dict):
             continue
+        if m.get("role") == "user":
+            asked = person_asked(m.get("display_kind"))
         m = project_compaction_message_for_display(m)
         if m is None:
             continue
@@ -395,6 +399,11 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             content_text = _coerce_message_text(m.get("content"), image_urls=image_urls)
         if _is_display_hidden_marker(role, content_text):
             continue
+        if role == "assistant" and content_text.strip():
+            # Rows stored before every silent reply was typed hidden, and a marker written beside a tool call.
+            content_text = readable_reply(content_text, asked=asked)
+            if not content_text and not m.get("tool_calls"):
+                continue
         if role == "user":
             content_text = _DISCORD_TRIGGERING_NOTE_RE.sub(r"\1", content_text)
             # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.

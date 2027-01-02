@@ -98,7 +98,25 @@ CREATE TABLE IF NOT EXISTS project_cards (
     attachments TEXT,
     chat_archived INTEGER,
     goal TEXT,
+    result TEXT,
+    reviewed_at INTEGER,
     PRIMARY KEY(project_id, id)
+);
+
+-- What the person asked the main agent for (gateway/work.py): a handoff to a Project Manager, by the turn that
+-- took it, or an assignment outside projects, by its chat.
+CREATE TABLE IF NOT EXISTS work_items (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    asked TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    model TEXT,
+    effort TEXT,
+    result TEXT,
+    created_at INTEGER NOT NULL,
+    reviewed_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
@@ -216,10 +234,11 @@ _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
 # was scanned for pull requests it opened (a messages row id), and whether its move to Done archived
 # the chat (gateway/project_board_archive.py). ``request`` is the manager turn that asked for the work
 # (gateway/project_requests.py), ``goal`` the bigger goal it serves, which lists it
-# with its siblings. Legacy rows keep NULL: none yet.
+# with its siblings. ``result`` is what its agent said it delivered and ``reviewed_at`` when the person saw it
+# (gateway/work.py). Legacy rows keep NULL: none yet.
 _CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"),
                        ("attachments", "TEXT"), ("chat_archived", "INTEGER"), ("request", "TEXT"),
-                       ("goal", "TEXT"))
+                       ("goal", "TEXT"), ("result", "TEXT"), ("reviewed_at", "INTEGER"))
 _ACTIVE_META_KEY = "active_id"
 # Bumped when the board learns to recognise more ways a chat opens a pull request (``gh -R … pr
 # create``): cards with no link are rescanned once from their first message.
@@ -288,6 +307,10 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col, kind in _CARD_STATE_COLUMNS:
             if col not in card_cols:
                 _add_column_if_missing(conn, "project_cards", col, f"{col} {kind}")
+                if col == "reviewed_at":  # what finished before reviews existed is history, not a pile to review
+                    with write_txn(conn):
+                        conn.execute("UPDATE project_cards SET reviewed_at=coalesce(moved_at, created_at, 0) "
+                                     "WHERE status='done'")
         if "home_kind" not in {row["name"] for row in conn.execute("PRAGMA table_info(project_manager_notices)")}:
             _add_column_if_missing(conn, "project_manager_notices", "home_kind", "home_kind TEXT")
         conn.execute("""CREATE INDEX IF NOT EXISTS idx_project_manager_home_pending

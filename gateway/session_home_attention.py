@@ -30,7 +30,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from gateway import asks
+from gateway import asks, work
 from gateway.agent_identity import agents_for
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import require_serving
@@ -261,6 +261,7 @@ class _Reader:
             self.ledger = {}
         self.asks = {ask['session_id']: ask for ask in asks.listed(self.store, 'person')}
         self.since, self.seen = _since(authority), set()
+        self.work = work.Asks()
 
     def first_seen(self, sid, state, fallback=None):
         key = (sid, state)
@@ -317,8 +318,10 @@ def _card_rows(reader):
         reader.projects = {row['id']: row['name'] for row in db.execute('SELECT id,name FROM projects WHERE archived=0')}
         rows = db.execute("""SELECT * FROM project_cards WHERE dismissed_at IS NULL
                              AND status IN ('needs_you','running','triage','pr_open','done')
-                             AND (status!='done' OR coalesce(moved_at,created_at,0)>=?)
-                             ORDER BY coalesce(moved_at,created_at,0),rowid""", (horizon,)).fetchall()
+                             AND (status!='done' OR coalesce(moved_at,created_at,0)>=? OR reviewed_at IS NULL
+                                  OR reviewed_at>=?)
+                             ORDER BY coalesce(moved_at,created_at,0),rowid""", (horizon, horizon)).fetchall()
+        reader.work.load(db, reader.principal, same_owner, rows, reader.now)
     for raw in rows:
         if raw['project_id'] not in reader.projects or not same_owner(raw['owner'], reader.principal):
             continue
@@ -364,8 +367,10 @@ def _card_row(reader, card):
         review = {'kind': 'pr', 'target': pr.get('url', ''), 'label': f"PR #{pr.get('number')}"}
         # A pull request is the agents' to land: finished work once it can merge, theirs to fix until then.
         ready = bool(pr.get('mergeable'))
-        return _row(key, sid, title, 'task', 'done' if ready else 'running', pr_line(pr), moved,
-                    line_kind='summary' if ready else 'status', ask=ask,
+        idle = not ready and _idle(reader, sid, moved)
+        line = f'{pr_line(pr)} · nobody is working on it' if idle else pr_line(pr)
+        return _row(key, sid, title, 'task', 'done' if ready or idle else 'running', line, moved,
+                    line_kind='summary' if ready or idle else 'status', ask=ask,
                     review=review if review['target'] else None, **common)
     if status == 'needs_you' or asked:
         detail = card.get('detail') or ''
@@ -383,6 +388,18 @@ def _card_row(reader, card):
     return None
 
 
+#: Work whose chat has been quiet this long with nothing left to wake it is not in progress.
+IDLE = 3600
+
+
+def _idle(reader, sid, moved):
+    """Whether nobody is on *sid*'s unfinished work: no turn is running or will wake it, and none did lately."""
+    if sid and (sid in reader.authority.executing or will_wake(reader.authority, sid)):
+        return False
+    last = reader.store.sessions.last_active(sid) if sid else None
+    return reader.now - max(last or 0, moved or 0) >= IDLE
+
+
 def _done_line(card):
     detail = _line(card.get('detail'))
     pr = card.get('pr') or {}
@@ -395,8 +412,9 @@ def _done_line(card):
 def _running_row(reader, key, sid, title, kind, since, *, fallback=None, project=None, card=None):
     from gateway.session_latest import running_action
     action = running_action(reader.authority, sid) if sid else None
-    task = reader.ledger.get(sid) if sid else None
-    if task and task.get('stalled'):
+    from gateway.session_home_dispatch import STALL_SECONDS
+    last = reader.store.sessions.last_active(sid) if sid in reader.authority.executing else None
+    if last is not None and reader.now - last >= STALL_SECONDS:
         line, line_kind = 'No progress for a while', 'stalled'
     elif action:
         line, line_kind = action, 'action'
@@ -476,6 +494,8 @@ def _live_rows(reader):
         if not _eligible(reader, sid, row):
             continue
         kind, project = _kind(reader, sid, row)
+        if kind == 'manager' and not any(_waiting(reader.authority, sid)):
+            continue  # a manager at work is who is on it: its threads are the work
         project = project if project in reader.projects else None
         title = reader.title(sid, (reader.ledger.get(sid) or {}).get('title', ''))
         prompt, asked = _waiting(reader.authority, sid)
@@ -535,6 +555,17 @@ def _recent_rows(reader):
                         line_kind='summary', review=None))
 
 
+def _assignment_rows(reader):
+    """Oracle's finished assignments outside projects that the person has not seen, however old."""
+    waiting = [sid for sid, row in reader.work.loose.items()
+               if row['reviewed_at'] is None and sid not in reader.rows and sid not in reader.authority.executing]
+    waiting = [sid for sid in waiting if _eligible(reader, sid, reader.store.sessions.get(sid))]
+    for sid, (role, text) in (reader.store.sessions.latest_messages(waiting) if waiting else {}).items():
+        if role == 'assistant' and (text or '').strip() and sid not in reader.ledger:
+            reader.add(_row(sid, sid, reader.title(sid), 'thread', 'done', text,
+                            reader.store.sessions.last_active(sid), line_kind='summary'))
+
+
 # --- the snapshot -------------------------------------------------------------------------------
 
 def _sendable(row):
@@ -551,8 +582,10 @@ def _sendable(row):
 def _grouped(reader, prefs):
     collapsed = set(prefs['collapsed'])
     dismissed = prefs['dismissed']
+    reader.rows = {key: row for key, row in reader.rows.items() if _sendable(row)}
     rows = [row for row in reader.rows.values()
-            if not (row['state'] == 'done' and dismissed.get(row['key'], -1) >= row['since']) and _sendable(row)]
+            if not (row['state'] == 'done' and dismissed.get(row['key'], -1) >= row['since'])
+            and not (row['state'] == 'done' and not row['ask'] and row['since'] < reader.now - DONE_WINDOW)]
     rows.sort(key=lambda row: (-row['since'], row['key']))
     # Needs You first, so the cap never drops an old ask for newer work.
     by_state = {state: [row for row in rows if row['state'] == state] for state in ('needs_you', 'running', 'done')}
@@ -580,13 +613,22 @@ def snapshot(authority, principal):
     _ask_rows(reader)
     _live_rows(reader)
     _recent_rows(reader)
+    _assignment_rows(reader)
     reader.since.prune(reader.seen, reader.now)
-    agents = agents_for(authority, [row['session_id'] for row in reader.rows.values()])
+    agents = agents_for(authority, [*(row['session_id'] for row in reader.rows.values()),
+                                    *(row['session_id'] for row in reader.work.handoffs.values())])
     for row in reader.rows.values():
         row['agent_name'] = agents.get(row['session_id'])
-    groups = _grouped(reader, _prefs(reader.store))
-    body = json.dumps(groups, sort_keys=True, separators=(',', ':'), default=str)
-    return {'revision': hashlib.sha256(body.encode()).hexdigest()[:16], 'groups': groups}
+    prefs = _prefs(reader.store)
+    groups = _grouped(reader, prefs)
+    shown = [row for row in reader.rows.values() if not (
+        row['state'] == 'done' and prefs['dismissed'].get(row['key'], -1) >= row['since'] and not reader.work.unseen(row['key']))]
+    for row in shown:
+        row['dismissible'] = row['state'] == 'done'
+    asked = work.items(reader, shown, agents)
+    body = json.dumps([groups, asked], sort_keys=True, separators=(',', ':'), default=str)
+    return {'revision': hashlib.sha256(body.encode()).hexdigest()[:16], 'groups': groups, 'work': asked,
+            'headline': work.headline(asked)}
 
 
 def summary(authority, principal, *, limit=24):
@@ -639,7 +681,8 @@ async def _next_snapshot(authority, principal):
 
 
 async def attention_rpc(connection, ref, params):
-    if set(params) - {'if_none_match', 'profile'} or not isinstance(params.get('if_none_match', ''), str):
+    if (set(params) - {'if_none_match', 'work', 'profile'} or not isinstance(params.get('if_none_match', ''), str)
+            or not isinstance(params.get('work', False), bool)):
         raise AuthorityRefusal('invalid_params')
     authority, actor = _authorize(connection)
     watch(authority)
@@ -647,6 +690,8 @@ async def attention_rpc(connection, ref, params):
     _keep_since(authority)
     if params.get('if_none_match') and params['if_none_match'] == result['revision']:
         return {'revision': result['revision'], 'groups': [], 'not_modified': True}
+    if not params.get('work'):  # an older client reads the rows alone
+        del result['work'], result['headline']
     return result
 
 
@@ -735,6 +780,7 @@ async def answer_rpc(connection, ref, params):
 def handlers(connection):
     from functools import partial
     return {'home.attention': partial(attention_rpc, connection),
+            'home.attention.review': partial(work.review_rpc, connection),
             'home.attention.dismiss': partial(dismiss_rpc, connection),
             'home.attention.fold': partial(fold_rpc, connection),
             'home.attention.answer': partial(answer_rpc, connection),
@@ -775,6 +821,7 @@ def push(authority):
 
 
 async def _watch(authority):
+    from gateway import work_activity
     previous = signature(authority)
     while not authority.retiring and not getattr(authority, 'retired', False):
         await asyncio.sleep(_WATCH_EVERY)
@@ -786,6 +833,10 @@ async def _watch(authority):
         if current != previous:
             previous = current
             push(authority)
+        try:
+            await work_activity.look(authority)
+        except Exception:  # health: allow BLE001 -- the lock screen catches up on the next pass
+            logger.warning('Live Activity update failed', exc_info=True)
 
 
 def watch(authority):

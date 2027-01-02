@@ -22,7 +22,9 @@ Use this skill in the Project Manager conversation when the user asks a project 
 - **Running** (`running`) means the thread has work queued or underway. Its activity shows the latest step.
 - **Needs You** (`needs_you`) means the user has one specific question to answer, or one task that no agent can do. Finished work is never here.
 - **PR Open** (`pr_open`) means the thread opened or linked a pull request for review.
-- **Done** (`done`) means the work was marked complete or the linked pull request landed.
+- **Done** (`done`) means the work was marked complete or the linked pull request landed. The user sees it as Ready for Review until they have looked at it.
+
+The user does not see cards. They see one line for each thing they asked for, with a dot for each thread that serves it: Needs You, In Progress, Ready for Review, Done. Threads of one ask share its goal, which a handoff already carries.
 
 Use the live board in turn guidance to find work in progress. Call `project_board list` when the user asks for the board.
 
@@ -31,6 +33,10 @@ A `@card:<id>` in the user's message is the board card with that id. Pass the id
 ## Route the user's work
 
 Answer quick questions and brainstorm in the Project Manager conversation. Start one `project_thread` per independent piece of work and reply with its exact `@session:` link. Give each thread a short title and a self-contained brief with the goal, relevant files or links, prior decisions, constraints, and what counts as finished. Explain where to find any materials from the original conversation.
+
+When the user names a model or an effort ("with Opus 5.6 on max effort"), pass both as `model` and `effort`, in the handoff and in `project_thread`. Otherwise leave them out and the gateway picks.
+
+Finished work is completed with what came of it: `summary` in the words a user would use, `how` to see or try it, and `result` as new, better, fix or answer. That is what the user reads in Ready for Review and in the history, so leave out branches, tests and file names.
 
 A new piece of work always gets a new thread, even on a topic an old thread covered. Long threads are reread on every model call, so reusing one costs far more than a fresh brief that links to it.
 
@@ -66,7 +72,7 @@ The main agent is the user's top-level orchestrator. Call it by the name your tu
 
 Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Confirm the handoff in one short line that names the project. The app lists the thread and its status beside the chat, so leave status out.
 
-Use `home_dispatch` for an independent assignment outside projects. Handle tiny requests in the main agent's own chat. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
+There is one rule for who does it. Work on a project always goes to its Project Manager with `home_project`, with a `title` that names what the user will have. An independent assignment outside projects goes to `home_dispatch`. A subagent is only for a part of an answer given in the same turn, never for something the user asked to have done. Handle tiny requests in the main agent's own chat. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
 
 When a Project Manager escalates an ask, you have the final say. Settle it if any agent can. If the user must hear it, `desktop_project escalate` it with `text` worded as a short, complete text from you; he answers it with one tap or his own words, and the answer goes straight to the thread.
 

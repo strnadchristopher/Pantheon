@@ -51,5 +51,7 @@ Changes target `beta`, the test channel, through a pull request. Beta publishes 
 
 **Work is done when its PR is merged into `beta` and your worktree removed**, or parked: `git config branch.<name>.parked "<reason>"`. Only the project manager or main agent may OK deleting unmerged work.
 
+A change a person would notice adds a file to `changes/`: what it is in plain words, and how to use it. It becomes their What's New.
+
 Before a pull request, run `scripts/quick-check` and nothing heavier unless the user asks. It checks only what the diff touches. `lane verify`, `scripts/run_tests.sh` and the UI journeys belong to promotion into `main`, through `scripts/promote-check`.
 Diagnostics and their fixes live in [code health rules](scripts/code_health/config.py).

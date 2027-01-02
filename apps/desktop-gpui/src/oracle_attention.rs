@@ -8,8 +8,10 @@ use crate::approvals::WaitKind;
 use crate::delivery::retry_delay;
 use crate::project_manager::clip;
 use crate::wire::Method;
+use crate::work::WorkItem;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Announced in `gateway.ready` `features` when the gateway answers `home.attention`.
@@ -69,6 +71,9 @@ impl Backoff {
 pub struct ReadAttention {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_none_match: Option<String>,
+    /// One row per ask (`work::FEATURE`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub work: bool,
 }
 
 impl Method for ReadAttention {
@@ -149,7 +154,7 @@ where
         .collect())
 }
 
-fn text<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+pub(crate) fn text<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(de)?.unwrap_or_default())
 }
 
@@ -159,6 +164,14 @@ pub struct Feed {
     pub revision: String,
     #[serde(default, deserialize_with = "lenient")]
     pub groups: Vec<Group>,
+    /// What the person asked for, when the gateway says it that way; `asks` is that list as groups.
+    #[serde(default, deserialize_with = "lenient")]
+    pub work: Vec<WorkItem>,
+    #[serde(skip)]
+    asks: Option<Vec<Group>>,
+    /// The whole list in a sentence; absent from a gateway without `work`.
+    #[serde(default)]
+    pub headline: Option<String>,
     #[serde(default)]
     pub not_modified: bool,
 }
@@ -167,16 +180,24 @@ pub struct Feed {
 pub enum GroupKey {
     NeedsYou,
     Running,
+    /// Finished, and the person has not looked at it yet.
+    Review,
     Done,
 }
 
 impl GroupKey {
-    pub const ALL: [GroupKey; 3] = [GroupKey::NeedsYou, GroupKey::Running, GroupKey::Done];
+    pub const ALL: [GroupKey; 4] = [
+        GroupKey::NeedsYou,
+        GroupKey::Running,
+        GroupKey::Review,
+        GroupKey::Done,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::NeedsYou => "needs_you",
             Self::Running => "running",
+            Self::Review => "review",
             Self::Done => "done",
         }
     }
@@ -186,6 +207,7 @@ impl GroupKey {
         match self {
             Self::NeedsYou => "Needs You",
             Self::Running => "In Progress",
+            Self::Review => "Ready for Review",
             Self::Done => "Done",
         }
     }
@@ -254,9 +276,34 @@ pub struct Row {
     /// The bigger goal its card serves, shared with sibling threads.
     #[serde(default)]
     pub goal: Option<String>,
+    /// The ask this row stands for (`work::groups`).
+    #[serde(skip)]
+    pub work: Option<Arc<WorkItem>>,
 }
 
 impl Row {
+    fn clean(&mut self) {
+        self.title = clip(&self.title, TITLE_MAX);
+        if self.title.is_empty() {
+            self.title = "Untitled chat".into();
+        }
+        self.line = clip(&self.line, LINE_MAX);
+        self.session_id = self.session_id.take().filter(|sid| !sid.trim().is_empty());
+        if let Some(ask) = self.ask.as_mut() {
+            ask.choices.retain(|choice| !choice.id.is_empty());
+            for choice in &mut ask.choices {
+                choice.label = clip(&choice.label, 60);
+                if choice.label.is_empty() {
+                    choice.label = clip(&choice.id, 60);
+                }
+            }
+        }
+        self.review = self
+            .review
+            .take()
+            .filter(|review| !review.target.trim().is_empty());
+    }
+
     /// What the row says in the sidebar: what matters to the person, never the tool at work.
     pub fn quiet_line(&self) -> &str {
         match self.line_kind.as_str() {
@@ -450,35 +497,29 @@ impl Feed {
                 project
                     .rows
                     .retain(|row| !row.key.trim().is_empty() && seen.insert(row.key.clone()));
-                for row in &mut project.rows {
-                    row.title = clip(&row.title, TITLE_MAX);
-                    if row.title.is_empty() {
-                        row.title = "Untitled chat".into();
-                    }
-                    row.line = clip(&row.line, LINE_MAX);
-                    row.session_id = row.session_id.take().filter(|sid| !sid.trim().is_empty());
-                    if let Some(ask) = row.ask.as_mut() {
-                        ask.choices.retain(|choice| !choice.id.is_empty());
-                        for choice in &mut ask.choices {
-                            choice.label = clip(&choice.label, 60);
-                            if choice.label.is_empty() {
-                                choice.label = clip(&choice.id, 60);
-                            }
-                        }
-                    }
-                    row.review = row
-                        .review
-                        .take()
-                        .filter(|review| !review.target.trim().is_empty());
-                }
+                project.rows.iter_mut().for_each(Row::clean);
             }
             group.projects.retain(|project| !project.rows.is_empty());
         }
+        for item in &mut self.work {
+            item.title = clip(&item.title, TITLE_MAX);
+            item.line = clip(&item.line, LINE_MAX);
+            item.parts.iter_mut().for_each(|part| part.row.clean());
+        }
+        self.asks = self
+            .headline
+            .is_some()
+            .then(|| crate::work::groups(&self.work, &self.groups));
         self
     }
 
+    /// The groups the list shows: one row per ask, or one per chat from a gateway without `work`.
+    fn listed(&self) -> &[Group] {
+        self.asks.as_deref().unwrap_or(&self.groups)
+    }
+
     pub fn group(&self, key: GroupKey) -> Option<&Group> {
-        self.groups.iter().find(|group| group.key == key.id())
+        self.listed().iter().find(|group| group.key == key.id())
     }
 
     /// The row about a session, whatever its key.
@@ -490,17 +531,32 @@ impl Feed {
             .find(|row| row.session_id.as_deref() == Some(id))
     }
 
-    pub fn row(&self, key: &str) -> Option<(GroupKey, &ProjectGroup, &Row)> {
-        self.groups.iter().find_map(|group| {
-            group.projects.iter().find_map(|project| {
-                project.rows.iter().find(|row| row.key == key).map(|row| {
-                    (
-                        GroupKey::parse(&group.key).unwrap_or(GroupKey::Done),
-                        project,
-                        row,
-                    )
+    /// A row by its key, where it is listed, with its project's name.
+    pub fn row(&self, key: &str) -> Option<(GroupKey, &str, &Row)> {
+        let find = |groups: &'_ [Group]| -> Option<(usize, usize, usize)> {
+            groups.iter().enumerate().find_map(|(g, group)| {
+                group.projects.iter().enumerate().find_map(|(p, project)| {
+                    let r = project.rows.iter().position(|row| row.key == key)?;
+                    Some((g, p, r))
                 })
             })
+        };
+        for groups in [self.listed(), &self.groups] {
+            if let Some((g, p, r)) = find(groups) {
+                let project = &groups[g].projects[p];
+                let row = &project.rows[r];
+                let name = match &row.work {
+                    Some(item) => item.project_name.as_deref().unwrap_or_default(),
+                    None => &project.name,
+                };
+                let state = GroupKey::parse(&groups[g].key).unwrap_or(GroupKey::Done);
+                return Some((state, name, row));
+            }
+        }
+        self.work.iter().find_map(|item| {
+            let part = item.parts.iter().find(|part| part.row.key == key)?;
+            let name = item.project_name.as_deref().unwrap_or_default();
+            Some((part.key(), name, &part.row))
         })
     }
 
@@ -523,6 +579,7 @@ pub fn chat_group(shown: Option<GroupKey>, waiting: bool, running: bool) -> Grou
         // A turn that just began outruns the feed's next read.
         _ if waiting => GroupKey::NeedsYou,
         _ if running => GroupKey::Running,
+        Some(GroupKey::Review) => GroupKey::Review,
         _ => GroupKey::Done,
     }
 }
@@ -539,6 +596,8 @@ pub enum Act {
     },
     Merge,
     MarkDone,
+    /// Ready for Review, and looked at.
+    Reviewed,
     /// An approval that timed out: have the agent request it again, or let it go.
     AskAgain,
     LetGo,
@@ -550,7 +609,7 @@ impl Act {
     pub fn moves_to(&self) -> Option<GroupKey> {
         match self {
             Self::Answer { .. } | Self::AskAgain => Some(GroupKey::Running),
-            Self::Merge | Self::MarkDone => Some(GroupKey::Done),
+            Self::Merge | Self::MarkDone | Self::Reviewed => Some(GroupKey::Done),
             Self::LetGo | Self::Dismiss => None,
         }
     }
@@ -562,6 +621,7 @@ impl Act {
             Self::Answer { label, .. } => format!("{label}. Back to work"),
             Self::Merge => "Merging the pull request".into(),
             Self::MarkDone => "Marked done".into(),
+            Self::Reviewed => "Looks good".into(),
             Self::AskAgain => "Asking for the approval again".into(),
             Self::LetGo | Self::Dismiss => String::new(),
         }
@@ -693,12 +753,12 @@ impl Overlay {
         });
         self.folds.retain(|key, collapsed| {
             let held = feed
-                .groups
+                .listed()
                 .iter()
                 .find(|group| group.key == *key)
                 .map(|group| group.collapsed)
                 .or_else(|| {
-                    feed.groups.iter().find_map(|group| {
+                    feed.listed().iter().find_map(|group| {
                         group
                             .projects
                             .iter()
@@ -778,10 +838,30 @@ pub fn shown(
     overlay: &Overlay,
     order: Option<&HashMap<String, Vec<String>>>,
 ) -> Vec<ShownGroup> {
+    let mut groups = lay(feed.listed(), overlay, order);
+    // A gateway that does not list asks never has one Ready for Review.
+    groups.retain(|group| group.key != GroupKey::Review || feed.headline.is_some());
+    groups
+}
+
+/// Every chat in the feed on its own, whatever ask it serves, with the person's actions laid over it.
+pub fn shown_chats(feed: &Feed, overlay: &Overlay) -> Vec<Shown> {
+    lay(&feed.groups, overlay, None)
+        .into_iter()
+        .flat_map(|group| group.projects)
+        .flat_map(|project| project.rows)
+        .collect()
+}
+
+fn lay(
+    feed: &[Group],
+    overlay: &Overlay,
+    order: Option<&HashMap<String, Vec<String>>>,
+) -> Vec<ShownGroup> {
     let mut groups: Vec<ShownGroup> = GroupKey::ALL
         .into_iter()
         .map(|key| {
-            let group = feed.group(key);
+            let group = feed.iter().find(|group| group.key == key.id());
             ShownGroup {
                 key,
                 collapsed: overlay.collapsed(key.id(), group.is_some_and(|g| g.collapsed)),
@@ -790,7 +870,7 @@ pub fn shown(
         })
         .collect();
     let mut names: HashMap<(GroupKey, Option<String>), (String, String, bool)> = HashMap::new();
-    for group in &feed.groups {
+    for group in feed {
         let Some(from) = GroupKey::parse(&group.key) else {
             continue;
         };
@@ -804,7 +884,7 @@ pub fn shown(
     // Rows where the gateway has them first, then the rows an action moved: a moved row lands
     // after its new group's own rows.
     for moved in [false, true] {
-        for group in &feed.groups {
+        for group in feed {
             let Some(from) = GroupKey::parse(&group.key) else {
                 continue;
             };
@@ -970,10 +1050,13 @@ pub fn items(groups: &[ShownGroup]) -> Vec<Item> {
             continue;
         }
         for (p, project) in group.projects.iter().enumerate() {
-            items.push(Item::Project {
-                group: g,
-                project: p,
-            });
+            // A row that stands for an ask names its project itself.
+            if project.rows.iter().all(|shown| shown.row.work.is_none()) {
+                items.push(Item::Project {
+                    group: g,
+                    project: p,
+                });
+            }
             if !project.collapsed {
                 items.extend((0..project.rows.len()).map(|r| Item::Row {
                     group: g,
@@ -1029,6 +1112,8 @@ pub enum Primary {
     Review,
     Answer,
     AskAgain,
+    /// Ready for Review: "Looks good".
+    Reviewed,
     Dismiss,
     Open,
 }
@@ -1036,6 +1121,11 @@ pub enum Primary {
 pub fn primary(row: &Row) -> Primary {
     if row.dismissible {
         return Primary::Dismiss;
+    }
+    let reviewing = (row.work.as_ref()).is_some_and(|item| item.key() == GroupKey::Review);
+    let merges = (row.ask.as_ref()).is_some_and(|ask| ask.kind == AskKind::Merge);
+    if reviewing && !merges {
+        return Primary::Reviewed;
     }
     let Some(ask) = &row.ask else {
         return Primary::Open;
@@ -1182,7 +1272,7 @@ pub fn refusal(act: &Act, reason: &str) -> String {
     let what = match act {
         Act::Answer { .. } => "That answer didn't go through",
         Act::Merge => "The pull request didn't merge",
-        Act::MarkDone => "It couldn't be marked done",
+        Act::MarkDone | Act::Reviewed => "It couldn't be marked done",
         Act::AskAgain => "The approval wasn't asked for again",
         Act::LetGo | Act::Dismiss => "It couldn't be cleared",
     };
@@ -1359,7 +1449,7 @@ mod tests {
             "the row without a key is left out"
         );
         let (_, project, q1) = read.row("q1").unwrap();
-        assert_eq!(project.name, "No project");
+        assert_eq!(project, "No project");
         assert_eq!(q1.title, "Untitled chat");
         assert_eq!(ReadAttention::NAME, "home.attention");
         assert_eq!(

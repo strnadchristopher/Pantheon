@@ -33,10 +33,8 @@ impl Workspace {
     fn asks(&self) -> impl Iterator<Item = Shown> {
         self.home
             .attention
-            .groups()
+            .chats()
             .into_iter()
-            .flat_map(|group| group.projects)
-            .flat_map(|project| project.rows)
             .filter(|shown| shown.row.is_person_ask())
     }
 

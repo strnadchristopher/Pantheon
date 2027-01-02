@@ -37,6 +37,9 @@ _BRACKETED_SILENCE_MARKERS = tuple(
     sorted(m for m in LIVE_GATEWAY_SILENT_MARKERS if m.startswith("["))
 )
 
+_LEADING_MARKER = re.compile(
+    r"\A\s*(?:" + "|".join(re.escape(m) for m in _BRACKETED_SILENCE_MARKERS) + r")\s*[:\-\u2013\u2014]?\s*", re.IGNORECASE)
+
 # The persisted user-row kind of a self-injected MessageEvent(internal=True) turn; only these
 # machinery kinds may vanish on a bare silence marker.
 INTERNAL_NOTIFICATION_DISPLAY_KIND = "internal_notification"
@@ -165,6 +168,10 @@ def ends_with_partial_silence_marker(text: Any) -> bool:
     return bool(head.strip()) and is_partial_silence_marker(tail)
 
 
+def _opens_with_marker(text: str) -> bool:
+    return _LEADING_MARKER.match(text) is not None
+
+
 class SilenceMarkerStreamHold:
     """Delta gate for a live reply stream that may be, or end in, a silence marker.
 
@@ -174,12 +181,15 @@ class SilenceMarkerStreamHold:
     delivers, so a held line that never became a marker (``"NO problem"``) still arrives in full.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, asked: bool = True) -> None:
         self._buf = ""
         self._sent = 0
+        self._asked = asked
 
     def feed(self, delta: str) -> str:
         buf = self._buf = self._buf + delta
+        if _opens_with_marker(buf):
+            return ""  # the finished reply decides what of it is for a reader
         if is_partial_silence_marker(buf):
             return ""
         if ends_with_partial_silence_marker(buf):
@@ -187,8 +197,8 @@ class SilenceMarkerStreamHold:
         return self._release(len(buf))
 
     def finish(self) -> str:
-        if is_intentional_silence_response(self._buf):
-            return ""
+        if _opens_with_marker(self._buf) or is_intentional_silence_response(self._buf):
+            return readable_reply(self._buf, asked=self._asked)
         return self._release(len(strip_trailing_silence_marker(self._buf)))
 
     def _release(self, upto: int) -> str:
@@ -295,6 +305,31 @@ def is_autonomous_silence_response(response: Any) -> bool:
     )
 
 
+#: User rows a person wrote, or that stand for what they wrote. Any other kind is the runtime or an agent talking.
+_PERSON_DISPLAY_KINDS = frozenset({None, "", "skill_invocation", "steer"})
+
+
+def person_asked(display_kind: Any) -> bool:
+    """Whether the turn a user row of *display_kind* opened is one a person is waiting on."""
+    return display_kind in _PERSON_DISPLAY_KINDS
+
+
+def readable_reply(text: Any, *, asked: bool = True) -> Any:
+    """What a person may read of an assistant reply: never a silence marker.
+
+    A turn nobody *asked* for may open with the marker and add a note to itself ("[SILENT] Noted: ...");
+    that note is not for a reader either. On a turn a person is waiting on, the note is the answer.
+    ``""`` when nothing is left to read.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return text
+    if is_intentional_silence_response(text) or _is_damaged_silent_marker(text.strip()):
+        return ""
+    if not asked and is_autonomous_silence_response(text):
+        return ""
+    return _LEADING_MARKER.sub("", strip_trailing_silence_marker(text), count=1)
+
+
 def is_intentional_silence_agent_result(agent_result: dict | None, response: Any) -> bool:
     """Silence markers suppress delivery only for successful agent turns.
 
@@ -383,7 +418,8 @@ def silence_allowed(
     Marker recognition stays with the caller. Extra health restrictions apply only to the new
     room permission, preserving the established internal/unaddressed semantics.
     """
-    if is_machinery_display_kind(display_kind) or reply_expected is False:
+    # A hidden input (the main agent wording a finished request) is the runtime's own question.
+    if is_machinery_display_kind(display_kind) or display_kind == "hidden" or reply_expected is False:
         return True
     return (allow_silence is True and isinstance(agent_result, dict)
             and not any(agent_result.get(k) for k in ("failed", "partial", "interrupted", "error"))

@@ -2,7 +2,7 @@
 
 The notice tells the model it may answer with a bare ``[SILENT]``; the completion stays
 visible as its own status/timeline row, while the desktop never streams, delivers or
-repaints the marker. Human turns are unaffected: a marker there still reaches the user.
+repaints the marker.
 """
 
 import contextlib
@@ -81,7 +81,7 @@ def test_notice_turn_never_streams_a_bare_marker(monkeypatch):
 
     assert _run(["[SIL", "ENT]"], "async_delegation_complete") == ""
     assert _run(["Rerun ", "failed."], "async_delegation_complete") == "Rerun failed."
-    assert _run(["[SIL", "ENT]"], None) == "[SILENT]"  # human turn: streams as before
+    assert _run(["[SIL", "ENT]"], None) == ""  # nor on a person's own turn
 
 
 def test_silent_notice_reply_row_is_hidden_from_transcripts():

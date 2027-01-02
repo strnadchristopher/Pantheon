@@ -443,11 +443,26 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
             ctx.seal_streamed_reply = seal_streamed_reply
 
+        # A viewer never sees a silence marker being typed. What is held and turns out to be words
+        # arrives with the segment's end, or with message.complete, which carries the whole reply.
+        from gateway.response_filters import SilenceMarkerStreamHold, person_asked, readable_reply
+        asked = person_asked(getattr(ctx, "persist_user_display_kind", None))
+        hold = SilenceMarkerStreamHold(asked=asked) if local_viewer_route else None
+
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
-                nonlocal segment_has_deltas
+                nonlocal segment_has_deltas, hold
                 if not ctx._run_still_current():
                     return
+                if hold is not None and text is None:
+                    rest, hold = hold.finish(), SilenceMarkerStreamHold(asked=asked)
+                    if rest:
+                        self._publish_execution("message.delta", {"text": rest})
+                        segment_has_deltas = True
+                elif hold is not None and text:
+                    text = hold.feed(text)
+                    if not text:
+                        return
                 delivered = bool(delta_sinks)
                 if text is not None:
                     delivered = self._publish_execution("message.delta", {"text": text}) or delivered
@@ -475,6 +490,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 return
             unseen = False
             if local_viewer_route and str(text or "").strip():
+                text = readable_reply(text, asked=asked)
+                if not text:
+                    return
                 # Publish the in-process TUI's message.interim contract for both streamed and
                 # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
                 # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter

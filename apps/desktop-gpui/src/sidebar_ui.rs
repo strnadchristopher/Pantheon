@@ -12,7 +12,6 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     landing,
-    sidebar_groups::GoalState,
     sidebar_motion::{self, Placement},
 };
 use std::time::Instant;
@@ -552,39 +551,6 @@ impl Workspace {
                     })),
             )
             .into_any_element()
-    }
-
-    /// A goal inside In Progress: its name, how many chats sit under it and the one state those
-    /// chats add up to. A press folds it to this line.
-    pub(crate) fn goal_heading(
-        &self,
-        key: &str,
-        goal: &str,
-        state: GoalState,
-        count: usize,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let small = |text: String| {
-            div()
-                .flex_none()
-                .text_size(crate::theme::scaled(12.))
-                .child(text)
-        };
-        let tone = match state {
-            GoalState::Stalled => palette.ink,
-            GoalState::Working | GoalState::Waiting => palette.muted,
-        };
-        let name = row()
-            .gap(px(8.))
-            .child(
-                crate::ui::row_title(goal.to_owned())
-                    .text_size(crate::theme::scaled(13.))
-                    .font_weight(FontWeight::MEDIUM),
-            )
-            .child(small(state.label().to_owned()).text_color(tone))
-            .child(small(count.to_string()).text_color(palette.muted));
-        self.section_heading(key, goal, name, true, palette, cx)
     }
 
     /// A project section's name, and how many of its chats are unread.

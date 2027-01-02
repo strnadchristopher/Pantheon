@@ -294,12 +294,13 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
 
 
 def _is_silent_machinery_reply(agent, msg: dict) -> bool:
-    """A final assistant row that is only a silence marker, answering a background-completion turn."""
+    """A final assistant row that only says it has nothing to say, on a turn no person is waiting on."""
     if msg.get("role") != "assistant" or msg.get("tool_calls") or msg.get("display_kind"):
         return False
-    from gateway.response_filters import is_intentional_silence_response, is_machinery_display_kind
-    return (is_machinery_display_kind(getattr(agent, "_turn_display_kind", None))
-            and is_intentional_silence_response(msg.get("content")))
+    from gateway.response_filters import person_asked, readable_reply
+    content = msg.get("content")
+    return (not person_asked(getattr(agent, "_turn_display_kind", None)) and isinstance(content, str)
+            and bool(content.strip()) and not readable_reply(content, asked=False))
 
 
 def _db_flush_collect(agent, messages: list[dict], conversation_history: Optional[list[dict]],

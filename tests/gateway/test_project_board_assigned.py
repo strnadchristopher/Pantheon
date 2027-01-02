@@ -42,6 +42,18 @@ def test_a_progress_report_leaves_assigned_work_in_progress(env):
     run(go(), env)
 
 
+def test_a_result_nobody_called_complete_stops_being_in_progress(env, monkeypatch):
+    """Neither its agent nor its manager said more: the person sees what it ended on instead of a card stuck for days."""
+    async def go():
+        pid, sid = await assigned(env)
+        turn(env, sid, 'Publish the release', 'Everything is published.')
+        assert (await card_of(env, pid))['status'] == 'running'
+        monkeypatch.setattr(asks, 'HOLD', 0)
+        card = await card_of(env, pid)
+        assert (card['status'], card['detail']) == ('done', 'Everything is published.')
+    run(go(), env)
+
+
 def test_the_card_and_its_attention_row_carry_the_stored_goal(env, monkeypatch):
     monkeypatch.setattr('gateway.session_home_attention.host_owner_subject', lambda: env['owner'].actor.subject)
 

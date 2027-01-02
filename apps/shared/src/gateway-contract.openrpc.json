@@ -7171,6 +7171,11 @@
             "default": "",
             "title": "If None Match",
             "type": "string"
+          },
+          "work": {
+            "default": false,
+            "title": "Work",
+            "type": "boolean"
           }
         },
         "title": "AttentionParams",
@@ -7305,6 +7310,33 @@
             "title": "Groups",
             "type": "array"
           },
+          "work": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WorkItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Work"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Headline"
+          },
           "not_modified": {
             "default": false,
             "title": "Not Modified",
@@ -7346,6 +7378,51 @@
           "label"
         ],
         "title": "AttentionReview",
+        "type": "object"
+      },
+      "AttentionReviewParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 120,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "AttentionReviewParams",
+        "type": "object"
+      },
+      "AttentionReviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reviewed"
+        ],
+        "title": "AttentionReviewResult",
         "type": "object"
       },
       "AttentionRow": {
@@ -14090,11 +14167,109 @@
         "title": "CatalogTier",
         "type": "string"
       },
+      "Change": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "new",
+              "better",
+              "fix"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "where": {
+            "title": "Where",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          },
+          "how": {
+            "title": "How",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "day",
+          "label",
+          "title",
+          "kind",
+          "where",
+          "what",
+          "how"
+        ],
+        "title": "Change",
+        "type": "object"
+      },
       "ChangeSignalPayload": {
         "additionalProperties": true,
         "description": "``change_watcher._CHANGE_WATCHES`` payload fn \u2014 ``{}`` for every watch except pet/groups/sessions/projects.",
         "properties": {},
         "title": "ChangeSignalPayload",
+        "type": "object"
+      },
+      "ChangesListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ChangesListParams",
+        "type": "object"
+      },
+      "ChangesListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "title": "Pending",
+            "type": "array"
+          }
+        },
+        "required": [
+          "changes",
+          "pending"
+        ],
+        "title": "ChangesListResult",
         "type": "object"
       },
       "ClarifyLockParams": {
@@ -20033,6 +20208,155 @@
         "title": "CronSubmitResult",
         "type": "object"
       },
+      "DailyAsk": {
+        "additionalProperties": false,
+        "description": "One thing the person asked for that finished that day, with its threads.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked"
+          },
+          "asked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked At"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "new",
+                  "better",
+                  "fix",
+                  "answer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "line": {
+            "title": "Line",
+            "type": "string"
+          },
+          "how": {
+            "title": "How",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "review",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResult"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "asked",
+          "asked_at",
+          "kind",
+          "line",
+          "how",
+          "state",
+          "results"
+        ],
+        "title": "DailyAsk",
+        "type": "object"
+      },
+      "DailyOpenAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked"
+          },
+          "asked_at": {
+            "title": "Asked At",
+            "type": "number"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Name"
+          }
+        },
+        "required": [
+          "title",
+          "asked",
+          "asked_at",
+          "session_id",
+          "project_id",
+          "project_name"
+        ],
+        "title": "DailyOpenAsk",
+        "type": "object"
+      },
       "DailyResult": {
         "additionalProperties": false,
         "properties": {
@@ -20106,6 +20430,45 @@
             },
             "title": "Projects",
             "type": "array"
+          },
+          "open": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DailyOpenAsk"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open"
+          },
+          "asked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Asked"
+          },
+          "shipped": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shipped"
           }
         },
         "required": [
@@ -20143,6 +20506,21 @@
             },
             "title": "Results",
             "type": "array"
+          },
+          "asks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DailyAsk"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Asks"
           }
         },
         "required": [
@@ -40865,6 +41243,46 @@
         "title": "ProviderUsageWindow",
         "type": "object"
       },
+      "PushActivityParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "environment": {
+            "enum": [
+              "sandbox",
+              "production"
+            ],
+            "title": "Environment",
+            "type": "string"
+          },
+          "ended": {
+            "default": false,
+            "title": "Ended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "token",
+          "environment"
+        ],
+        "title": "PushActivityParams",
+        "type": "object"
+      },
       "PushRegisterParams": {
         "additionalProperties": false,
         "properties": {
@@ -41626,6 +42044,11 @@
             ],
             "default": null,
             "title": "Before"
+          },
+          "work": {
+            "default": false,
+            "title": "Work",
+            "type": "boolean"
           }
         },
         "title": "ResultsDaysParams",
@@ -58722,6 +59145,239 @@
         "title": "WakeStopResult",
         "type": "object"
       },
+      "WorkDelivered": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "artifact",
+              "pr"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 1024,
+            "title": "Target",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "title": "Label",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "label",
+          "session_id"
+        ],
+        "title": "WorkDelivered",
+        "type": "object"
+      },
+      "WorkItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "title": "Title",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Name"
+          },
+          "state": {
+            "enum": [
+              "needs_you",
+              "running",
+              "review",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "line": {
+            "maxLength": 4000,
+            "title": "Line",
+            "type": "string"
+          },
+          "line_kind": {
+            "enum": [
+              "status",
+              "ask",
+              "action",
+              "thinking",
+              "stalled",
+              "summary"
+            ],
+            "title": "Line Kind",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          },
+          "lead": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lead"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked"
+          },
+          "asked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked At"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/WorkPart"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "new",
+                  "better",
+                  "fix",
+                  "answer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "how": {
+            "title": "How",
+            "type": "string"
+          },
+          "delivered": {
+            "items": {
+              "$ref": "#/components/schemas/WorkDelivered"
+            },
+            "maxItems": 8,
+            "title": "Delivered",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "project_id",
+          "project_name",
+          "state",
+          "line",
+          "line_kind",
+          "since",
+          "lead",
+          "session_id",
+          "asked",
+          "asked_at",
+          "parts",
+          "kind",
+          "how",
+          "delivered"
+        ],
+        "title": "WorkItem",
+        "type": "object"
+      },
+      "WorkPart": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "needs_you",
+              "running",
+              "review",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "row": {
+            "$ref": "#/components/schemas/AttentionRow"
+          }
+        },
+        "required": [
+          "state",
+          "row"
+        ],
+        "title": "WorkPart",
+        "type": "object"
+      },
       "WorkerAdoption": {
         "additionalProperties": true,
         "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``.",
@@ -59199,6 +59855,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BotRelayDeliverResult"
+        }
+      }
+    },
+    {
+      "name": "changes.list",
+      "summary": "Everything that changed for the person in Pantheon, and what the next update brings.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ChangesListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ChangesListResult"
         }
       }
     },
@@ -59703,6 +60377,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/AttentionFoldResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.review",
+      "summary": "Move finished work from Ready for Review to Done; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionReviewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionReviewResult"
         }
       }
     },
@@ -60279,6 +60971,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalSubmitResult"
+        }
+      }
+    },
+    {
+      "name": "push.activity",
+      "summary": "Keep this iPhone's Live Activity of all work up to date through Apple push, also while the app is closed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PushActivityParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PushRegisterResult"
         }
       }
     },

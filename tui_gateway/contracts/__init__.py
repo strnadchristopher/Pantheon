@@ -6,6 +6,7 @@ from . import (
     artifacts,
     billing_delegation_pets,
     common,
+    changes,
     cleanup,
     compute,
     config_control,

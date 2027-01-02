@@ -1255,6 +1255,24 @@ class Fixture:
             "day": "2026-01-02", "label": "Yesterday", "summary": "Finished the synthetic checks.", "pending": False,
             "projects": [{"id": None, "name": "Other", "results": results}]}] if results else []}
 
+    def changes_list(self):
+        """Invented changes, as gateway/changes.py answers them."""
+        def change(day, label, kind, title, what, how="", where="Everywhere"):
+            return {"id": f"{day}-{len(title)}", "day": day, "label": label, "kind": kind, "title": title, "what": what,
+                    "how": how, "where": where}
+        older = [change(f"2025-12-{day}", f"December {day}", "better", f"Lists open faster, part {day}",
+                        "Long lists show their first rows at once.") for day in range(30, 20, -1)]
+        return {"pending": [change("2026-01-03", "Today", "new", "Trail maps work offline",
+                                   "Save a map and it opens without a signal.", "Open a map and press Save offline.")],
+                "changes": [
+                    change("2026-01-02", "Yesterday", "new", "Group a photo album by place",
+                           "An album can show its photos by where they were taken.", "Open an album and choose By place."),
+                    change("2026-01-02", "Yesterday", "better", "Search finds photo captions",
+                           "Search looks at what you wrote under a photo."),
+                    change("2026-01-02", "Yesterday", "fix", "The camera no longer stays on",
+                           "Leaving the camera screen turns the camera off.", where="iPhone"),
+                    *older]}
+
     def request(self, method, p):
         self.composer_log(method, p)
         if self.active_chats:
@@ -1289,7 +1307,7 @@ class Fixture:
                         "native-live-voice-accounts-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
-        plain = {"fork.subscriptions": self.subscription_summary, "results.days": self.results_days,
+        plain = {"fork.subscriptions": self.subscription_summary, "results.days": self.results_days, "changes.list": self.changes_list,
                  "model.options": self.composer_catalog}.get(method)
         if plain:
             return plain()
@@ -1899,7 +1917,7 @@ def main():
         return
     connected(fixture.instance, fixture.revive.screen.origin if fixture.revive.screen
               else os.environ.get("PARITY_BACKEND_UPDATE_ORIGIN"))
-    features = []
+    features = ["changes"]
     if fixture.active_chats:
         features.extend(("active_chats", "session_latest"))
     elif fixture.sidebar_groups:

@@ -490,6 +490,8 @@ class AuthorityConnection:
         handlers.update(routine_handlers(self))
         from gateway.phone_push import handlers as phone_push_handlers
         handlers.update(phone_push_handlers(self))
+        from gateway.work_activity import handlers as activity_handlers
+        handlers.update(activity_handlers(self))
         from gateway.notifications import handlers as notification_handlers
         handlers.update(notification_handlers(self))
         from tui_gateway.voice_default import handlers as voice_default_handlers
@@ -533,6 +535,8 @@ class AuthorityConnection:
         handlers.update(compute_handlers(self))
         from gateway.daily_results import handlers as result_handlers
         handlers.update(result_handlers(self))
+        from gateway.changes import handlers as change_handlers
+        handlers.update(change_handlers(self))
         from gateway.artifacts import handlers as artifact_handlers
         handlers.update(artifact_handlers(self))
         from gateway.session_suggest import handlers as suggest_handlers

@@ -133,7 +133,7 @@ pub(super) fn small(text: impl Into<SharedString>, palette: Palette) -> Div {
 
 /// As much of `text` as a card has room for, cut between words. GPUI's own ellipsis drops the font
 /// from text it measured narrower first, and its line clamp cuts through a letter.
-pub(super) fn brief(text: &str, limit: usize) -> String {
+pub(crate) fn brief(text: &str, limit: usize) -> String {
     let Some((end, _)) = text.char_indices().nth(limit) else {
         return text.to_owned();
     };
