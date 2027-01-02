@@ -249,6 +249,7 @@ impl Tile {
             .as_mut()
             .filter(|s| s.enabled && s.turn.steered)
         {
+            state.turn.split_row = Some(id);
             state
                 .steered
                 .insert(id, (state.turn.before_steer.clone(), text.to_owned()));
@@ -490,11 +491,23 @@ impl Tile {
         }
     }
 
-    /// A main-chat message, from any device, joined the running turn.
-    pub(super) fn follow_main_steer(&mut self) {
+    /// A main-chat message, from any device, joined the running turn. True when the turn ended without reading
+    /// it: the reply already split between the two chats has to be read again.
+    pub(super) fn follow_main_steer(&mut self) -> bool {
         if self.pending.iter().any(|row| row.steers_main()) {
             self.main_steer(View::Main);
         }
+        let Some(state) = self.conclave.as_mut().filter(|s| s.enabled) else {
+            return false;
+        };
+        if !state.turn.handed_back(&self.pending) {
+            return false;
+        }
+        if let Some(id) = state.turn.split_row.take() {
+            state.steered.remove(&id);
+        }
+        self.transcript_etag = None;
+        true
     }
 
     pub(super) fn record_home_tool(

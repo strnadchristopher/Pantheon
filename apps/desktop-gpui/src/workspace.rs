@@ -1621,7 +1621,9 @@ The quick brown fox jumps over the lazy dog.
                 }
                 if let Ok(pending) = serde_json::from_value(event.payload["pending"].clone()) {
                     tile.pending = pending;
-                    tile.follow_main_steer();
+                    if tile.follow_main_steer() {
+                        self.resume(key, cx);
+                    }
                 }
             }
             "tool.generating" | "tool.start" => {

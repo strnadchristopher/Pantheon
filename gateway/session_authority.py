@@ -87,9 +87,8 @@ class LiveSession:
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     join_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # a person's send, admitted until joined; outer to mutation_lock
     steer_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one queued row handed to the turn; inner to join_lock
-    # Held by the FIFO claim and by compress across its summarization (which runs outside
-    # ``mutation_lock``, so admissions are not parked behind an LLM call): no turn is claimed
-    # under a compression that is still preparing its replacement transcript.
+    # Held by the FIFO claim and by compress while it summarizes outside ``mutation_lock`` (admissions are not
+    # parked behind an LLM call): no turn is claimed under a compression still preparing its transcript.
     claim_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted
     # after its transaction read the FIFO would otherwise be stranded by a drain that exits idle.
