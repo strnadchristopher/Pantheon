@@ -168,10 +168,11 @@ async def _pictures(row):
         raise AuthorityRefusal('steer_unavailable', field='admission_id', detail='a picture could not be read') from exc
 
 
-def _deliver(authority, session_id, generation, agent, row, images, person):
+def _deliver(authority, session_id, generation, agent, row, images):
     """Hand the committed text and pictures to the claim's agent; the caller holds the stream lock. False once
-    the claim stopped executing (its settlement then decides the row) or its agent refused them. A *person*'s
-    message also moves the turn's foreground terminal command to the background, so it is read now."""
+    the claim stopped executing (its settlement then decides the row) or its agent refused them. The turn's
+    foreground terminal command moves to the background, so the words are read now: a person's, or those a coordinator
+    passes on (``send_or_steer``)."""
     admission_id, text, voice = row['admission_id'], row['payload']['text'], _voice(row)
     entry = authority.steer_transfers.get(session_id)
     if (entry is None or entry[0] != generation or admission_id not in entry[1]
@@ -183,13 +184,13 @@ def _deliver(authority, session_id, generation, agent, row, images, person):
         extra = {**({'voice': voice} if voice else {}), **({'images': images} if images else {})}
         entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id, submission_id=row['request_id'], **extra) if ticketed
                                       else agent.steer(text, **extra))
-        if person and entry[1][admission_id]:
+        if entry[1][admission_id]:
             yield_foreground(agent)
     return entry[1][admission_id]
 
 
 def yield_foreground(agent):
-    """A person's message reached *agent*'s turn: a terminal command it waits on continues in the background."""
+    """A message reached *agent*'s turn: a terminal command it waits on continues in the background."""
     if callable(release := getattr(agent, 'yield_foreground_commands', None)):
         release()
 
@@ -242,10 +243,10 @@ async def _room_for(authority, ref, generation, images):
         raise AuthorityRefusal('steer_unavailable', field='admission_id', detail='the running turn holds too many pictures')
 
 
-def steer_own(connection, ref, admission_id, generation=None, *, person):
+def steer_own(connection, ref, admission_id, generation=None):
     """Hand over the row a send just admitted. Its sender asked for exactly this, so the launch-source rule
     for other producers' rows does not apply."""
-    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True, person=person, only=generation)
+    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True, only=generation)
 
 
 def steer_when_adopted(connection, ref, admission_id, generation, *, person):
@@ -275,7 +276,7 @@ def steer_when_adopted(connection, ref, admission_id, generation, *, person):
                 key, by_person = ids[0]
                 try:
                     if not (by_person and await _behind_missed(authority, session_id, key, generation)):
-                        await steer_own(connection, ref, key, generation, person=by_person)
+                        await steer_own(connection, ref, key, generation)
                 except AuthorityRefusal:
                     if by_person:
                         _miss(authority, session_id, key)
@@ -317,7 +318,7 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
             steer_when_adopted(connection, ref, admission_id, running, person=person)  # behind the ones sent before it
         else:
             try:
-                await steer_own(connection, ref, admission_id, generation, person=person)
+                await steer_own(connection, ref, admission_id, generation)
             except AuthorityRefusal:
                 steer_when_adopted(connection, ref, admission_id, running, person=person)
                 if person and (ref.session_id, running) not in authority.__dict__.get('steers_awaiting_agent', {}):
@@ -352,15 +353,15 @@ def sent_status(row):
     return 'queued' if steer_replayed(row) else row.status
 
 
-async def steer_queued(connection, ref, params, *, own=False, person=True, only=None):
+async def steer_queued(connection, ref, params, *, own=False, only=None):
     """``prompt.steer_queued``: hand a queued row to the running turn (*only*: that generation, or it stays queued).
     One at a time per chat, so two never both take the turn's last room for pictures."""
     live = connection.authority.sessions.get(ref.session_id)
     async with live.steer_lock if live is not None else contextlib.nullcontext():
-        return await _steer_queued(connection, ref, params, own=own, person=person, only=only)
+        return await _steer_queued(connection, ref, params, own=own, only=only)
 
 
-async def _steer_queued(connection, ref, params, *, own, person, only):
+async def _steer_queued(connection, ref, params, *, own, only):
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
@@ -371,7 +372,7 @@ async def _steer_queued(connection, ref, params, *, own, person, only):
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver(authority, ref.session_id, row['generation'], agent, row, images, person)
+                    _deliver(authority, ref.session_id, row['generation'], agent, row, images)
             authority._publish_pending(ref)  # the failed first try may not have told any client it joined
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
@@ -407,7 +408,7 @@ async def _steer_queued(connection, ref, params, *, own, person, only):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver(authority, session_id, generation, agent, row, images, person)
+            delivered = _deliver(authority, session_id, generation, agent, row, images)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,
