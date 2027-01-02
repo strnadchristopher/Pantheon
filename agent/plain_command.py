@@ -11,7 +11,12 @@ _SPLIT = frozenset({'&&', '||', ';', '|', '&', '|&', ';;', '(', ')', '{', '}', '
 _WRAPPERS = frozenset({'sudo', 'env', 'nohup', 'time', 'nice', 'ionice', 'exec', 'command', 'stdbuf', 'setsid', 'doas',
                        'builtin', 'then', 'do', 'else', 'if', 'while', 'until', '!', 'uvx', 'npx', 'pnpx'})
 _QUIET = frozenset({'cd', 'export', 'set', 'echo', 'printf', 'true', 'false', 'source', '.', 'pwd', 'exit', 'test', '[', '[[',
-                    'mkdir', 'touch', 'umask', 'unset', 'local', 'trap', 'wait', 'fi', 'done', 'for', 'tee', 'date', 'return'})
+                    'mkdir', 'touch', 'umask', 'unset', 'local', 'trap', 'wait', 'fi', 'done', 'for', 'tee', 'date', 'return',
+                    'break', 'continue', 'case', 'esac', 'read', 'type', 'eval', 'shift', 'ulimit', 'mktemp', 'dirname',
+                    'basename', 'readlink', 'realpath', 'seq', 'tr', 'nl', 'xargs', 'base64', 'sha256sum', 'md5sum', 'cmp',
+                    'comm', 'paste', 'column', 'nproc', 'chmod', 'chown', 'ln', 'kill', 'pkill', 'last', 'tput'})
+#: The options of a wrapper that take the next word as their value.
+_WRAPPER_VALUES = {'env': {'-u', '-C', '-S'}, 'nice': {'-n'}, 'ionice': {'-c', '-n', '-p'}, 'sudo': {'-u', '-g'}}
 _READ = frozenset({'cat', 'head', 'tail', 'less', 'bat', 'sed', 'awk', 'jq', 'wc', 'sort', 'uniq', 'cut', 'diff', 'stat',
                    'file', 'strings', 'xxd'})
 _LOOK = frozenset({'ls', 'find', 'fd', 'grep', 'rg', 'ag', 'tree', 'du', 'df', 'which', 'locate'})
@@ -46,7 +51,7 @@ def _words(argv):
 
 def _named(argv, verb, otherwise):
     """*verb* with the one or two things *argv* names, else with *otherwise*."""
-    things = [word for word in _words(argv) if not re.search(r'[$*{}<>()`]', word)]
+    things = [word for word in _words(argv) if not re.search(r'[$*{}<>()`=]|[0-9a-f]{20}', word)]
     if not things:
         return f'{verb} {otherwise}'
     if len(things) > 2:
@@ -67,8 +72,11 @@ def _ssh(argv):
 
 def _one(argv):
     """``(weight, words)`` of one command, or ``None`` when it says nothing about the work."""
+    values = ()
     while argv and (_ASSIGN.match(argv[0]) or argv[0] in _WRAPPERS or (argv[0].startswith('-') and len(argv) > 1)):
-        argv = argv[1:]
+        if argv[0] in _WRAPPERS:
+            values = _WRAPPER_VALUES.get(argv[0], ())
+        argv = argv[2 if argv[0] in values else 1:]
     if argv and argv[0] == 'timeout':
         rest = [index for index, word in enumerate(argv) if index and not word.startswith('-')]
         argv = argv[rest[1]:] if len(rest) > 1 else []
@@ -79,7 +87,7 @@ def _one(argv):
     verb = words[0] if words else ''
     if program in _QUIET:
         return None
-    if program == 'ssh':
+    if program in {'ssh', 'hostsh'}:
         return _ssh(argv)
     if program == 'uv' and verb in {'run', 'pip'}:
         return _one(rest[rest.index(verb) + 1:] if verb == 'run' else ['pip', *rest[rest.index(verb) + 1:]])
@@ -96,7 +104,7 @@ def _one(argv):
         saves = program != 'curl' or any(re.fullmatch(r'-[a-zA-Z]*[oO]|--output|--remote-name', word) for word in rest)
         if '/dev/null' in rest or program == 'wget' and re.search(r'(?:^| )-\w*O ?-(?: |$)|--spider', ' '.join(rest)) or not saves:
             return _WEIGHT['check'], 'Checking a web address'
-        return _WEIGHT['download'], _named([address] if address else [], 'Downloading', 'files')
+        return _WEIGHT['download'], _named([address.split('?')[0]] if address else [], 'Downloading', 'files')
     if program in {'tar', 'unzip', '7z', '7za', 'unrar', 'gunzip', 'unzstd', 'bsdtar'}:
         return _WEIGHT['unpack'], 'Unpacking files' if program != 'tar' or re.search(r'-?\w*x', verb or ' '.join(rest)) else 'Packing files'
     if program in {'cp', 'rsync', 'scp', 'mv', 'dd', 'rclone'}:
@@ -128,14 +136,14 @@ def _one(argv):
     if program in _READ:
         files = [word for word in words if re.search(r'\.\w{1,8}$', word) and not re.search(r'[\s;{}$*|]', word)]
         return _WEIGHT['read'], _named(files, 'Reading', 'files')
-    script = next((word for word in words if re.search(r'\.\w{1,4}$', word)), '') if _INTERPRETERS.match(program) else ''
+    script = next((word for word in words if re.search(r'\.\w{1,4}$', word) and '$' not in word), '') if _INTERPRETERS.match(program) else ''
     if _INTERPRETERS.match(program):
         if _TESTS.search(_name(script)):
             return _WEIGHT['test'], 'Running tests'
         if '-c' in rest and program in {'bash', 'sh', 'zsh'} and rest.index('-c') + 1 < len(rest):
             return _strongest(rest[rest.index('-c') + 1])
         return _WEIGHT['run'], f'Running {_name(script)}' if script else 'Running a script'
-    if re.fullmatch(r'[\w.+-]{2,40}', program):
+    if re.fullmatch(r'[a-z][\w.+-]{1,30}', program) and not re.fullmatch(r'[0-9a-f]{7,}', program):
         return _WEIGHT['run'], f'Running {program}'
     return None
 
