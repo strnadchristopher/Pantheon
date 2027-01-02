@@ -151,6 +151,7 @@ class MCPServerTask:
         self._inflight_tasks: set = set()
         self._teardown_reasons: dict = {}
         self._reconnecting: bool = False
+        self._discover_ends_server: bool = False
         self._suspect_reason: Optional[str] = None
         self._teardown_race: bool = False
         self._permanent_grace_used: bool = False
@@ -1022,7 +1023,7 @@ class MCPServerTask:
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
 
         mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
-        if mode in ("legacy", "handshake"):
+        if mode in ("legacy", "handshake") or self._discover_ends_server:
             return await call("initialize")
         if mode not in ("auto", "stateless", "modern", "2026-07-28"):
             logger.warning("MCP server '%s': unknown protocol=%r — treating as 'auto'", self.name, mode)
@@ -1038,6 +1039,9 @@ class MCPServerTask:
                 return await call("initialize")
             except Exception as fallback_exc:
                 if isinstance(fallback_exc, asyncio.TimeoutError) or not _handshake_answered_with_unsupported_version(fallback_exc):
+                    # Some older servers exit on any request before ``initialize``, so the fallback
+                    # above meets a closed pipe. The next attempt starts a new one and opens with it.
+                    self._discover_ends_server = not isinstance(fallback_exc, asyncio.TimeoutError)
                     raise
                 logger.info("MCP server '%s': completing handshake at %s", self.name, LATEST_HANDSHAKE_VERSION)
                 return await asyncio.wait_for(self._complete_handshake_at_offered_version(session), timeout=connect_timeout)

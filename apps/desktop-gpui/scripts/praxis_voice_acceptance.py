@@ -399,6 +399,13 @@ def conversation_continuity(window, out, log):
                content="A chat task is running.")
     window.state(running=True)
     require(len(records("agent_interrupt")) == 1, "voice cancelled work it did not own")
+    # A request said while a typed turn runs joins that turn instead of being refused.
+    aired()
+    submits = len(records("submit"))
+    say("join-typed", "Is the heating on?")
+    window.wait(lambda f: ["user", "Is the heating on?"] in f["state"]["messages"],
+                "a request said during a typed turn did not join it")
+    require(len(records("submit")) == submits, "a request said during a typed turn started a second one")
     require(all("Ignore the actual transcript" not in row.get("text", "") for row in records("submit")),
             "untrusted delegation instruction reached the agent")
     window.click("voice-end")

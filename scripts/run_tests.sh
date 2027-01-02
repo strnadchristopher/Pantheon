@@ -37,6 +37,32 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# ── A wide run on a small computer goes to a build machine ──────────────────
+# Noah's six cores also run the gateway: a full suite there made every answer wait. The lane asks the
+# compute scheduler, which keeps work off a computer somebody is using or playing on. PANTHEON_TESTS_HERE=1
+# runs here; so does a lane that finds no machine (exit 2).
+_wide_run() {
+  local arg paths=0
+  for arg in "$@"; do
+    case "$arg" in *[\ ,]*) return 1 ;; esac  # a lane step is a list of plain words
+  done
+  for arg in "$@"; do
+    case "$arg" in
+      --) break ;;
+      -*) ;;
+      *) if [ -d "$arg" ]; then return 0; elif [ -f "$arg" ]; then paths=$((paths + 1)); fi ;;
+    esac
+  done
+  [ "$paths" -eq 0 ] || [ "$paths" -gt 12 ]
+}
+if [ -z "${PANTHEON_TESTS_HERE:-}${CI:-}" ] && [ "$(nproc 2>/dev/null || echo 99)" -lt 8 ] \
+    && [ -f "$HOME/.hermes/plugin-data/compute-scheduler/queue.db" ] && _wide_run "$@"; then
+  rc=0
+  LANE_WAIT="${LANE_WAIT:-60}" "$REPO_ROOT/apps/desktop-gpui/scripts/lane" pytest "$@" || rc=$?
+  [ "$rc" = 2 ] || exit "$rc"
+  echo "run_tests.sh: no build machine is free; running here" >&2
+fi
+
 # ── Locate python ───────────────────────────────────────────────────────────
 # The suite runs under the checkout's isolated test environment (pm.testenv),
 # and only there: unless the inherited environment is current for this
