@@ -49,7 +49,7 @@ Read the nearest `AGENTS.md` before editing.
 
 Changes target `beta`, the test channel, through a pull request. Beta publishes after the merge, so a beta PR needs only a quick check, and the author gets it back in minutes. `main` is the gated stable channel: `fork-release.yml` will not publish it without the full Python suite, `cargo test`, the builds and the install rehearsals.
 
-**Your work isn't done until its pull request is merged into `beta` and your worktree is removed.** If it should wait, park it with a reason: `git config branch.<name>.parked "<reason>"`. Delete nothing unmerged unless the project manager or main agent decides. `scripts/merge_sweep.py` lists stragglers.
+**Work is done when its PR is merged into `beta` and your worktree removed**, or parked: `git config branch.<name>.parked "<reason>"`. Only the project manager or main agent may OK deleting unmerged work.
 
 Before a pull request, run `scripts/quick-check` and nothing heavier unless the user asks. It checks only what the diff touches. `lane verify`, `scripts/run_tests.sh` and the UI journeys belong to promotion into `main`, through `scripts/promote-check`.
 Diagnostics and their fixes live in [code health rules](scripts/code_health/config.py).

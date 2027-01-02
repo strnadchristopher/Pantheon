@@ -29,7 +29,8 @@ TITLES = {'error': 'Could not check', 'pr': 'Open PRs gone quiet', 'branch': 'Wo
 
 
 def run(argv, cwd, timeout=120):
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors='replace', timeout=timeout, check=False)
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                          timeout=timeout, check=False)
 
 
 class Repo:
@@ -100,11 +101,11 @@ def active_work(home, now):
         return '', cwds, branches
     running = set()
     if (home / 'projects.db').exists():
-        db = sqlite3.connect(f'file:{home / "projects.db"}?mode=ro', uri=True, timeout=20)
+        db = sqlite3.connect(f'file:{home / "projects.db"}?mode=ro', uri=True, timeout=20)  # health: allow HX015 -- read-only, short-lived standalone process
         running = {row[0] for row in db.execute(
             "SELECT session_id FROM project_cards WHERE status IN ('running','triage') AND dismissed_at IS NULL")}
         db.close()
-    db = sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True, timeout=20)
+    db = sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True, timeout=20)  # health: allow HX015 -- read-only, short-lived standalone process
     since = now - WORK_IDLE_H * 3600
     for sid, cwd, branch, last in db.execute('SELECT id, cwd, git_branch, last_activity_at FROM sessions'):
         if sid not in running and float(last or 0) < since:
@@ -134,63 +135,83 @@ def process_cwds():
     return found
 
 
-def sweep(repo, home, gh_repo, now):
-    """``[(category, key, line)]``; the key identifies the finding from one run to the next."""
-    findings = []
+def read_prs(repo, gh_repo):
+    """``(latest PR by branch, merged heads by branch, branches with an open PR, findings)``."""
     try:
-        prs = pull_requests(repo, gh_repo)
+        prs, findings = pull_requests(repo, gh_repo), []
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        prs = []
-        findings.append(('error', 'gh', f'pull requests ({exc})'))
-    merged, latest, open_heads = {}, {}, set()
+        prs, findings = [], [('error', 'gh', f'pull requests ({exc})')]
+    latest, merged, open_heads = {}, {}, set()
     for pr in sorted(prs, key=lambda pr: pr['number']):
         latest[pr['headRefName']] = pr
         if pr['state'] == 'MERGED' and pr['baseRefName'] in BASES:
             merged.setdefault(pr['headRefName'], []).append(pr['headRefOid'])
         if pr['state'] == 'OPEN':
             open_heads.add(pr['headRefName'])
-    parked = repo.parked()
-    text, cwds, branches = active_work(home, now)
-    live = cwds | process_cwds()
-    trees = repo.worktrees()
-    main = trees[0]['path'] if trees else ''
-    covered, busy = set(), set()
+    return latest, merged, open_heads, findings
 
-    for tree in trees:
+
+class Use:
+    """What says a worktree is being worked in: processes and recent threads."""
+
+    def __init__(self, home, main, now):
+        self.text, cwds, self.branches = active_work(home, now)
+        self.cwds, self.main, self.now = cwds | process_cwds(), main, now
+
+    def holds(self, tree):
         path, branch = tree['path'], tree['branch']
-        name = f'{path.replace(str(Path.home()), "~")} [{branch or "detached"}]'
-        lock = tree['locked']
+        if held_by_a_process(tree['locked']) or (branch and branch not in BASES and branch in self.branches):
+            return True
+        # The main folder's path prefixes most commands, so only its own files say whether it is in use.
+        if path == self.main:
+            return False
+        return (any(cwd == path or cwd.startswith(path + '/') for cwd in self.cwds)
+                or bool(re.search(re.escape(path) + r'(?![\w.-])', self.text)))
+
+
+def check_tree(repo, tree, use, merged):
+    """``(state, detail)``: busy, error, dirty, clear or nothing to say."""
+    path = tree['path']
+    if use.holds(tree):
+        return 'busy', ''
+    if tree['missing']:
+        return 'clear', ': folder is gone'
+    status = repo.git('--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', cwd=path)
+    if status.returncode:
+        return 'error', ': git status failed'
+    changed = [entry[3:] for entry in status.stdout.split('\0') if entry]
+    if use.now - repo.touched(path, changed) < WORK_IDLE_H * 3600:
+        return 'busy', ''
+    done = repo.in_base(tree['head'], tree['branch'], merged)
+    unpushed = 0 if done else int(repo.out('rev-list', '--count', tree['head'], '--not', '--remotes') or 0)
+    what = [f'{len(changed)} uncommitted'] if changed else []
+    what += [f'{unpushed} unpushed'] if unpushed else []
+    if what:
+        return 'dirty', f': {", ".join(what)}'
+    return ('clear', '') if done and path != use.main else ('', '')
+
+
+def check_trees(repo, use, trees, parked, merged):
+    """``(findings, branches already spoken for, branches in use)``."""
+    findings, covered, busy = [], set(), set()
+    for tree in trees:
+        branch, lock = tree['branch'], tree['locked']
         if branch in parked or (lock is not None and not lock.startswith('hermes ')):
             covered.add(branch)
             continue
-        inside = any(cwd == path or cwd.startswith(path + '/') for cwd in live) and path != main
-        # The main folder's path prefixes most commands, so only its own files say whether it is in use.
-        named = path != main and re.search(re.escape(path) + r'(?![\w.-])', text)
-        if inside or named or (branch and branch not in BASES and branch in branches) or held_by_a_process(lock):
+        state, detail = check_tree(repo, tree, use, merged)
+        if state == 'busy':
             busy.add(branch)
-            continue
-        if tree['missing']:
-            findings.append(('clear', path, f'{name}: folder is gone'))
-            continue
-        status = repo.git('--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', cwd=path)
-        if status.returncode:
-            findings.append(('error', path, f'{name}: git status failed'))
-            continue
-        changed = [entry[3:] for entry in status.stdout.split('\0') if entry]
-        if now - repo.touched(path, changed) < WORK_IDLE_H * 3600:
-            busy.add(branch)
-            continue
-        done = repo.in_base(tree['head'], branch, merged)
-        unpushed = 0 if done else int(repo.out('rev-list', '--count', tree['head'], '--not', '--remotes') or 0)
-        if changed or unpushed:
-            what = [f'{len(changed)} uncommitted'] if changed else []
-            what += [f'{unpushed} unpushed'] if unpushed else []
-            findings.append(('dirty', path, f'{name}: {", ".join(what)}'))
+        elif state:
+            name = f'{tree["path"].replace(str(Path.home()), "~")} [{branch or "detached"}]'
+            findings.append((state, tree['path'], name + detail))
+        if state == 'dirty':
             covered.add(branch)
-        elif done and path != main:
-            findings.append(('clear', path, name))
+    return findings, covered, busy
 
-    refs = {}
+
+def unmerged_branches(repo, skip, latest, merged, now):
+    refs, findings = {}, []
     listing = repo.out('for-each-ref', '--format=%(refname) %(objectname) %(committerdate:unix)',
                        'refs/heads', 'refs/remotes/origin')
     for line in listing.splitlines():
@@ -199,7 +220,7 @@ def sweep(repo, home, gh_repo, now):
         if branch not in (*BASES, 'HEAD'):
             refs.setdefault(branch, {})[tip] = int(date)
     for branch, tips in sorted(refs.items()):
-        if branch in parked or branch in covered or branch in busy or branch in open_heads:
+        if branch in skip:
             continue
         left = {tip: date for tip, date in tips.items() if not repo.in_base(tip, branch, merged)}
         if not left or now - max(left.values()) < PR_IDLE_H * 3600:
@@ -207,14 +228,29 @@ def sweep(repo, home, gh_repo, now):
         pr = latest.get(branch)
         note = f' (PR #{pr["number"]} {pr["state"].lower()})' if pr else ''
         findings.append(('branch', branch, f'{branch}{note}'))
+    return findings
 
+
+def quiet_prs(latest, skip, now):
+    findings = []
     for pr in latest.values():
-        if pr['state'] != 'OPEN' or pr['headRefName'] in parked or pr['headRefName'] in busy:
+        if pr['state'] != 'OPEN' or pr['headRefName'] in skip:
             continue
         idle = (now - calendar.timegm(time.strptime(pr['updatedAt'], '%Y-%m-%dT%H:%M:%SZ'))) / 3600
         if idle >= PR_IDLE_H:
             findings.append(('pr', str(pr['number']), f'#{pr["number"]} {pr["title"]} ({idle:.0f}h)'))
     return findings
+
+
+def sweep(repo, home, gh_repo, now):
+    """``[(category, key, line)]``; the key identifies the finding from one run to the next."""
+    latest, merged, open_heads, findings = read_prs(repo, gh_repo)
+    parked, trees = set(repo.parked()), repo.worktrees()
+    use = Use(home, trees[0]['path'] if trees else '', now)
+    found, covered, busy = check_trees(repo, use, trees, parked, merged)
+    findings += found
+    findings += unmerged_branches(repo, parked | covered | busy | open_heads, latest, merged, now)
+    return findings + quiet_prs(latest, parked | busy, now)
 
 
 def render(findings, limit=None):
@@ -234,16 +270,16 @@ def gate(findings, state_dir, now):
     """Print the digest when something is new (or a day has passed), else the line that wakes nobody."""
     state_dir.mkdir(parents=True, exist_ok=True)
     report, state = state_dir / 'report.txt', state_dir / 'sent.json'
-    report.write_text(render(findings) + '\n')
+    report.write_text(render(findings) + '\n', encoding='utf-8')
     try:
-        sent = json.loads(state.read_text())
+        sent = json.loads(state.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         sent = {'at': 0, 'keys': []}
     keys = [f'{category}:{key}' for category, key, _ in findings]
     if not keys or (not set(keys) - set(sent['keys']) and now - sent['at'] < REMIND_H * 3600):
         print(json.dumps({'wakeAgent': False}))
         return
-    state.write_text(json.dumps({'at': now, 'keys': keys}))
+    state.write_text(json.dumps({'at': now, 'keys': keys}), encoding='utf-8')
     print(f'Merge sweep: {len(keys)} stragglers. Full list: {report}\n{render(findings, SHOWN)}\n'
           'Merge, clear, or park with: git config branch.<name>.parked "<reason>". Delete nothing unmerged '
           'without Gwen or Noah deciding.')
