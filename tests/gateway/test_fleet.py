@@ -14,7 +14,7 @@ import time
 import pytest
 from websockets.sync.client import connect
 
-from gateway.fleet import hub, install, wire
+from gateway.fleet import hub, install, room, wire
 from gateway.fleet.client import FleetClient, FleetError
 from tests.waiting import wait_until
 
@@ -81,7 +81,7 @@ class Fleet:
         self.port = free_port()
         self.wire = Wire(self.port)
         config = install.register(self.home, 'box', '127.0.0.1', self.port)
-        config.update(hub=f'ws://127.0.0.1:{self.wire.port}{wire.PATH}', disk_min=0, max_jobs=4)
+        config.update(hub=f'ws://127.0.0.1:{self.wire.port}{wire.PATH}', disk_min=0, max_jobs=4, group='')  # never the real machine's groups
         (self.machine / 'helper.json').write_text(json.dumps(config), encoding='utf-8')
         self.client = FleetClient(self.home)
         self.hub = self.helper = None
@@ -256,6 +256,43 @@ def test_pause_stops_the_clock_and_the_children_and_cancel_ends_them(fleet):
     assert fleet.result(job)[0]['state'] == 'cancelled'
 
 
+def test_a_job_that_gives_way_stops_its_clock_and_one_that_stays_runs_on(fleet):
+    loop = 'import time\nwhile 1: print(1, flush=True); time.sleep(0.01)'
+    (fleet.machine / 'holding').touch()
+    yields, stays = fleet.run('import time\ntime.sleep(2)', timeout=3), fleet.run(loop, yields=False)
+    wait_until(lambda: fleet.client.job(yields)['state'] == 'paused', timeout=20)
+    some_output(fleet, stays)
+    assert fleet.client.job(stays)['state'] == 'running'
+    (fleet.machine / 'holding').unlink()
+    assert fleet.result(yields)[0]['state'] == 'exited'
+
+
+def test_the_group_freezes_whole_goes_on_and_can_be_killed_frozen(tmp_path):
+    mine = room.Room(f'panthtest{os.getpid()}')
+    if not mine.works:
+        pytest.skip('no systemd user session here')
+    count = tmp_path / 'count'
+    script = f'i=0; while :; do i=$((i+1)); echo $i >{count}; sleep 0.02; done'
+    job = subprocess.Popen([*mine.wrap(True), 'bash', '-c', script])
+    try:
+        wait_until(lambda: count.exists() and count.read_text(encoding='utf-8-sig').strip(), timeout=10)
+        assert mine.hold(True)
+        time.sleep(0.2)
+        before = count.read_text(encoding='utf-8-sig')
+        time.sleep(0.3)
+        assert count.read_text(encoding='utf-8-sig') == before
+        assert not mine.hold(False)
+        wait_until(lambda: count.read_text(encoding='utf-8-sig') not in ('', before), timeout=10)
+        mine.hold(True)
+        job.kill()
+        assert job.wait(10) == -signal.SIGKILL  # windows-footgun: ok — runs on Linux only
+    finally:
+        mine.hold(False)
+        job.kill()
+        job.wait(10)
+        subprocess.run(['systemctl', '--user', 'stop', f'panthtest{os.getpid()}.slice'], timeout=20, check=False)
+
+
 def test_limits_failures_and_streams(fleet):
     assert fleet.result(fleet.run('import time\ntime.sleep(60)', timeout=1))[0]['reason'] == 'timeout'
     found, data = fleet.result(fleet.run('while 1: print("y" * 1000)', max_output=300_000))
@@ -325,3 +362,29 @@ def test_the_hub_listens_only_on_loopback_or_the_tailnet(address, allowed):
 
 def test_without_registered_machines_there_is_no_hub(tmp_path):
     assert hub.start(tmp_path) is None
+
+
+def test_a_queued_job_runs_through_the_real_helper_and_its_result_comes_back(fleet, monkeypatch):
+    from importlib import import_module
+    link, store, watcher = (import_module(f'plugins.compute-scheduler.{name}') for name in ('link', 'store', 'watcher'))
+    monkeypatch.setenv('HERMES_HOME', str(fleet.home))
+
+    def queue(db, command, **fields):
+        return store.add(db, time.time(), title='Job', host='haiku', command=command, resources='["cpu"]', seconds=60, fallback='wait',
+                         owner='chat', **fields)
+    with store.opened() as db:
+        jobs = [queue(db, 'echo "hello $COMPUTE_JOB"'), queue(db, 'echo bad >&2; exit 3'), queue(db, 'sleep 600')]
+
+        def look():
+            watcher.tick(db, time.time(), link.Helpers(fleet.client, {'haiku': 'box'}))
+            return [store.job(db, job)['state'] for job in jobs]
+        assert look() == ['running'] * 3
+        fleet.hub.stop()
+        assert look() == ['running'] * 3, 'a restarting hub says nothing about a job'
+        fleet.start_hub()
+        fleet.up()
+        store.cancel(db, jobs[2], time.time(), 'its agent')
+        wait_until(lambda: look() == ['done', 'failed', 'cancelled'], timeout=40)
+        tails = [store.job(db, job)['tail'] for job in jobs]  # a login shell may say something of its own first
+        assert tails[0].endswith(f'hello {jobs[0]}\n') and tails[1].endswith('bad\n')
+        assert (fleet.home / 'fleet' / 'jobs' / f'{jobs[0]}-1' / 'out').is_file()

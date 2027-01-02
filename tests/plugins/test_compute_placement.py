@@ -338,3 +338,12 @@ def test_a_reserved_computer_takes_no_new_agent_and_tells_the_ones_there_to_leav
     assert there.leave and 'Reserved by Gwen' in there.why
     second = ask(hub, 'second', needs={'os': 'linux', 'features': ['cargo']})
     assert second.host != first.host
+
+
+def test_a_request_nobody_waits_for_any_more_takes_no_place(hub):
+    hub.off = {'archie', 'sonnet', 'haiku'}
+    ask(hub, 'gone', kind='lane', needs={'features': ['cargo']})
+    later(hub, placement.UNOWNED_SECONDS + 60)
+    hub.off = set()
+    later(hub, 30)
+    assert placement.status('gone', hub.now).state == 'ended'

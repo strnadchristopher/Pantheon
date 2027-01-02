@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run heavy work beside the person: scripts/aside cargo build
+# It gets only the processor time, memory and disk speed they leave over, and stands still while a game or a call needs
+# the computer, then goes on by itself. Pantheon's fleet helper sets the limits and does the stopping (gateway/fleet/room.py).
+# Where the system cannot do that (macOS, no systemd user session), it runs at the lowest plain priority.
+set -euo pipefail
+[ $# -gt 0 ] || { sed -n '2,5s/^# //p' "$0" >&2; exit 2; }
+run=(systemd-run --user --scope --quiet --collect --slice=pantheon-jobs.slice --)
+[ ! -e "$HOME/.local/share/pantheon-fleet/holding" ] || echo "aside: a game or a call has this computer; this goes on by itself afterwards" >&2
+if systemctl --user show-environment >/dev/null 2>&1 && command -v systemd-run >/dev/null; then exec "${run[@]}" "$@"; fi
+exec nice -n 19 "$@"

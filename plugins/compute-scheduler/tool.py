@@ -4,16 +4,21 @@ import json
 import time
 from zoneinfo import ZoneInfo
 
-from . import opening, store, windows
+from hermes_constants import get_hermes_home
+
+from . import machines, opening, store, windows
 
 NAME, TOOLSET = 'compute_queue', 'compute'
 ACTIONS = ('submit', 'list', 'status', 'cancel', 'hours', 'available', 'unavailable', 'end_override')
+WAIT_MOST = 300
 SCHEMA = {
     'name': NAME,
     'description': (
-        "Queue work that needs one of the user's computers (Archie: GPU, heavy builds, its desktop). Use it instead of "
-        'running heavy work over ssh. The job runs unattended when that computer is free, is watched, retried on failure, '
-        'and you are messaged in this chat when it finishes or needs you, so do not poll. '
+        "Run heavy work (builds, tests, GPU, anything over a minute of full load) on one of the user's computers. Say what it "
+        'needs, not where: the least busy computer that has it is picked, and the job gives way to the user and goes on by '
+        'itself. Never run heavy work over ssh, and never ask other agents for a turn. A job whose computer goes away starts '
+        'again on another; one that fails is reported at once. You are messaged in this chat when it ends, so do not poll: '
+        'set wait to get a short job\'s result right here. '
         'Work that waits for a job is not finished: call desktop_project complete only after its result is in. '
         'actions: submit, list, status, cancel, hours (when each host is free). When the user says a host is available '
         'or not, the main agent records it: available, unavailable (with until, or until further notice without it), '
@@ -24,12 +29,20 @@ SCHEMA = {
             'action': {'type': 'string', 'enum': list(ACTIONS)},
             'job': {'type': 'string', 'description': 'status, cancel: the job ID.'},
             'title': {'type': 'string', 'description': 'What it does, in a few words.'},
-            'host': {'type': 'string', 'description': 'archie (default), sonnet or haiku.'},
+            'host': {'type': 'string', 'description': 'Only when it must be that computer: archie, sonnet (the Mac) or haiku.'},
             'command': {'type': 'string', 'description': 'A bash script. It starts in the home folder; print progress.'},
             'from_here': {'type': 'boolean', 'description':
                           'Run the command on this machine because it drives the host itself (lane verify, archie.sh).'},
             'resources': {'type': 'array', 'items': {'type': 'string', 'enum': list(store.RESOURCES)},
                           'description': 'What it needs. gpu and desktop are never shared.'},
+            'os': {'type': 'string', 'enum': ['linux', 'macos']},
+            'tools': {'type': 'array', 'items': {'type': 'string'},
+                      'description': 'Programs the computer must have: cargo, xcode, docker, node, pnpm, uv, ffmpeg, gamescope.'},
+            'cpu': {'type': 'integer', 'description': 'Cores it keeps busy (default 2).'},
+            'ram_gb': {'type': 'number', 'description': 'Memory it needs.'},
+            'disk_gb': {'type': 'number', 'description': 'Disk space it needs.'},
+            'wait': {'type': 'integer', 'description':
+                     f'submit, status: stay up to this many seconds (at most {WAIT_MOST}) for the result.'},
             'exclusive': {'type': 'boolean', 'description': 'Nothing else may run on the host beside it.'},
             'minutes': {'type': 'integer', 'description': 'Expected length. It is stopped at twice this.'},
             'deadline': {'type': 'string', 'description': "ISO time it must be finished by, in the host's time zone."},
@@ -53,7 +66,9 @@ SCHEMA = {
 
 
 def describe(row, tz):
-    shown = {'job': row['id'], 'title': row['title'], 'host': row['host'], 'state': row['state'], 'note': row['note'],
+    unpicked = row['anywhere'] and row['state'] == 'queued'
+    shown = {'job': row['id'], 'title': row['title'], 'host': 'not picked yet' if unpicked else row['host'],
+             'state': 'paused' if row['paused'] else row['state'], 'note': row['note'],
              'minutes': row['seconds'] // 60}
     if row['started']:
         shown['started'] = opening.clock(row['started'], tz)
@@ -88,7 +103,15 @@ def _his_words(args, turn):
     return asked
 
 
+def _needs(args, resources):
+    tools = {str(name).lower() for name in args.get('tools') or ()}
+    return machines.Needs(os=args.get('os'), gpu='gpu' in resources, desktop='desktop' in resources, xcode='xcode' in tools,
+                          features=sorted(tools - {'xcode'}), cpu=max(args.get('cpu') or 2, 1), ram_gb=max(args.get('ram_gb') or 0, 0),
+                          disk_gb=max(args.get('disk_gb') or 0, 0))
+
+
 def _submit(db, args, turn, owner, now):
+    anywhere = not (args.get('host') or args.get('from_here') or args.get('user_asked'))  # his words are about his own
     host = store.host(db, args.get('host') or 'archie')
     resources = sorted(set(args.get('resources') or ['cpu']))
     fallback = args.get('if_it_does_not_fit') or 'wait'
@@ -105,15 +128,20 @@ def _submit(db, args, turn, owner, now):
     if args.get('deadline'):
         deadline = _moment(args['deadline'], host)
     asked = _his_words(args, turn)
+    needs = _needs(args, resources)
+    if anywhere and (why := machines.never(db, needs)):
+        raise ValueError(f'No computer can run this. {why}')
     return store.add(
         db, now, title=_text(args.get('title'), 'title')[:120], host=host['name'], command=_text(args.get('command'), 'command'),
         steps=json.dumps(steps) if steps else None, from_here=int(bool(args.get('from_here'))),
         resources=json.dumps(resources), exclusive=int(bool(args.get('exclusive'))), seconds=_minutes(args.get('minutes')) * 60,
         checkpoint=int(bool(args.get('checkpoint'))), deadline=deadline, fallback=fallback, other_host=other, owner=owner,
-        asked=asked)
+        asked=asked, anywhere=int(anywhere), needs=needs.model_dump_json())
 
 
 def _when(db, row, now):
+    if row['anywhere']:
+        return 'It starts within seconds on the least busy computer that can take it, or as soon as one can.'
     host = store.host(db, row['host'])
     if row['asked']:
         return 'It starts as soon as the computer can take it: the user asked for it.'
@@ -178,9 +206,13 @@ def _status(db, args, turn, owner, now):
     row = store.job(db, _text(args.get('job'), 'job'))
     if row['owner'] == owner or _may_lead(turn):  # another thread's look settles nothing
         store.settle(db, row['id'])
+    if row['owner'] == owner and row['state'] not in store.OPEN:
+        store.heard(db, row['id'])
     tz = store.host(db, row['host'])['tz']
     events = db.execute('SELECT at, what FROM events WHERE job=? ORDER BY seq DESC LIMIT 12', (row['id'],)).fetchall()
-    return {**describe(row, tz), 'output': row['tail'],
+    whole = get_hermes_home() / 'fleet' / 'jobs' / f'{row["id"]}-{row["runs"]}' / 'out'
+    return {**describe(row, tz), 'output': row['tail'], **({'whole_output': str(whole)} if whole.is_file() else {}),
+            **({'waits_for': json.loads(row['refusals'])} if row['state'] == 'queued' and row['anywhere'] else {}),
             'history': [f'{opening.clock(event["at"], tz)}: {event["what"]}' for event in reversed(events)]}
 
 
@@ -200,18 +232,31 @@ def _may_lead(turn):
 _ACTIONS = dict(zip(ACTIONS, (_queued, _listed, _status, _cancelled, _hours, _overridden, _overridden, _override_ended)))
 
 
+def _stay(job, seconds, turn, owner):
+    """The job's state once it is over, or after *seconds*. Looked up in short visits, so nobody waits for this one."""
+    end = time.monotonic() + min(seconds, WAIT_MOST)
+    while True:
+        with store.opened() as db:
+            if store.job(db, job)['state'] not in store.OPEN or time.monotonic() >= end:
+                return _status(db, {'job': job}, turn, owner, time.time())
+        time.sleep(1)
+
+
 def compute_queue(args, task_id=None, session_id=None, **_ids):
     from gateway.local_desktop_ui import project_turn
     turn = project_turn(task_id)
+    owner = turn[1] if turn else session_id
     try:
         run = _ACTIONS.get(args.get('action'))
         if run is None:
             raise ValueError(f'action is one of {", ".join(_ACTIONS)}')
         with store.opened() as db:
-            result = run(db, args, turn, turn[1] if turn else session_id, time.time())
+            result = run(db, args, turn, owner, time.time())
         if turn and args['action'] == 'submit':
             from gateway.compute_watch import hold
             hold(*turn)  # this turn may end before the watcher's next pass
+        if args['action'] in ('submit', 'status') and isinstance(args.get('wait'), int) and args['wait'] > 0:
+            result = _stay(result['job'], args['wait'], turn, owner)
     except ValueError as exc:
         return json.dumps({'success': False, 'error': str(exc)})
     return json.dumps({'success': True, **result})

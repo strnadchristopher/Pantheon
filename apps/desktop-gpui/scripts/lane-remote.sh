@@ -16,6 +16,10 @@ dir="$lanes/$lane"
 # Every lane compiles at this one path (bound over it in a mount namespace), so a target dir
 # cloned from another lane is still valid for cargo: fingerprints and dep-info hold absolute paths.
 build="$base/build"
+# This build joins the group that gives way to the person at this machine (gateway/fleet/room.py).
+command -v busctl >/dev/null && busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+  org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' "pantheon-lane-$$.scope" fail \
+  2 PIDs au 1 $$ Slice s pantheon-jobs.slice 0 >/dev/null 2>&1 || true
 manifest="apps/desktop-gpui/Cargo.toml"
 
 clone() { # copy-on-write where the filesystem has it (btrfs, APFS), a plain copy elsewhere

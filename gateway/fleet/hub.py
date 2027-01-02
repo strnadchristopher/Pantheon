@@ -31,6 +31,7 @@ from hermes_cli.sqlite_util import open_db
 logger = logging.getLogger(__name__)
 RETRY_SECONDS = 1
 WAIT_MAX = 300
+KEEP_SECONDS = 7 * 86400
 REQUEST_MAX = 8 * 1024 * 1024
 _TAILNET = ipaddress.ip_network('100.64.0.0/10')
 _SCHEMA = """CREATE TABLE IF NOT EXISTS jobs (
@@ -107,6 +108,7 @@ class Start(BaseModel, extra='forbid'):
     max_output: int = Field(64 * 1024 * 1024, gt=0)
     nice: int = Field(10, ge=0, le=19)
     label: str = Field('', max_length=200)
+    yields: bool = True  # stands still while a game or a call needs the machine
 
 
 class Gap(Exception):
@@ -175,13 +177,30 @@ class Hub:
         except FileNotFoundError:
             return b''
 
+    def quiet(self, row):
+        """Seconds since its last output, or since it started."""
+        heard = row['started'] or row['created']
+        with contextlib.suppress(FileNotFoundError):
+            heard = max(heard, (self.folder / 'jobs' / row['id'] / 'out').stat().st_mtime)
+        return max(0, time.time() - heard)
+
     def view(self, row):
         final = row['state'] in wire.FINAL_STATES
         return {**{key: row[key] for key in ('id', 'host', 'label', 'state', 'reason', 'code', 'signal', 'created', 'started',
                                             'ended')},
                 'final': final, 'complete': final and row['state'] != 'abandoned', 'repeat_safe': bool(row['repeat_safe']),
                 'out': self.size(row['id'], 'out'), 'err': self.size(row['id'], 'err'),
-                'host_connected': row['host'] in self.links}
+                'quiet': self.quiet(row), 'host_connected': row['host'] in self.links}
+
+    def tidy(self):
+        """Output is kept for as long as a machine keeps its own."""
+        ended = self.db.execute('SELECT id FROM jobs WHERE NOT forgotten AND ended < ?', (time.time() - KEEP_SECONDS,)).fetchall()
+        for row in ended:
+            self.drop(row['id'])
+
+    def drop(self, job):
+        self.change(job, forgotten=1, spec=None)  # the id stays: a machine that was away may still report it
+        shutil.rmtree(self.folder / 'jobs' / job, ignore_errors=True)
 
     # Helpers
 
@@ -249,6 +268,7 @@ class Hub:
     async def settle(self, host, report):
         """Both sides say what they hold, and every difference has one answer."""
         self.metrics[host] = report.metrics.model_dump()
+        self.tidy()
         with self.db:
             self.db.execute('INSERT INTO hosts (name, seen, report) VALUES (?, ?, ?) '
                             'ON CONFLICT (name) DO UPDATE SET seen = excluded.seen, report = excluded.report',
@@ -426,8 +446,7 @@ class Hub:
     async def do_forget(self, job):
         if self.row(job)['state'] not in wire.FINAL_STATES:
             raise FleetError('not_final')
-        self.change(job, forgotten=1, spec=None)  # the id stays: a machine that was away may still report it
-        shutil.rmtree(self.folder / 'jobs' / job, ignore_errors=True)
+        self.drop(job)
 
     async def request(self, reader, writer):
         """One line in, one line out."""
