@@ -1472,6 +1472,34 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
 
 
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_joined_message_whose_save_loses_its_ack_is_one_row(tmp_path, monkeypatch, committed):
+    from agent.interrupt_control import append_steer_row
+    from agent.turn_context import _stage_turn_user_message
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "s")
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        if committed:
+            append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
+    messages = [user]
+    assert agent._flush_messages_to_session_db(messages)
+    agent.steer("look at this", ticket="a1", submission_id="mine-1")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        append_steer_row(agent, messages, agent._drain_pending_steer())
+    assert len(transcript_rows(db, "s")) == (2 if committed else 1)
+    messages.append({"role": "assistant", "content": "done"})
+    assert agent._flush_messages_to_session_db(messages)
+    rows = transcript_rows(db, "s")
+    assert [r["role"] for r in rows] == ["user", "user", "assistant"]
+    assert rows[1]["message_uid"] == messages[1]["message_uid"]
+
+
 def test_lost_ack_on_a_supplied_turn_uid_still_owns_the_prompt(tmp_path, monkeypatch):
     """A turn-start flush that adopts the wire turn id (``persist_user_message_uid``) still owns its
     prompt row: a lost acknowledgement must not insert the prompt a second time on the retry."""
