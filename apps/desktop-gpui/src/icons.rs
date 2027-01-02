@@ -100,6 +100,23 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
     "checkbox",
     "checkbox-checked",
     "dot",
+    "mail",
+    "rupee",
+    "calendar",
+    "brain",
+    "sun",
+    "moon",
+    "sunset",
+    "plane",
+    "bed",
+    "food",
+    "walk",
+    "trophy",
+    "lock",
+    "leaf",
+    "ticket",
+    "info",
+    "alert",
 ];
 
 /// Names from the packs this set replaced (Pixelarticons, Codicons, the
@@ -124,6 +141,11 @@ const LEGACY: &[(&str, &str)] = &[
     ("screen-full", "fullscreen"),
     ("ellipsis", "more"),
     ("status-toggle", "panel-bottom"),
+    // The short names visual blocks use.
+    ("cal", "calendar"),
+    ("photo", "image"),
+    ("spark", "sparkle"),
+    ("chat", "message"),
 ];
 
 /// The set's own name for `name` (itself, or what a legacy name became).
@@ -259,6 +281,16 @@ mod tests {
     fn every_persisted_session_sigil_resolves_to_the_house_set() {
         for name in hermes_native_session_appearance::GLYPHS {
             assert!(canonical(name).is_some(), "missing session sigil {name}");
+        }
+    }
+
+    #[test]
+    fn every_icon_a_visual_block_may_name_is_drawn() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/genui/catalog.json")).unwrap();
+        for name in catalog["icons"].as_array().unwrap() {
+            let name = name.as_str().unwrap();
+            assert!(canonical(name).is_some(), "missing block icon {name}");
         }
     }
 

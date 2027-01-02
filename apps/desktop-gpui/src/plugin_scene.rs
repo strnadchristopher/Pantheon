@@ -37,18 +37,37 @@ pub(super) fn tone(name: &str, palette: Palette) -> Hsla {
     }
 }
 
+/// One step of a moving picture: each repaints the whole window, so steps stay far apart.
+const STEP: Duration = Duration::from_millis(50);
+
 /// When a visual's motion last started, kept while it stays on screen.
-pub(super) struct Motion(Instant);
-/// Seconds into the motion, or None at rest. Asks for the next frame while it plays.
+pub(super) struct Motion {
+    start: Instant,
+    waiting: bool,
+}
+/// Seconds into the motion, or None at rest. Asks for the next step while it plays.
 pub(super) fn play(id: &SharedString, window: &mut Window, cx: &mut App) -> Option<f32> {
     let motion = window.use_keyed_state(SharedString::from(format!("{id}/motion")), cx, |_, _| {
-        Motion(Instant::now())
+        Motion {
+            start: Instant::now(),
+            waiting: false,
+        }
     });
-    let at = motion.read(cx).0.elapsed();
+    let at = motion.read(cx).start.elapsed();
     if at >= PLAY || reduced_motion() {
         return None;
     }
-    window.request_animation_frame();
+    if !motion.read(cx).waiting {
+        let view = window.current_view();
+        motion.update(cx, |m, _| m.waiting = true);
+        let motion = motion.downgrade();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(STEP).await;
+            let _ = motion.update(cx, |m, _| m.waiting = false);
+            cx.update(|cx| cx.notify(view));
+        })
+        .detach();
+    }
     Some(at.as_secs_f32())
 }
 /// A pulse's strength: whole at rest, dipping and back every 1.6 s.
