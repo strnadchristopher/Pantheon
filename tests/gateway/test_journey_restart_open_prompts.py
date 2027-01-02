@@ -140,7 +140,7 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
                         await asyncio.sleep(.03)
                 before['prompts'][kind] = prompt
                 for name in FOLLOWERS[kind]:
-                    await call(ws, 'prompt.submit', session_id=sid, input_id=name, text=name)
+                    await call(ws, 'prompt.submit', session_id=sid, input_id=name, text=name, queued=True)
             rows = admissions()
             assert {k: rows[k]['status'] for k in rows} == {
                 ASK['approval']: 'started', ASK['clarify']: 'started',
@@ -160,20 +160,9 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
                 snapshot = await call(ws, 'session.resume', session_id=sid)
                 assert snapshot['prompts'] == [], snapshot['prompts']
                 fenced[kind] = await answer(ws, sid, before['prompts'][kind])
-                if restart == 'crash':
-                    lost = [r for r in snapshot['pending'] if r['status'] == 'unknown']
-                    assert [r['input_id'] for r in lost] == [ASK[kind]], snapshot['pending']
-                    queued = [r['input_id'] for r in snapshot['pending'] if r['status'] == 'queued']
-                    assert queued == list(FOLLOWERS[kind]), snapshot['pending']
+                # A killed turn closed by itself, quoting its message: nobody has to clear the queue behind it.
+                assert not [r for r in snapshot['pending'] if r['status'] == 'unknown'], snapshot['pending']
             assert fenced == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, fenced
-            if restart == 'crash':
-                # Unknown work holds the FIFO: nothing ran behind it before the operator decides.
-                assert not any(reached(name) for names in FOLLOWERS.values() for name in names)
-                for kind, sid in before['sessions'].items():
-                    snapshot = await call(ws, 'session.resume', session_id=sid)
-                    lost = next(r for r in snapshot['pending'] if r['status'] == 'unknown')
-                    await call(ws, 'prompt.resolve_unknown', session_id=sid, admission_id=lost['admission_id'],
-                               execution_generation=lost['execution_generation'])
             await until(lambda: all(r['status'] == 'terminal' for r in admissions().values()))
             late = {kind: await answer(ws, sid, before['prompts'][kind]) for kind, sid in before['sessions'].items()}
             assert late == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, late

@@ -173,17 +173,18 @@ def test_sigkill_then_unhealthy_backend_resumes_safe_work_and_asks_about_the_res
             stream = await create(ws, 'stream')
             await call(ws, 'prompt.submit', session_id=stream, input_id='STREAM', text='SLOW')
             await until(lambda: peer.streaming.count('SLOW') == 1, 'stream chat streams')
-            await call(ws, 'prompt.submit', session_id=stream, input_id='STREAM_FOLLOWER', text='STREAM_FOLLOWER')
+            await call(ws, 'prompt.submit', session_id=stream, input_id='STREAM_FOLLOWER', text='STREAM_FOLLOWER', queued=True)
 
             tool = await create(ws, 'tool')
             await call(ws, 'prompt.submit', session_id=tool, input_id='TOOL', text='RUN_TOOL')
             await until(lambda: started() == 1, 'tool chat command starts')
-            await call(ws, 'prompt.submit', session_id=tool, input_id='TOOL_FOLLOWER', text='TOOL_FOLLOWER')
+            await call(ws, 'prompt.submit', session_id=tool, input_id='TOOL_FOLLOWER', text='TOOL_FOLLOWER', queued=True)
 
             stopped = await create(ws, 'stopped')
             await call(ws, 'prompt.submit', session_id=stopped, input_id='STOP_ME', text='SLOW')
             await until(lambda: peer.streaming.count('SLOW') == 2, 'stopped chat streams')
-            await call(ws, 'prompt.submit', session_id=stopped, input_id='STOPPED_FOLLOWER', text='STOPPED_FOLLOWER')
+            await call(ws, 'prompt.submit', session_id=stopped, input_id='STOPPED_FOLLOWER', text='STOPPED_FOLLOWER',
+                       queued=True)
             snap = await call(ws, 'session.resume', session_id=stopped)
             await call(ws, 'session.interrupt', session_id=stopped, hold_queue=True,
                        execution_generation=snap['execution_generation'])
@@ -240,13 +241,13 @@ def test_sigkill_then_unhealthy_backend_resumes_safe_work_and_asks_about_the_res
             'terminal', 'completed'), settled
         order = [r['text'] for r in peer.requests if r['text'] == 'STREAM_FOLLOWER']
         assert order == ['STREAM_FOLLOWER'], order
-        # tool: its command may have run, so it is kept for review and never re-run.
-        assert settled['TOOL'] == ('unknown', None), settled
-        assert settled['TOOL_FOLLOWER'] == ('queued', None), settled
+        # tool: its command may have run, so it closes quoting the message, is never re-run, and the queue goes on.
+        assert settled['TOOL'] == ('terminal', 'interrupted'), settled
+        assert settled['TOOL_FOLLOWER'][0] == 'terminal', settled
         assert not any(k.startswith('restart-resume:' + rows['TOOL']['admission_id']) for k in rows), settled
         assert started() == 1 and 'finished' not in ran.read_text()
-        assert any('an action' in str(m.get('content')).lower() or 'unknown' in json.dumps(tool.get('pending', ''))
-                   for m in tool['messages']) or tool.get('pending'), tool
+        assert any('"RUN_TOOL"' in str(m.get('content')) and 'not be run again' in str(m.get('content'))
+                   for m in tool['messages']), tool
         # idle: nothing new ran.
         assert not any(k.startswith('restart-resume:' + rows['IDLE']['admission_id']) for k in rows)
         # stopped: no continuation, follower held and never asked.

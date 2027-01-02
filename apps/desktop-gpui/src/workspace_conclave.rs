@@ -9,7 +9,7 @@ use hermes_desktop_gpui::{
     conclave::{self, Header, Role, Turn, View},
     markdown::MdBlock,
     oracle_steps::{self, Steps},
-    wire::{Event, Message, Snapshot},
+    wire::{Event, Message, PendingAdmission, Snapshot},
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -249,6 +249,7 @@ impl Tile {
             .as_mut()
             .filter(|s| s.enabled && s.turn.steered)
         {
+            state.turn.split_row = Some(id);
             state
                 .steered
                 .insert(id, (state.turn.before_steer.clone(), text.to_owned()));
@@ -488,6 +489,33 @@ impl Tile {
             self.push_view_message(View::Conclave, row);
             self.sync_list_tail();
         }
+    }
+
+    /// A main-chat message, from any device, joined the running turn. True when the turn ended without reading
+    /// it: the reply already split between the two chats has to be read again.
+    pub(super) fn follow_main_steer(&mut self) -> bool {
+        if self.pending.iter().any(|row| row.steers_main()) {
+            self.main_steer(View::Main);
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let back = self.take_back_turn(&pending);
+        self.pending = pending;
+        back
+    }
+
+    /// Forgets a turn's split once `pending` shows that it read no joined message.
+    pub(super) fn take_back_turn(&mut self, pending: &[PendingAdmission]) -> bool {
+        let Some(state) = self.conclave.as_mut().filter(|s| s.enabled) else {
+            return false;
+        };
+        if !state.turn.handed_back(pending) {
+            return false;
+        }
+        if let Some(id) = state.turn.split_row.take() {
+            state.steered.remove(&id);
+        }
+        self.transcript_etag = None;
+        true
     }
 
     pub(super) fn record_home_tool(

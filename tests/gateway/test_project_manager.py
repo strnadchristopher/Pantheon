@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
+from agent.turn_iteration_prep import _inject_pending_steer
 from agent.interrupt_control import InterruptControlMixin
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.turn_empty_response import MACHINERY_NO_REPLY_ROW, REACTION_NO_REPLY_EXIT, recover_empty_response
@@ -203,7 +203,7 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
                 started.set()
                 await release.wait()
                 results = [{'role': 'tool', 'content': 'Fixture listed.'}]
-                apply_pending_steer_to_tool_results(worker, results, 1)
+                _inject_pending_steer(worker, results, worker._drain_pending_steer())
                 assert results[-1]['role'] == 'user' and 'Check the newest fixture first' in results[-1]['content']
                 response = question
             else:

@@ -55,6 +55,7 @@ from agent.turn_iteration_prep import (
     announce_api_call,
     apply_retry_restarts,
     begin_iteration,
+    join_saved_steers,
     prepare_iteration,
 )
 from agent.turn_loop_errors import _failed_turn_display_metadata, handle_outer_loop_error
@@ -1545,11 +1546,13 @@ class _LoopState:
     _pending_verification_response_previewed: bool = False
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
     pending_moa_prepared_request: Any = None
+    pending_moa_guidance: Any = None
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None
     tools_for_api: Any = None
     _moa_prepared_request: Any = None
+    _moa_guidance: Any = None
     approx_tokens: Any = None
     request_pressure_tokens: Any = None
     total_chars: Any = None
@@ -1602,6 +1605,13 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     return verdict
 
 
+def _add_saved_steers(agent, s: _LoopState) -> None:
+    """Put the saved steers in the request about to go out. MoA guidance is rebased or put back, never run twice."""
+    if join_saved_steers(agent, s.messages, s.current_turn_user_idx):
+        s.pending_moa_prepared_request, s.pending_moa_guidance = s._moa_prepared_request, s._moa_guidance
+        _run_phase(assemble_api_request, agent, s)
+
+
 def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     """One API call with its retry/recovery loop (guard → build → call → check, error handlers).
 
@@ -1613,6 +1623,8 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return _ng.result
         if _ng.action == "break":
             return None
+        if s.retry_count == 0:
+            _add_saved_steers(agent, s)  # past the last phase that can end the turn without a request
         try:
             _run_phase(build_api_request, agent, s)
             if _run_phase(perform_api_call, agent, s).action == "break":

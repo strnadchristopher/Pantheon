@@ -24,7 +24,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
-from session_rules.turns import STEER_ADMISSIONS_METADATA_KEY, VOICE_ASIDE_DISPLAY_METADATA_KEY
+from session_rules.turns import (
+    STEER_ADMISSIONS_METADATA_KEY, STEER_SUBMISSIONS_METADATA_KEY, VOICE_ASIDE_DISPLAY_METADATA_KEY,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -229,19 +231,30 @@ def framed_steer_text(parts: Any) -> str:
 
 def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     """The mid-turn steer row for the text the steer buffer just handed over (``_drain_pending_steer``):
-    spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
-    from agent.interrupt_control import last_drained_steer_parts, last_drained_steer_tickets
+    spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken.
+    Pictures sent with it ride the row as image parts, or as their paths for a model that takes none."""
+    from agent.interrupt_control import (
+        last_drained_steer_images, last_drained_steer_parts, last_drained_steer_submissions, last_drained_steer_tickets,
+    )
     from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
     row = tag_turn_row(steer_user_row(steer_text))
     parts = last_drained_steer_parts(agent, steer_text)
     if any(mode for _, mode in parts):
         row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()
+    if images := last_drained_steer_images(agent, steer_text):
+        from agent.image_routing import steer_picture_parts
+        lines, pictures = steer_picture_parts(agent, images)
+        # One model-facing copy: a string sidecar cannot carry the pictures.
+        row.pop("api_content", None)
+        text = format_steer_marker(f"{framed_steer_text(parts)}\n\n{lines}").lstrip()
+        row["content"] = [{"type": "text", "text": text}, *pictures] if pictures else text
     if spoken_mode(mode for _, mode in parts):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
     # Boot recovery asks the transcript whether a steer handed to a killed turn was read.
     if tickets := last_drained_steer_tickets(agent, steer_text):
-        row["display_metadata"] = {**row.get("display_metadata", {}), STEER_ADMISSIONS_METADATA_KEY: tickets}
+        row["display_metadata"] = {**row.get("display_metadata", {}), STEER_ADMISSIONS_METADATA_KEY: tickets,
+                                   STEER_SUBMISSIONS_METADATA_KEY: last_drained_steer_submissions(agent, steer_text)}
     return row
 
 

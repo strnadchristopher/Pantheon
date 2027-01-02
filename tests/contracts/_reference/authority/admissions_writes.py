@@ -258,7 +258,7 @@ class AdmissionWritesMixin:
                     marked += 1
             return marked
 
-    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
+    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False, display_metadata: Mapping[str, Any] | None = None) -> AdmissionRecord:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
@@ -277,7 +277,8 @@ class AdmissionWritesMixin:
                     raise AuthorityRefusal("invalid_params")
                 self._store_result(authority, row, dict(captured.result))
             target = row["target_session_id"]
-            close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice)
+            close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice,
+                                 display_metadata=None if committed else display_metadata)
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)
             row.update(status="terminal", outcome=outcome)

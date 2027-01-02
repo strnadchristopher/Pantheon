@@ -151,7 +151,8 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
                 (role, str(c)[:100]) for _, role, c in handoff]
             receipts = {compacting['input_id']: accepted['admission_id']}
             for name in FOLLOWERS:
-                receipts[name] = (await call(ws, 'prompt.submit', session_id=sid, input_id=name, text=name))['admission_id']
+                receipts[name] = (await call(ws, 'prompt.submit', session_id=sid, input_id=name, text=name,
+                                             queued=True))['admission_id']
             pending = [r for r in admissions() if r['status'] != 'terminal']
             assert [(r['request_id'], r['status']) for r in pending] == [
                 (compacting['input_id'], 'started')] + [(name, 'queued') for name in FOLLOWERS], pending

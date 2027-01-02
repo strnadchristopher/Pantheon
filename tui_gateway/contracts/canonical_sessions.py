@@ -103,6 +103,11 @@ class CanonicalSessionHandle(Result):
     execution_state: Literal['idle', 'running', 'waiting', 'unknown', 'terminal']
 
 
+class CanonicalAttachment(Result):
+    path: str
+    mime: str
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
     input_id: str
     text: str
@@ -124,6 +129,8 @@ class CanonicalPendingAdmission(AdmissionStatus):
     display_kind: Literal['hidden', 'oracle_handoff', 'agent_message'] | None = None
     # Which of the main agent's two views the input belongs to. Absent from an owner that predates it.
     audience: Literal['main', 'conclave'] | None = None
+    # Its pictures and files, at paths a remote client can load. Absent from an owner that predates them.
+    attachments: list[CanonicalAttachment] | None = None
 
 
 class CanonicalPendingPrompt(Result):
@@ -404,9 +411,8 @@ class CanonicalSteerQueuedParams(CanonicalSessionParams):
 
 
 class CanonicalSteerQueuedResult(AdmissionStatus):
-    """``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.
-    Only its text was steered into the running turn; the admission itself (text and attachments) stays
-    ``queued`` in its place and runs as its own turn."""
+    """``steer-attachments-v1``: an admission's pictures join the running turn with its text.
+    ``attachments_queued`` is set only by an older gateway, which steered the text alone."""
 
     attachments_queued: bool | None = None
 
@@ -438,11 +444,10 @@ class CanonicalCorrectionParams(CanonicalControlParams):
 
 
 class CanonicalSteerParams(CanonicalCorrectionParams):
-    """``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer
-    reaches the running agent as text only, so when the turn takes the text the owner also admits that
-    text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated
-    when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer
-    the turn does not take queues nothing: the client keeps its attachments.
+    """``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. It is
+    saved under ``submission_id`` (generated when omitted) and its pictures join the running turn with the
+    text, once. When the turn cannot take them, or they are not pictures, the whole message is the next
+    turn: the ack then carries ``attachments_queued: true``.
 
     ``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries
     ``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md)."""
@@ -459,8 +464,8 @@ class CanonicalCorrectionAck(Result):
     # Only on a 'rejected' no agent ever saw (none was live): safe to admit as the next prompt. A plain
     # 'rejected' may follow delivery (a Codex steer whose ACK timed out), so clients never re-send it.
     delivered: Literal[False] | None = None
-    # steer-attachments-v1: the text was steered and the attachments (with the same text) were admitted
-    # as the queued admission ``admission_id``; they reach the model when this turn finishes.
+    # steer-attachments-v1: the message and its attachments wait together as the queued admission
+    # ``admission_id`` and reach the model when this turn finishes. Absent when they joined this turn.
     attachments_queued: bool | None = None
     admission_id: str | None = None
     # durable-steer-v1: the saved steer joined the running turn, or is queued and runs next (it may
@@ -581,9 +586,8 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "'steering') and never runs on its own; it settles terminal 'steered' when the "
                      "turn completes with its text, else 'interrupted' (its completion frame says "
                      "'cancelled', as an interrupted turn's does); a text the turn never consumed "
-                     "goes back to its queue place. An admission with attachments "
-                     "(steer-attachments-v1) has only its text steered and stays queued, answered "
-                     "with attachments_queued: true. "
+                     "goes back to its queue place. Pictures join with the text; an admission with "
+                     "other attachments is refused and stays queued. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,

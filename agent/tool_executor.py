@@ -56,7 +56,7 @@ from agent.tool_dispatch_helpers import (
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
-from tools.context import propagate_context_to_thread
+from tools.context import YIELD_GRACE_S, propagate_context_to_thread, request_yield
 from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
@@ -569,6 +569,9 @@ def _registered_tool_worker(agent):
     tid = threading.current_thread().ident
     with agent._tool_worker_threads_lock:
         agent._tool_worker_threads.add(tid)
+        waiting = vars(agent).get("_person_steer_waiting", False)
+    if waiting:  # a person's message arrived earlier in this batch (``yield_foreground_commands``)
+        request_yield(tid, after=YIELD_GRACE_S)
     try:
         yield tid
     finally:

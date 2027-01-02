@@ -80,7 +80,7 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             await client.rpc('prompt.submit', session_id=a, input_id='A_HEAD', text='BLOCK_STARTED')
             assert await asyncio.to_thread(peer.blocked.wait, 20)
             for name in A_FOLLOWERS:
-                await client.rpc('prompt.submit', session_id=a, input_id=name, text=name)
+                await client.rpc('prompt.submit', session_id=a, input_id=name, text=name, queued=True)
             assert await run_command(view, '/new', '') is True
             b = ids['b'] = view.session_id
             assert b != a

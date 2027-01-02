@@ -85,9 +85,10 @@ class LiveSession:
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Held by the FIFO claim and by compress across its summarization (which runs outside
-    # ``mutation_lock``, so admissions are not parked behind an LLM call): no turn is claimed
-    # under a compression that is still preparing its replacement transcript.
+    join_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # a person's send, admitted until joined; outer to mutation_lock
+    steer_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one queued row handed to the turn; inner to join_lock
+    # Held by the FIFO claim and by compress while it summarizes outside ``mutation_lock`` (admissions are not
+    # parked behind an LLM call): no turn is claimed under a compression still preparing its transcript.
     claim_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted
     # after its transaction read the FIFO would otherwise be stranded by a drain that exits idle.
@@ -535,13 +536,13 @@ class SessionAuthority:
                                 row['seq'], status, outcome, row['owner_epoch'] or self.epoch, row['generation'])
 
     def _pending_receipt(self, row):
-        # Only public input text crosses the viewer boundary, never the
-        # private native envelope's routing or authorization provenance.
+        # Only public input crosses the viewer boundary, never the native envelope's routing or authorization provenance.
         payload = row['payload']
         text = payload.get('text')
         if text is None:
             text = payload.get('native_text_v1', {}).get('event', {}).get('text', '')
         from gateway.conclave import home_audience
+        from gateway.session_ingress_media import wire_attachments
         from gateway.session_queued_controls import queued_controls
         # The automation descriptor ``session_automation.admission_display`` reads its card from.
         automation = bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
@@ -549,7 +550,8 @@ class SessionAuthority:
                                 controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
                                 display_kind=(payload.get('display_v1') or {}).get('kind'),
-                                audience=home_audience(authority_persistence(self), row['target_session_id'], payload))
+                                audience=home_audience(authority_persistence(self), row['target_session_id'], payload),
+                                attachments=wire_attachments(payload))
 
     def _publish_pending(self, ref):
         from gateway.session_retirement import restore_retired
@@ -958,11 +960,10 @@ class SessionAuthority:
         A fresh human submission also closes a turn lost in a prior owner epoch when
         ``resume_interrupted`` is enabled. Outbox replay admits the saved input behind that turn.
 
-        ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
-        input. ``_oracle_project`` binds an Oracle handoff to the receiving Project Manager;
-        ``_agent_message`` holds the fields of ``session_agent_message.stamp``. All are server-side, never payload fields.
-        ``_retry_rewrite`` is similarly internal. It pins the failed prompt and commits
-        its rewind with the next admission, so a refused send retains the original."""
+        ``home_dispatch`` marks a person's own send (the viewer's permission for Home input), ahead of automation.
+        ``_oracle_project`` binds an Oracle handoff to its Project Manager; ``_agent_message`` holds the fields of
+        ``session_agent_message.stamp``. ``_retry_rewrite`` pins the failed prompt and commits its rewind with the
+        next admission, so a refused send retains the original. All are server-side, never payload fields."""
         self.authorize(actor, request.ref, 'session:submit')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
@@ -1039,7 +1040,8 @@ class SessionAuthority:
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
                     api_target=api_target, hosted=hosted, rewrite=_retry_rewrite,
-                    resume_interrupted=LOST_TURN_NOTICE if closes_lost_turn else None)
+                    resume_interrupted=LOST_TURN_NOTICE if closes_lost_turn else None,
+                    before_automation=home_dispatch and not (finite.get('unattended') or finite.get('hermes_launched')))
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise
@@ -1214,7 +1216,7 @@ class SessionAuthority:
         return await self.resolve_unknown_as_owner(ref, admission_id, generation)
 
     async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None, owner_settle=False,
-                                       on_commit=None):
+                                       display_metadata=None, on_commit=None):
         """``resolve_unknown`` past authorization: also the owner's own call when the last viewer
         closed a session whose turn recovered ``unknown`` (gateway/session_viewer_close), or when an
         unattended automation turn settles itself (``notice``: its transcript copy, GW-10)."""
@@ -1236,7 +1238,7 @@ class SessionAuthority:
             captured=None if prepared is None else CapturedResult(*prepared),
             # ``notice`` says the turn was interrupted: only when that is the outcome, never beside a
             # captured result this resolution commits as the turn's own answer.
-            notice=notice, owner_settle=owner_settle),
+            notice=notice, owner_settle=owner_settle, display_metadata=display_metadata),
             then=partial(self._resolved_unknown, ref, admission_id, prepared, captured, on_commit=on_commit))
 
     async def _resolved_unknown(self, ref, admission_id, prepared, captured, record, *, on_commit=None):
@@ -1951,8 +1953,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     from gateway.session_queue_hold import load_boot_holds
     from gateway.session_restart_resume import recover_lost_at_boot, resume_at_boot
     boot_holds = await asyncio.to_thread(load_boot_holds, persistence)
-    # A hard kill settled nothing: a person's lost turn whose transcript ends at a safe point
-    # resumes too; one with an unanswered side-effecting tool call stays ``unknown`` for review.
+    # A hard kill settled nothing: a person's lost turn resumes from a safe point, or closes and never runs again.
     await asyncio.to_thread(recover_lost_at_boot, persistence, epoch, boot_holds)
     await asyncio.to_thread(resume_at_boot, persistence, epoch, boot_holds)
     await persistence.aio.call(backfill_legacy_session_owners, persistence)

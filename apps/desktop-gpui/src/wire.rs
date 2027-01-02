@@ -1715,6 +1715,11 @@ impl PendingAdmission {
             && !self.text.trim().is_empty()
     }
 
+    /// The person's main-chat message that the running turn took: from here on, that turn answers the main chat.
+    pub fn steers_main(&self) -> bool {
+        self.steering && self.audience.is_main() && self.is_human_input()
+    }
+
     /// Presentation only: keep the full admission for execution and recovery.
     /// Both attach snapshots and live session.info updates deserialize this type.
     pub fn is_human_input(&self) -> bool {
@@ -1795,6 +1800,25 @@ mod pending_admission_tests {
 
     fn pending(text: &str) -> Value {
         json!({"input_id": "synthetic-input", "text": text, "status": "queued"})
+    }
+
+    #[test]
+    fn only_a_persons_main_chat_message_moves_the_running_turn_to_the_main_chat() {
+        for (extra, steers) in [
+            (json!({"steering": true}), true),
+            (json!({"steering": true, "audience": "main"}), true),
+            (json!({"steering": true, "audience": "conclave"}), false),
+            (json!({"steering": true, "automation": true}), false),
+            (json!({"steering": true, "display_kind": "hidden"}), false),
+            (json!({"steering": false}), false),
+        ] {
+            let mut row = json!({"input_id": "one", "text": "words", "status": "started"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let row: PendingAdmission = serde_json::from_value(row).unwrap();
+            assert_eq!(row.steers_main(), steers, "{extra}");
+        }
     }
 
     fn human(value: Value) -> bool {

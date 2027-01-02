@@ -55,6 +55,7 @@ def retire_idle(authority, session_id, live, target):
         return False
     del authority.sessions[session_id]
     authority.launch_sources.pop(session_id, None)  # a cache: re-read from the row on demand
+    authority.__dict__.get('missed_turn', {}).pop(session_id, None)  # nothing is queued, so nothing waits behind it
     authority.retired_routes[session_id] = live.route
     if live.source.platform == Platform.LOCAL:
         authority.retired_local.add(session_id)

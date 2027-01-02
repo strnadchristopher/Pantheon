@@ -40,10 +40,24 @@ When the gateway lists `durable-steer-v1`, the client sends `submission_id` with
 The reply keeps the existing fields (`status: "queued"`, `text`, `execution_generation`) and adds
 `admission_id` and `disposition`: `"steered"` or `"next_turn"`. Both mean accepted.
 
-- `execution_generation` is a hint. A stale one never refuses an identified steer: it becomes the next turn.
+- `execution_generation` is a hint. A stale one never refuses an identified steer: it joins the turn running
+  now, or is the next turn when none is. In the reply, the receipt and the pending row, `execution_generation`
+  names the joined turn; a message that went back to the queue has none until it runs. One sent before the
+  turn's agent exists reads `queued` with none, and its pending row shows the number once it joins.
+- `prompt.submit` joins the running turn the same way, so a client does not have to name one. Its receipt then
+  reads `started`. `queued: true` still waits for its own turn.
+- Pictures join with their text, up to 20 in one turn; a message that would pass that is the next turn. Audio
+  and video make the whole message the next turn.
+- A main-chat message joins a running Conclave turn too, and from there the turn belongs to the main chat. Every
+  client is told by a pending row with `audience: "main"` and `steering: true`. A Conclave message never joins a
+  main-chat turn.
+- A person's message that misses the turn runs before queued automation, in the order sent.
+- A person's message moves the turn's running terminal command to the background. The command keeps running,
+  and its exit code and output are delivered when it ends.
 - A steer the turn never read goes back to its place in the queue when the turn ends.
 - After a hard kill, a steer handed to the lost turn is checked against the saved transcript by id. If it
-  is there it settles as `steered`; if not, it is queued again.
+  is there it settles as `steered`; if not, it is queued again. If that turn is then closed as lost, its notice
+  names the steer too (section 8).
 - A steer without `submission_id`, or to a gateway without the capability, keeps the old behaviour:
   held in memory, not safe to retry. On such a gateway a client that must not lose the text sends it with
   `prompt.submit` instead.
@@ -98,7 +112,14 @@ Events at or below the last applied sequence are ignored, so a replay cannot dra
   never accepts input it has not saved.
 - Queued messages belong to the database, not the process, so the next gateway runs them.
 - A turn cut off by a restart resumes from its transcript, unless an action with side effects has no
-  recorded result. That turn waits for a person, and messages behind it wait too.
+  recorded result. In a local chat that turn then closes with a `failed_turn` notice, and the messages behind
+  it run. An API turn waits for its caller.
+- The notice's `display_metadata` is what a client needs to offer a retry: `admission_id` and `submission_id` of
+  the lost message, the full `text` (every message that turn took, a blank line between them) and `attachments`
+  as `[{path, mime}]`, which `prompt.submit` accepts for 24 hours. `attachments_lost: true` says some or all
+  pictures are gone. A retry is a new message with a new `submission_id`.
+- One retry may carry up to 20 of those retained pictures; a message may stage 10 new ones. A turn no person
+  wrote, or whose joined messages were already answered, closes with a plain notice and no `display_metadata`.
 - A turn killed before its message reached the transcript runs again from the saved message, with its
   attachments and its original `submission_id`.
 

@@ -1,7 +1,7 @@
 //! Wire projection for the two views of the same Home session.
 use crate::{
     agent_messages::SENT,
-    wire::{Message, Method, Submit, SubmitReply},
+    wire::{Message, Method, PendingAdmission, Submit, SubmitReply},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,6 +86,9 @@ pub struct Turn {
     /// The bytes already painted in Conclave before a main-chat steer.
     pub before_steer: String,
     pub steered: bool,
+    /// The main-chat messages that moved this turn, and the stored reply it was split in.
+    joined: Vec<String>,
+    pub split_row: Option<u64>,
 }
 
 impl Turn {
@@ -97,8 +100,7 @@ impl Turn {
                 View::Main
             },
             sender: serde_json::from_value(payload["header"].clone()).ok(),
-            before_steer: String::new(),
-            steered: false,
+            ..Self::default()
         };
     }
 
@@ -119,6 +121,31 @@ impl Turn {
         self.steered = true;
         self.sender = None;
         true
+    }
+
+    /// Follows the messages that moved this turn. True once every one went back to the queue unread: the turn
+    /// never answered the main chat, so it is the Conclave's again.
+    pub fn handed_back(&mut self, pending: &[PendingAdmission]) -> bool {
+        let back = self.steered
+            && !self.joined.is_empty()
+            && self.joined.iter().all(|id| {
+                pending
+                    .iter()
+                    .any(|row| row.input_id == *id && !row.steering)
+            });
+        if back {
+            self.view = View::Conclave;
+            self.steered = false;
+            self.before_steer.clear();
+            self.joined.clear();
+            return true;
+        }
+        for row in pending.iter().filter(|row| row.steers_main()) {
+            if !self.joined.contains(&row.input_id) {
+                self.joined.push(row.input_id.clone());
+            }
+        }
+        false
     }
 
     pub fn after_steer<'a>(&self, text: &'a str) -> &'a str {
@@ -226,6 +253,43 @@ mod tests {
         assert_eq!(turn.tool_view("tool.complete", &sent), View::Conclave);
         turn.start(&json!({"audience":"conclave"}));
         assert_eq!(turn.after_steer("Hi 🌱 again"), "Hi 🌱 again");
+    }
+
+    #[test]
+    fn conclave_gets_its_turn_back_only_when_every_joined_message_went_unread() {
+        let rows = |rows: &[(&str, bool)]| -> Vec<PendingAdmission> {
+            rows.iter()
+                .map(|(id, steering)| {
+                    serde_json::from_value(json!({
+                        "input_id": id, "text": "words", "status": "queued", "steering": steering
+                    }))
+                    .unwrap()
+                })
+                .collect()
+        };
+        let moved = || {
+            let mut turn = Turn::default();
+            turn.start(&json!({"audience":"conclave"}));
+            turn.steer_from_main("Before");
+            assert!(!turn.handed_back(&rows(&[("a", true), ("b", true)])));
+            turn
+        };
+        let mut turn = moved();
+        assert!(!turn.handed_back(&rows(&[("b", false)])), "a was read");
+        assert_eq!(turn.view, View::Main);
+        let mut turn = moved();
+        assert!(turn.handed_back(&rows(&[("a", false), ("b", false)])));
+        assert_eq!(turn.view, View::Conclave);
+        assert_eq!(turn.after_steer("Before and after"), "Before and after");
+        let next_turn = rows(&[("a", false), ("b", false), ("c", true)]);
+        assert!(
+            moved().handed_back(&next_turn),
+            "c joined the turn after it"
+        );
+        let mut turn = moved();
+        turn.start(&json!({}));
+        assert!(!turn.handed_back(&rows(&[("a", false), ("b", false)])));
+        assert_eq!(turn.view, View::Main, "the next turn keeps its own view");
     }
 
     #[test]

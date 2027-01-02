@@ -332,12 +332,15 @@ class AdmissionRepository(Protocol):
 
     # Writes
 
-    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None, resume_interrupted: str | None = None, ahead: bool = False) -> tuple[AdmissionRecord, bool]:
+    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None, resume_interrupted: str | None = None, ahead: bool = False, before_automation: bool = False) -> tuple[AdmissionRecord, bool]:
         """Admit one input; the bool is ``created``.
 
         ``ahead`` puts a created row at the head of the target's FIFO: the other queued rows keep their order behind it
         (their ``seq`` moves past it), and it is not counted against the queue cap. The boot continuation of a turn a
         restart interrupted uses it, so input queued behind that turn still runs after it.
+
+        ``before_automation`` (a person's own message) puts a created row before the queued automation and agent
+        messages only: behind every other person's row and a restart's continuation.
 
         The digest covers the target, the payload without the owner's ``surface_v1.client`` stamp (``vocabulary.retry_input``) and the intent; the stored payload keeps the stamp.
 
@@ -398,12 +401,14 @@ class AdmissionRepository(Protocol):
         """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, a foreign-epoch in-flight steer settles ``steered`` when a saved user row names it in ``display_metadata.steer_admissions`` and is queued again in its FIFO place otherwise, and foreign-epoch started admissions go ``unknown``; returns how many admissions it marked."""
         ...
 
-    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
+    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False, display_metadata: Mapping[str, Any] | None = None) -> AdmissionRecord:
         """The operator's resolution of an ``unknown`` admission.
 
         A row already terminal at ``generation`` (``interrupted``, or with a stored result) replays; a row not ``unknown`` at ``generation`` refuses ``stale_generation``. ``captured`` commits (outcome and stored result) when the row's ``owner_epoch`` is ``epoch``; then the discarded-turn closer runs, with ``notice`` unless ``captured`` committed; the workers retire, the row goes terminal and the revision bumps. Every ``unknown`` member of the row's execution resolves identically in the same write (one closer, ``captured`` stored for each member, each terminal with the same outcome).
 
         ``owner_settle`` (the owner settling a lost chat turn itself, never an operator's Discard): an already-terminal row refuses ``stale_generation`` instead of replaying, so exactly one caller wins the transition and may announce it.
+
+        ``display_metadata`` rides the closer's row beside ``notice``, and is dropped with it when ``captured`` committed.
         """
         ...
 

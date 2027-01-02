@@ -187,13 +187,22 @@ def replay_frontier(total: int, keep: int) -> int:
     return (total - keep) // keep * keep if total > keep else 0
 
 
+class Held(dict[str, tuple[tuple, str]]):
+    """One turn's encoded files by reference, and the first slot its requests replay."""
+
+    frontier: float = math.inf
+
+
 def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
-                         held: Optional[dict[str, tuple[tuple, str]]] = None) -> int:
+                         held: Optional[Held] = None) -> int:
     """Rebuild retained images at or after ``replay_frontier`` in place on ``api_messages`` (wire
     copies); images still live in the conversation hold slots too. Every retained tool image goes back,
     outside that window (``image_eviction_policy`` bounds them). Returns the number re-attached. ``held``
-    carries the encoded files from one request of a turn to the next."""
-    held = {} if held is None else held
+    carries the encoded files from one request of a turn to the next, and the window's start: a picture that joins
+    the turn never moves it past rows the provider already read, unless the request would then hold more user images
+    than any request may (nothing later removes those)."""
+    from agent.image_eviction_policy import OUTBOUND_IMAGE_LIMIT
+    held = Held() if held is None else held
     slots = 0
     rows: list[tuple[dict[str, Any], list[tuple[str, Any]], float]] = []
     for msg in api_messages:
@@ -211,7 +220,9 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
             continue
         rows.append((msg, parts, slots))
         slots += sum(1 for kind, _ in parts if kind == "image")
-    frontier = replay_frontier(slots, keep)
+    fresh = replay_frontier(slots, keep)
+    frontier = min(held.frontier, fresh)
+    frontier = held.frontier = fresh if slots - frontier > OUTBOUND_IMAGE_LIMIT else frontier
     attached = 0
     sent: set[str] = set()
     for msg, parts, slot in rows:
@@ -274,7 +285,7 @@ def replay_for_agent(agent: Any, api_messages: list[dict[str, Any]]) -> None:
     tools = tools and _provider_model_key(agent) not in (getattr(agent, "_no_list_tool_content_models", None) or ())
     held = getattr(agent, "_image_replay_files", None)
     if held is None:
-        held = agent._image_replay_files = {}  # dropped when the turn ends (``run_conversation``)
+        held = agent._image_replay_files = Held()  # dropped when the turn ends (``run_conversation``)
     rows = api_messages if tools else [m for m in api_messages if m.get("role") != "tool"]
     if attached := replay_recent_images(rows, keep, held):
         logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)

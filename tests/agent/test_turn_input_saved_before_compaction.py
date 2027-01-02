@@ -4,6 +4,7 @@ The summary request can take minutes. The input's row used to be written after i
 during the call lost what the user typed: neither the transcript nor the next turn's request had it.
 """
 
+import inspect
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -464,3 +465,93 @@ def test_turn_another_surface_finished_before_the_early_save_is_still_read(chat,
     assert order == sorted(order) and sum("LIVE ASK" in c for c in rows) == 1
     sent = str(chat.agent.client.chat.completions.create.call_args.kwargs["messages"])
     assert sent.count("BRIEF 0") == sent.count("BRIEF 1") == 1
+
+
+def _tool_reply():
+    reply = _reply(None)
+    reply.choices[0].finish_reason = "tool_calls"
+    reply.choices[0].message.tool_calls = [SimpleNamespace(
+        id="c1", type="function", function=SimpleNamespace(name="todo_list", arguments="{}"))]
+    return reply
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_a_saved_steer_counts_as_read_only_when_a_request_carries_it(chat, fits):
+    """Compaction before the next request can end the turn. The message then goes back to its queue place."""
+    agent, requests = chat.agent, []
+
+    def answer(**kwargs):
+        requests.append(str(kwargs["messages"]))
+        if len(requests) == 1:
+            agent.steer("ALSO THIS", ticket="admission-1")
+            return _tool_reply()
+        assert len(_saved(chat, "ALSO THIS")) == 1, "saved before the model reads it"
+        return _reply("done")
+
+    def compress(messages, *args, **kwargs):  # turn-start compaction is real; the later one times out
+        return (messages, agent._cached_system_prompt) if requests else real_compress(messages, *args, **kwargs)
+
+    real_compress = agent._compress_context
+    history = [m for m in conversation(chat.db, agent.session_id, ConversationRequest(repair_alternation=True))]
+    agent.client.chat.completions.create.side_effect = answer
+    with patch("agent.context_compressor.call_llm", lambda **_kw: _reply("## Goal\nSteps.")), \
+            patch("agent.turn_preflight.should_compact", lambda *_a, **_kw: bool(requests) and not fits), \
+            patch("agent.turn_preflight.context_compression_timed_out", lambda _agent: not fits), \
+            patch("agent.turn_preflight.timed_out_request_fits_window", lambda *_a: False), \
+            patch.object(agent, "_compress_context", compress):
+        result = agent.run_conversation("LIVE ASK", conversation_history=history, task_id="sid")
+
+    assert (result["turn_exit_reason"] == "context_compression_timeout") is not fits
+    assert ["ALSO THIS" in request for request in requests] == ([False, True] if fits else [False])
+    assert len(_saved(chat, "ALSO THIS")) == (1 if fits else 0)
+    assert agent.withdraw_steer("admission-1") is not fits
+
+
+def test_a_steer_whose_save_lost_its_acknowledgement_is_one_row(chat):
+    from agent.interrupt_control import append_steer_row
+    agent, store = chat.agent, type(chat.db.messages)
+    messages = [m for m in conversation(chat.db, agent.session_id, ConversationRequest(repair_alternation=True))]
+    real, lost = store.append_batch, []
+
+    def append(self, session_id, rows, **kw):
+        result = real(self, session_id, rows, **kw)
+        if not lost:
+            lost.append(len(_saved(chat, "ALSO THIS")))
+            raise sqlite3.OperationalError("disk I/O error")
+        return result
+
+    agent.steer("ALSO THIS", ticket="admission-1")
+    with patch.object(store, "append_batch", append):
+        append_steer_row(agent, messages, agent._drain_pending_steer())
+        agent._flush_messages_to_session_db(messages)
+    assert lost == [1], "the first write reached the disk"
+    with sqlite3.connect(f"file:{chat.path}?mode=ro", uri=True) as conn:
+        uids = [uid for uid, in conn.execute("SELECT message_uid FROM messages WHERE content LIKE '%ALSO THIS%'")]
+    assert uids == [messages[-1][MESSAGE_UID]]
+
+
+def test_a_steer_goes_back_when_the_rate_limit_guard_ends_the_turn_before_a_request(chat):
+    """The guard can end a turn without a request: a steer saved before it would count as read."""
+    from agent import conversation_loop
+    agent, requests, guard = chat.agent, [], conversation_loop.nous_rate_limit_guard
+
+    def answer(**kwargs):
+        requests.append(str(kwargs["messages"]))
+        agent.steer("ALSO THIS", ticket="admission-1")
+        return _tool_reply()
+
+    def limited(agent, **kwargs):
+        verdict = guard(agent, **kwargs)
+        if requests:
+            verdict.action, verdict.result = "return", {"final_response": "limited", "messages": kwargs["messages"]}
+        return verdict
+
+    signature = inspect.signature(guard)
+    limited.__signature__ = signature
+    history = [m for m in conversation(chat.db, agent.session_id, ConversationRequest(repair_alternation=True))]
+    agent.client.chat.completions.create.side_effect = answer
+    with patch("agent.context_compressor.call_llm", lambda **_kw: _reply("## Goal\nSteps.")), \
+            patch.object(conversation_loop, "nous_rate_limit_guard", limited):
+        agent.run_conversation("LIVE ASK", conversation_history=history, task_id="sid")
+    assert len(requests) == 1 and _saved(chat, "ALSO THIS") == []
+    assert agent.withdraw_steer("admission-1") is True

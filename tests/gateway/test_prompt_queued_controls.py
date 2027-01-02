@@ -14,10 +14,11 @@ from tests.gateway.test_session_authority_cancel_settlement import REF, _authori
 
 class Agent:
     def __init__(self):
-        self.steers = []
+        self.steers, self.images = [], []
 
-    def steer(self, text):
+    def steer(self, text, images=()):
         self.steers.append(text)
+        self.images.extend(images)
         return True
 
     def clear_interrupt(self, *args, **kwargs):

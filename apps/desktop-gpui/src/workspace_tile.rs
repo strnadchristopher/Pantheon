@@ -286,7 +286,8 @@ impl Tile {
         (!still_coming && newest == Some(&index)).then_some(role)
     }
 
-    pub(super) fn install(&mut self, hydrated: HydratedSnapshot, home: bool) {
+    /// True when the rows on screen have to be read again (`follow_main_steer`).
+    pub(super) fn install(&mut self, hydrated: HydratedSnapshot, home: bool) -> bool {
         let HydratedSnapshot {
             mut snapshot,
             mut messages,
@@ -297,6 +298,9 @@ impl Tile {
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         let not_modified =
             same_session && snapshot.not_modified == Some(true) && self.transcript_etag.is_some();
+        if same_session && home && !not_modified {
+            self.take_back_turn(&snapshot.pending); // before its rows are split between the two chats
+        }
         let is_delta = same_session
             && !home
             && snapshot.delta == Some(true)
@@ -520,6 +524,7 @@ impl Tile {
         self.generation = snapshot.execution_generation;
         self.sequence = snapshot.last_sequence;
         self.pending = std::mem::take(&mut snapshot.pending);
+        let reread = self.follow_main_steer();
         self.prompts = std::mem::take(&mut snapshot.prompts);
         self.approvals
             .answers
@@ -546,6 +551,7 @@ impl Tile {
                 self.list.scroll_to(position);
             }
         }
+        reread
     }
 
     pub(super) fn hold_session(&mut self) {

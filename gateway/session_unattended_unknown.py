@@ -12,8 +12,11 @@ A person's own chat message (a native messaging envelope: Telegram, Discord, Sla
 settles the same way, and that chat is told in place that the turn was stopped and not re-run. A
 paused FIFO there only looked dead: every later message was saved and never answered until the
 person wrote again (#164405, #166028). The person keeps the decision the fence protected: nothing
-re-runs, and they can send the request again. Desktop, TUI and API turns keep the pause, where
-Retry / Discard live beside the lost turn.
+re-runs, and they can send the request again.
+
+A Desktop, TUI or CLI message lost in a restart settles at boot (``settle_lost_local``), after the turns that
+can safely resume were taken out: its transcript says which message was lost. API turns keep the pause, and so
+does a local turn fenced while this owner runs.
 
 Such a row settles through the same fenced resolution a person's Discard uses
 (``admissions.resolve_unknown``): terminal ``interrupted``, never requeued or replayed, with a
@@ -91,13 +94,96 @@ def settle_recovered_unattended(store, epoch) -> int:
     for row in unattended:
         try:
             store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
+                                             generation=row['generation'],
+                                             **_closing(store, row, AUTOMATION_INTERRUPTED_NOTICE))
         except AuthorityRefusal as exc:
             logger.warning('Lost automation admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
         release_admission_media(store, row['admission_id'])
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
+                    row['admission_id'], row['target_session_id'])
+    return settled
+
+
+def _answer_saved(store, session_id) -> bool:
+    """Whether a lost turn saved its final answer: the transcript ends with it, not with a reply that a stop gate
+    (``agent/turn_stop_gates.py``) or a cut-off sent back to work. Every message it read is stored before that."""
+    from persistence.conversation.messages import TranscriptRead
+    segment = store.lineage.current_segments([session_id]).get(session_id, session_id)
+    rows = [row for row in store.messages.read_transcript(segment, TranscriptRead(limit=64, latest=True))
+            if row.role not in ('session_meta', 'system')]
+    last = rows[-1] if rows else None
+    return (last is not None and last.role == 'assistant' and not last.tool_calls and not last.display_kind
+            and last.finish_reason in (None, '', 'stop') and bool(str(last.content or '').strip()))
+
+
+def _lost_message(store, row) -> dict:
+    """What a client needs to offer the lost work of *row* again: the ids of its message, the full text and the
+    pictures of that message and of every one that joined the turn (each saved as read, so never run again). Empty
+    when no person's unanswered message was in it. A continuation's own text is a hidden note, so the message it continued
+    stands for it. The pictures stay on disk for the media sweep's 24 hours from now; ``attachments_lost`` says
+    that some are already gone."""
+    from gateway.session_assist import without_project_block
+    from gateway.session_authority import admission_row
+    from gateway.session_ingress_media import RETRY_ATTACHMENT_LIMIT, keep_attachments, wire_attachments
+    from gateway.session_restart_resume import PAYLOAD_KEY, marker, submission_id
+    from gateway.session_display import AGENT_MESSAGE
+    from persistence.authority.admissions import steer_replayed
+
+    def unseen(message):  # not words the person sent: hidden, or another agent's
+        return (message['payload'].get('display_v1') or {}).get('kind') in ('hidden', AGENT_MESSAGE)
+
+    turns = [row]
+    while (earlier := marker(turns[-1]['payload']).get('of')) and (record := store.admissions.get(admission_id=earlier)):
+        turns.append(admission_row(record))
+    claims, original = {(turn['owner_epoch'], turn['generation']) for turn in turns}, turns[-1]
+    said = (original['payload'].get(PAYLOAD_KEY) or {}).get('text') or ('' if unseen(original) else original['payload'].get('text'))
+    messages = [] if _settles_itself(original) or (unseen(original) and not said) else [(original, said or '')]
+    own, answered = {turn['admission_id'] for turn in turns}, _answer_saved(store, row['target_session_id'])
+    # A turn stopped by a restart settles what it had read ``interrupted``, under its own claim.
+    messages += [(joined, joined['payload'].get('text') or '') for joined in map(
+        admission_row, store.admissions.list(session_id=row['target_session_id'], pending_only=False))
+        if (steer_replayed(joined) or joined['outcome'] == 'interrupted') and joined['admission_id'] not in own and not answered
+        and (joined['owner_epoch'], joined['generation']) in claims and not unseen(joined) and not is_unattended(joined)]
+    if not messages:
+        return {}
+    found = {'admission_id': messages[0][0]['admission_id'], 'submission_id': submission_id(messages[0][0]),
+             'text': '\n\n'.join(filter(None, (without_project_block(text) for _, text in messages)))}
+    sent = [item for message, _ in messages for item in wire_attachments(message['payload'])]
+    kept = [item for message, _ in messages for item in keep_attachments(message['payload'])][:RETRY_ATTACHMENT_LIMIT]
+    return {**found, **({'attachments': kept} if kept else {}), **({'attachments_lost': True} if len(kept) < len(sent) else {})}
+
+
+def _closing(store, row, notice) -> dict:
+    """The transcript notice of a self-settling turn: *notice*, or the person's messages that had joined it."""
+    from agent.turn_failure_copy import lost_message_notice
+    lost = _lost_message(store, row)
+    return {'notice': lost_message_notice(lost['text']), 'display_metadata': lost} if lost else {'notice': notice}
+
+
+def settle_lost_local(store, epoch) -> int:
+    """Boot recovery, once ``recover_lost_at_boot`` has kept the turns whose actions may have run ``unknown``: close
+    each one a person sent from a local surface, quoting their message, so what they queued behind it runs.
+    Nothing re-runs. Synchronous; runs off the owner loop."""
+    from gateway.session_authority import admission_row
+    from gateway.session_queued_controls import INTERACTIVE_SOURCES
+    from persistence.core.errors import AuthorityRefusal
+    settled = 0
+    for row in map(admission_row, store.admissions.list_unknown()):
+        if _settles_itself(row) or str(row.get('request_id') or '').startswith('hosted:'):
+            continue
+        session = store.sessions.get(row['target_session_id'])
+        if session is None or session.source not in INTERACTIVE_SOURCES:
+            continue
+        try:
+            store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
+                                             generation=row['generation'], **_closing(store, row, LOST_TURN_NOTICE))
+        except AuthorityRefusal as exc:
+            logger.warning('Lost local turn %s left unknown: %s', row['admission_id'], exc.reason)
+            continue
+        settled += 1
+        logger.info('Lost local turn %s on session %s settled interrupted (not replayed)',
                     row['admission_id'], row['target_session_id'])
     return settled
 
@@ -225,7 +311,8 @@ async def settle_unattended_unknown(authority, ref) -> bool:
             # The single notice is scheduled from the shielded commit callback, with the committed
             # record, so cancelling this caller can never leave a settled turn with no notice.
             await authority.resolve_unknown_as_owner(
-                ref, row['admission_id'], row['generation'], notice=notice, owner_settle=chat,
+                ref, row['admission_id'], row['generation'], owner_settle=chat,
+                **await asyncio.to_thread(_closing, store, row, notice),
                 on_commit=partial(_notify_committed, authority, ref, row, notice) if chat else None)
         except AuthorityRefusal as exc:
             if chat and exc.reason == 'stale_generation':

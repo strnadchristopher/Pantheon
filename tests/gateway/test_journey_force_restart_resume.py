@@ -144,7 +144,8 @@ def test_force_restart_resumes_interrupted_chats_from_their_transcript(tmp_path)
             stopped = await create(ws, 'stopped')
             await call(ws, 'prompt.submit', session_id=stopped, input_id='STOP_ME', text='RUN_TOOL')
             await until(lambda: started() == 1, 'stopped chat tool starts')
-            await call(ws, 'prompt.submit', session_id=stopped, input_id='STOPPED_FOLLOWER', text='STOPPED_FOLLOWER')
+            await call(ws, 'prompt.submit', session_id=stopped, input_id='STOPPED_FOLLOWER', text='STOPPED_FOLLOWER',
+                       queued=True)
             snap = await call(ws, 'session.resume', session_id=stopped)
             await call(ws, 'session.interrupt', session_id=stopped, hold_queue=True,
                        execution_generation=snap['execution_generation'])
@@ -154,7 +155,7 @@ def test_force_restart_resumes_interrupted_chats_from_their_transcript(tmp_path)
             await call(ws, 'prompt.submit', session_id=tool, input_id='TOOL_TURN', text='RUN_TOOL')
             await until(lambda: started() == 2, 'tool chat command starts')
             for name in ('TOOL_FOLLOWER_1', 'TOOL_FOLLOWER_2'):
-                await call(ws, 'prompt.submit', session_id=tool, input_id=name, text=name)
+                await call(ws, 'prompt.submit', session_id=tool, input_id=name, text=name, queued=True)
             reply, code = await force_restart(ws, owner, tool)
         rows = admissions()
         return reply, code, {k: (r['status'], r['outcome']) for k, r in rows.items()}

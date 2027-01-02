@@ -77,13 +77,14 @@ class SQLiteAdmissionRepository:
               replaces: QueuedReplacement | None = None, supersedes: str | None = None,
               api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None,
               hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None,
-              resume_interrupted: str | None = None, ahead: bool = False) -> tuple[AdmissionRecord, bool]:
+              resume_interrupted: str | None = None, ahead: bool = False,
+              before_automation: bool = False) -> tuple[AdmissionRecord, bool]:
         with refused():
             row, created = store.admit_session_input(
                 self._store.holder(), epoch=epoch, principal_id=principal_id, session_id=session_id,
                 request_id=request_id, payload=payload, intent=intent, gate=gate, replaces=replaces,
                 supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold,
-                resume_interrupted=resume_interrupted, ahead=ahead)
+                resume_interrupted=resume_interrupted, ahead=ahead, before_automation=before_automation)
         return _record(row), created
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None,
@@ -158,12 +159,13 @@ class SQLiteAdmissionRepository:
             return store.recover_session_inputs(self._store.holder(), epoch=epoch)
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None,
-                        captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
+                        captured: CapturedResult | None = None, owner_settle: bool = False,
+                        display_metadata: Mapping[str, Any] | None = None) -> AdmissionRecord:
         with refused():
             return _record(store.resolve_unknown_session_input(
                 self._store.holder(), epoch=epoch, admission_id=admission_id, generation=generation, notice=notice,
                 _captured=None if captured is None else (captured.outcome, dict(captured.result)),
-                owner_settle=owner_settle))
+                owner_settle=owner_settle, display_metadata=display_metadata))
 
     def compact_api_payloads(self, *, admission_ids: Sequence[str]) -> int:
         with refused():

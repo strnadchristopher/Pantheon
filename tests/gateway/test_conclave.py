@@ -15,6 +15,7 @@ from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_agent_message import agent_thread, finish, message, use_owner
 from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_manager import project_gateway
+from tests.gateway.test_prompt_queued_transfer import BufferedAgent
 from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.waiting import async_wait_until
 
@@ -108,6 +109,42 @@ async def test_a_prompt_not_stored_yet_says_which_view_it_was_typed_in(tmp_path,
         pending = (await _resume(env.viewer))['pending']
         release.set()
         assert {row['input_id']: row['audience'] for row in pending} == {'a': 'conclave', 'b': 'main'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('running, sent, joins', [('conclave', 'main', True), ('main', 'conclave', False)])
+async def test_a_main_chat_message_takes_over_a_conclave_turn_and_never_the_reverse(tmp_path, monkeypatch, running, sent, joins):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        home, claimed, release = (await _resume(env.viewer))['session_id'], asyncio.Event(), asyncio.Event()
+        agent = BufferedAgent()
+
+        async def act(sid, event):
+            if not event.text.endswith('opening'):
+                return
+            env.authority.adopt_agent(sid, env.authority.executing[sid], agent)
+            claimed.set()
+            await release.wait()
+            if text := agent._drain_pending_steer():
+                joined, = [row for row in env.store.admissions.list(session_id=sid, pending_only=False) if row.request_id == 'b']
+                seed_messages(env.store, sid, {'role': 'user', 'content': text, 'display_metadata': {
+                    'steer_admissions': [joined.admission_id], 'steer_submissions': ['b']}})
+
+        env.runner._handle_message = storing_model(env, act)
+        await rpc(env.viewer, 'prompt.submit', session_id=home, input_id='a', text='opening', audience=running)
+        await asyncio.wait_for(claimed.wait(), 30)
+        receipt = await rpc(env.viewer, 'prompt.submit', session_id=home, input_id='b', text='from him', audience=sent)
+        assert receipt['status'] == ('started' if joins else 'queued')
+        # What tells every other device to move the turn to the main chat.
+        shown = [(row['audience'], row['steering']) for frame in env.frames if frame.get('method') == 'event'
+                 for row in (frame['params'].get('payload') or {}).get('pending') or () if row['input_id'] == 'b']
+        assert shown[-1] == (sent, joins), shown
+        release.set()
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=home), what='settled')
+        views = {name: said((await view(env, home, name))['rows']) for name in ('main', 'conclave')}
+        assert views[running] == (['opening'] if joins else ['opening', 'Reply to: opening'])
+        assert views[sent] == ['from him', 'Reply to: opening' if joins else 'Reply to: from him']
+        assert len(starts(env, home)) == (1 if joins else 2)
 
 
 @pytest.mark.asyncio

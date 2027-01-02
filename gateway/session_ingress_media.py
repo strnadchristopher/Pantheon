@@ -135,6 +135,8 @@ _media_root = native_inputs_root
 # cleanup of the staging file can change what executes.
 _ATTACHMENT_MIMES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp'})
 _ATTACHMENT_LIMIT = 10
+# A retry of a lost turn sends the retained pictures of every message that turn took: as many as any request may hold.
+RETRY_ATTACHMENT_LIMIT = 20
 _IMAGE_EXT = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'}
 
 
@@ -151,6 +153,35 @@ def sniff_image_mime(data):
     return None
 
 
+def wire_attachments(payload):
+    """The committed attachments of an admission as the ``[{path, mime}]`` a client sends and reads."""
+    data = payload.get('attachments_v1') or {}
+    return [{'path': reference['path'], 'mime': mime}
+            for reference, mime in zip(data.get('media') or (), data.get('media_types') or ())]
+
+
+def keep_attachments(payload):
+    """The ``wire_attachments`` of a lost message that a person can still send again, their retention age
+    (``sweep_settled_media``) restarted. One that is gone or changed is left out."""
+    kept = []
+    for reference, item in zip((payload.get('attachments_v1') or {}).get('media') or (), wire_attachments(payload)):
+        with suppress(OSError, ValueError, AuthorityRefusal):
+            restore_native_media([reference])
+            os.utime(reference['path'])
+            kept.append(item)
+    return kept
+
+
+def attachable(path, staging):
+    """Whether a client may attach *path*: a file it staged, or the gateway's own retained copy of one
+    (``<root>/<sha256>/<name>``), which a lost message's notice hands back for a retry."""
+    return path.is_absolute() and (path.resolve().parent == staging or _retained(path))
+
+
+def _retained(path):
+    return path.parent.parent == native_inputs_root() and path.resolve() == path and len(path.parent.name) == 64
+
+
 def _admissible_mime(mime):
     """An admission image type, or an audio file / video a client staged for native input."""
     return mime in _ATTACHMENT_MIMES or (isinstance(mime, str) and mime.startswith(('audio/', 'video/')))
@@ -163,7 +194,7 @@ def admit_attachments(attachments, *, admitted=None):
     ``None``): a lost-ACK retry whose disposable staging file is gone reconciles against it."""
     if attachments is None:
         return {}
-    if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
+    if (not isinstance(attachments, list) or not attachments or len(attachments) > RETRY_ATTACHMENT_LIMIT
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
                    or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):
@@ -171,15 +202,19 @@ def admit_attachments(attachments, *, admitted=None):
     from gateway.platforms.base import get_image_cache_dir
     staging = get_image_cache_dir().resolve()
     paths = [Path(item['path']) for item in attachments]
-    if any(not path.is_absolute() or path.resolve().parent != staging for path in paths):
+    if any(not attachable(path, staging) for path in paths):
         raise AuthorityRefusal('invalid_params')
-    mimes = [item['mime'] for item in attachments]
+    mimes, retained = [item['mime'] for item in attachments], [_retained(path) for path in paths]
+    if retained.count(False) > _ATTACHMENT_LIMIT:
+        raise AuthorityRefusal('invalid_params')
     row = admitted() if admitted is not None else None
     committed = row['payload'].get('attachments_v1') if row is not None else None
     try:
         hashes = _attachment_hashes(paths)
     except (OSError, ValueError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
+    if any(digest is not None and kept and digest != path.parent.name for path, kept, digest in zip(paths, retained, hashes)):
+        raise AuthorityRefusal('invalid_params')  # not the bytes that were retained under this name
     if None in hashes:
         if (committed is None or [Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
                 or committed['media_types'] != mimes):
@@ -198,7 +233,10 @@ def admit_attachments(attachments, *, admitted=None):
         if row['status'] != 'terminal':
             restore_native_media(committed['media'])
         return {'attachments_v1': committed}
-    return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
+    media = capture_native_media(paths)
+    if any(kept and reference['path'] != str(path) for path, kept, reference in zip(paths, retained, media)):
+        raise AuthorityRefusal('invalid_params')  # replaced since it was checked
+    return {'attachments_v1': {'media': media, 'media_types': mimes}}
 
 
 def ingress_fingerprint(payload, raw=None):

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
+from agent.turn_iteration_prep import _inject_pending_steer
 from agent.interrupt_control import InterruptControlMixin
 from gateway import asks, project_board_sessions, session_home_dispatch as dispatch
 from gateway.response_filters import display_kind_for_event
@@ -154,6 +154,9 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
     class TaskAgent(InterruptControlMixin):
         _execution_thread_id = None
 
+        def _flush_messages_to_session_db(self, messages):
+            return True
+
     task_agent = TaskAgent()
     store = authority.persistence
 
@@ -225,7 +228,7 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
                 authority.adopt_agent(sid, authority.executing[sid], task_agent)
                 await async_wait_until(lambda: getattr(task_agent, '_pending_steer', None), what='the correction reaches the agent')
                 messages = [{'role': 'tool', 'content': 'The sample is ready.'}]
-                apply_pending_steer_to_tool_results(task_agent, messages, 1)
+                _inject_pending_steer(task_agent, messages, task_agent._drain_pending_steer())
                 assert messages[-1]['role'] == 'user' and messages[-1]['display_kind'] == 'steer'
                 seed_messages(store, sid, messages[-1])
             answer = 'The sample is missing.' if fails else (

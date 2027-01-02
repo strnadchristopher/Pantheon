@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from persistence.authority.vocabulary import (
-    ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
+    ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, CRON_PRINCIPAL_ID, STEERING, admission_fingerprint, retry_input)
 from persistence.authority.admissions import (
     AdmissionStatus, merged_wait, raise_gate, transition_admission, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
@@ -73,7 +73,7 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
                         hosted=None, fold=None, resume_interrupted: str | None = None,
-                        ahead: bool = False) -> tuple[dict, bool]:
+                        ahead: bool = False, before_automation: bool = False) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
     existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay."""
@@ -124,15 +124,26 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
         if ahead:
             _queue_behind(conn, session_id, admission_id)
+        elif before_automation:
+            _queue_behind(conn, session_id, admission_id, only=_AUTOMATED)
         return _row(_admission(conn, admission_id)), True
     return holder._execute_write(write)
 
 
-def _queue_behind(conn, session_id, admission_id):
+# A queued row no person sent: a producer's wake, an agent's message. A restart's continuation is a
+# person's own turn and keeps its place.
+_AUTOMATED = f"""AND json_type(payload_json, '$.restart_resume_v1') IS NULL AND (
+    principal_id LIKE 'automation:%' OR principal_id='{CRON_PRINCIPAL_ID}'
+    OR json_type(payload_json, '$.local_automation_v1') IS NOT NULL
+    OR json_type(payload_json, '$.agent_message_v1') IS NOT NULL
+    OR json_type(payload_json, '$.native_text_v1.automation') IS NOT NULL)"""
+
+
+def _queue_behind(conn, session_id, admission_id, *, only=''):
     """Move the target's other queued rows behind ``admission_id``, keeping their order: each takes the next
     ``seq`` in FIFO order (no foreign key names ``seq``; AUTOINCREMENT never reuses one)."""
     followers = conn.execute("SELECT admission_id FROM session_admissions WHERE target_session_id=? "
-                             "AND status='queued' AND admission_id!=? ORDER BY seq", (session_id, admission_id)).fetchall()
+                             f"AND status='queued' AND admission_id!=? {only} ORDER BY seq", (session_id, admission_id)).fetchall()
     for (follower,) in followers:
         conn.execute('UPDATE session_admissions SET seq=(SELECT MAX(seq)+1 FROM session_admissions) '
                      'WHERE admission_id=?', (follower,))
@@ -536,8 +547,8 @@ def _canonical_chain(conn, session_id):
     raise AuthorityRefusal('admission_conflict')
 
 
-def _finish_unknown(holder, conn, row, outcome, notice):
-    close_discarded_turn(holder, conn, row, notice)
+def _finish_unknown(holder, conn, row, outcome, notice, display_metadata=None):
+    close_discarded_turn(holder, conn, row, notice, display_metadata=display_metadata)
     _retire_admission_workers(conn, row, row['owner_epoch'])
     status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
     conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?",
@@ -546,7 +557,7 @@ def _finish_unknown(holder, conn, row, outcome, notice):
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
-                                  notice=None, _captured=None, owner_settle=False) -> dict:
+                                  notice=None, _captured=None, owner_settle=False, display_metadata=None) -> dict:
     """Explicit operator acknowledgement; resolves uncertainty, never requeues it.
 
     The discarded turn's transcript boundary commits in this same write, so the FIFO can never advance past an
@@ -574,8 +585,9 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
                          (RESULT_PREFIX + admission_id, _sqlite_text(_json(encode_result(compact_result(
                              stored, user_message=json.loads(row['payload_json']).get('text')))))))
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
-        _finish_unknown(holder, conn, row, outcome, None if (
-            _captured is not None and row['owner_epoch'] == epoch) else notice)
+        committed = _captured is not None and row['owner_epoch'] == epoch
+        _finish_unknown(holder, conn, row, outcome, None if committed else notice,
+                        None if committed or not display_metadata else dict(display_metadata))
         _drop_wait(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

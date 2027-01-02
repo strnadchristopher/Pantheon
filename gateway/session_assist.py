@@ -480,6 +480,14 @@ def project_block(project: dict) -> str:
     return '\n'.join(lines)
 
 
+def without_project_block(text: str) -> str:
+    """*text* as the person sent it, without the ``project_block`` a chat's first message is saved with."""
+    if not text.startswith("<project>\nThis conversation is part of the user's "):
+        return text
+    _, closed, said = text.partition('\n</project>\n')
+    return said.lstrip('\n') if closed else text
+
+
 def _capable_choice(config: dict, choice, seat, offered):
     """``choice`` on a seat that can run its model: the quota-picked seat stays when it can, else the
     tier's model moves to a seat that can (Fable to the plan that has it), else the tier steps down."""

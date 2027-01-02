@@ -635,6 +635,29 @@ def _file_to_data_url(path: Path) -> Optional[str]:
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
+#: The words of a picture sent without any.
+DEFAULT_IMAGE_CAPTION = "What do you see in this image?"
+
+
+def steer_picture_parts(agent: Any, image_paths: list[str]) -> tuple[str, list[dict[str, Any]]]:
+    """``(path lines, image parts)`` for pictures joining a running turn. The lines name every file, so a
+    model that takes no images can still open them with a tool; the parts are empty for such a model."""
+    from hermes_cli.config import load_config_readonly  # health: allow PLC0415 -- as its callers: config is not an import-time need here
+    provider, model = (str(getattr(agent, key, "") or "").strip() for key in ("provider", "model"))
+    attached, parts, missing = [], [], []
+    native = decide_image_input_mode(provider, model, load_config_readonly()) == "native"
+    for raw_path in image_paths:
+        path = Path(raw_path)
+        url = _file_to_data_url(path) if path.is_file() else None
+        if url is None:
+            missing.append(f"[A picture could not be read: {raw_path}]")
+            continue
+        attached.append(f"[Image attached at: {raw_path}]")
+        if native:
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+    return "\n".join([*missing, *attached]), parts
+
+
 def build_native_content_parts(
     user_text: str,
     image_paths: list[str],
@@ -663,7 +686,7 @@ def build_native_content_parts(
     text = (user_text or "").strip()
     if not attached:
         return ([{"type": "text", "text": text}] if text else []), skipped
-    combined_text = f"{text or 'What do you see in this image?'}\n\n" + "\n".join(h for _, h in attached)
+    combined_text = f"{text or DEFAULT_IMAGE_CAPTION}\n\n" + "\n".join(h for _, h in attached)
     image_parts = [{"type": "image_url", "image_url": {"url": u}} for u, _ in attached]
     return [{"type": "text", "text": combined_text}, *image_parts], skipped
 
@@ -676,7 +699,7 @@ _IMAGE_NOTE_RE = re.compile(r"\[The user (?:sent|attached) an image[\s\S]*?image
 # clips (``agent.media_input``) add ``[Audio|Video attached at: <path> | <details>]`` lines to the same block.
 _NATIVE_HINTS_RE = re.compile(r"\n\n((?:\[(?:Image|Audio|Video) attached(?: at)?: [^\n]+\]\n?)+)$")
 _NATIVE_HINT_RE = re.compile(r"\[Image attached(?: at)?: ([^\n]+)\]")
-_DEFAULT_CAPTIONS = ("What do you see in this image?", "What's in this attachment?")
+_DEFAULT_CAPTIONS = (DEFAULT_IMAGE_CAPTION, "What's in this attachment?")
 
 
 def split_image_notes(text: str) -> tuple[str, list[str]]:

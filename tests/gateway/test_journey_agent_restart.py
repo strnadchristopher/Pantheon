@@ -59,7 +59,7 @@ def test_an_agent_restarts_its_gateway_and_reports_in_the_same_chat(tmp_path):
                               model='resume-model', provider='custom', base_url=url,
                               toolsets=['terminal']))['session_id']
             await call(ws, 'prompt.submit', session_id=sid, input_id='ASK', text='RUN_TOOL')
-            await call(ws, 'prompt.submit', session_id=sid, input_id='FOLLOWER', text='FOLLOWER')
+            await call(ws, 'prompt.submit', session_id=sid, input_id='FOLLOWER', text='FOLLOWER', queued=True)
             await asyncio.to_thread(owner.wait, 90)
             return owner.returncode
 

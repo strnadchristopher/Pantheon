@@ -1,8 +1,8 @@
-"""Journey: a turn that dies with the gateway every time is continued a bounded number of times, then paused.
+"""Journey: a turn that dies with the gateway every time is continued a bounded number of times, then closed.
 
 Real daemons on one home, each killed with SIGKILL while the same turn waits on the model. Every boot may
-continue the turn until ``MAX_ATTEMPTS``; the loss after that stays ``unknown`` for a person to review, the
-message queued behind it does not run, and a further boot changes nothing.
+continue the turn until ``MAX_ATTEMPTS``; the loss after that closes with a notice and the message queued
+behind it runs.
 """
 import asyncio
 from contextlib import closing
@@ -68,7 +68,7 @@ def test_a_turn_that_keeps_dying_with_the_gateway_is_not_resumed_forever(tmp_pat
                              model='crash-model', provider='custom', base_url=url, toolsets=[])
             sid = made['result']['session_id']
             for name in ('KILLS_THE_GATEWAY', 'FOLLOWER'):
-                reply = await rpc(ws, 'prompt.submit', session_id=sid, input_id=name, text=name)
+                reply = await rpc(ws, 'prompt.submit', session_id=sid, input_id=name, text=name, queued=True)
                 assert 'result' in reply, reply
         return sid
 
@@ -88,13 +88,13 @@ def test_a_turn_that_keeps_dying_with_the_gateway_is_not_resumed_forever(tmp_pat
                 assert len(continuations()) == boot, rows()
                 owner.kill()
                 owner.wait(10)
-        for _ in range(2):  # the boot that gives up, and one more
-            with daemon(root, home, env, barrier=False) as (_, desc):
-                waiting = asyncio.run(pending(desc, sid))
-                assert [row['status'] for row in waiting] == ['unknown', 'queued'], waiting
-        assert len(continuations()) == MAX_ATTEMPTS and continuations()[-1][1] == 'unknown', rows()
-        assert len(peer.asked) == MAX_ATTEMPTS + 1, peer.asked
-        assert all(text.endswith('KILLS_THE_GATEWAY') for text in peer.asked), peer.asked
+        with daemon(root, home, env, barrier=False) as (_, desc):  # the boot that gives up and lets the queue go on
+            asyncio.run(model_calls(MAX_ATTEMPTS + 2))
+            assert [row['status'] for row in asyncio.run(pending(desc, sid))] == ['started']
+        assert len(continuations()) == MAX_ATTEMPTS and continuations()[-1][1:] == ('terminal', 'interrupted'), rows()
+        assert len(peer.asked) == MAX_ATTEMPTS + 2, peer.asked
+        assert all(text.endswith('KILLS_THE_GATEWAY') for text in peer.asked[:-1]), peer.asked
+        assert peer.asked[-1].endswith('FOLLOWER'), peer.asked
     finally:
         peer.release.set()
         peer.shutdown()

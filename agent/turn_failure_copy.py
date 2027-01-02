@@ -85,6 +85,14 @@ LOST_CHAT_TURN_NOTICE = (
 )
 
 
+def lost_message_notice(text: str) -> str:
+    """The closing line of a Desktop/TUI turn a restart lost, naming the message it answered."""
+    quoted = " ".join((text or "").split())
+    quoted = f' Your message: "{quoted[:280]}{"…" if len(quoted) > 280 else ""}"' if quoted else ""
+    return ("Hermes restarted before it finished your message, so that request was stopped and will not be run "
+            f"again. It may have partly run: check what it did before you send it again.{quoted}")
+
+
 # ---- safety-refused turn, retained for display only -------------------------------------------
 # A content-policy refusal is deterministic for the unchanged conversation (the filter judges the
 # whole thread), so the whole refused turn leaves the MODEL's context — otherwise every later

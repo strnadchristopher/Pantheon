@@ -80,6 +80,8 @@ class PendingAdmission(AdmissionReceipt):
     display_kind: str | None = None
     # Which of the main agent's two views shows it before it is a stored row (``gateway.conclave``).
     audience: str = 'main'
+    # Its pictures and files as ``{path, mime}``: the gateway's own copies, which a remote client can load.
+    attachments: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

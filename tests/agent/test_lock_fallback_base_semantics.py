@@ -18,11 +18,11 @@ class _Bare:
 # ---------------------------------------------------------------- steer requeue
 
 
-def test_requeue_pending_steer_appends_to_existing_steer():
+def test_a_steer_put_back_stays_ahead_of_a_newer_one():
     agent = _Bare()
     agent._pending_steer_lock = threading.Lock()
-    agent._pending_steer = "old"
-    _requeue_pending_steer(agent, "new")
+    agent._pending_steer = "new"
+    _requeue_pending_steer(agent, "old")
     assert agent._pending_steer == "old\nnew"
 
 

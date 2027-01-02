@@ -19,7 +19,8 @@ side-effecting tool call is left unanswered there (the turn died mid-stream, bet
 read-only tool) the last safe state is unambiguous, so the row resolves ``interrupted`` and resumes like
 a graceful restart. A turn killed before its own input row was saved left nothing to continue from, so the
 person's message is admitted again as they sent it, visible and under its own ``submission_id``. When a
-side-effecting call (a command, a push, a message) has no recorded result, its outcome is unknowable: the row stays ``unknown`` and the FIFO pauses for a person to review. A
+side-effecting call (a command, a push, a message) has no recorded result, its outcome is unknowable: a local chat's row closes with a notice quoting the message
+(``session_unattended_unknown.settle_lost_local``) and an API run's stays ``unknown`` for its caller. A
 messaging chat's row is the exception: it settles ``interrupted`` once its adapter connects, and the
 chat is told and keeps going (``session_unattended_unknown``, #164405).
 
@@ -396,8 +397,10 @@ def unanswered_effects(store, session_id) -> tuple[str, ...]:
 def recover_lost_at_boot(store, epoch, holds) -> dict:
     """Boot recovery, after ``settle_recovered_unattended`` and before ``resume_at_boot``: each person's
     turn a hard kill left ``unknown`` resumes when its transcript tail is a safe point; otherwise it
-    stays ``unknown`` for review. Returns ``{admission_id: 'resume' | reason kept}``. Synchronous."""
+    closes with a notice (``settle_lost_local``), or stays ``unknown`` for an API caller. Returns
+    ``{admission_id: 'resume' | reason not resumed}``. Synchronous."""
     from gateway.session_authority import admission_row
+    from gateway.session_unattended_unknown import settle_lost_local
     from persistence.core.errors import AuthorityRefusal
     stops, decided, forced = _boot_stops(store), {}, _forced()
     for row in map(admission_row, store.admissions.list_unknown()):
@@ -431,7 +434,8 @@ def recover_lost_at_boot(store, epoch, holds) -> dict:
                 reason = f'resolution refused ({exc.reason})'  # resume_at_boot drops the intent
         decided[admission_id] = reason or 'resume'
         logger.info('Lost turn %s on session %s: %s', admission_id, sid,
-                    'resuming from its transcript' if reason is None else 'kept for review, ' + reason)
+                    'resuming from its transcript' if reason is None else 'not resumed, ' + reason)
+    settle_lost_local(store, epoch)
     # Stop markers stay: each names one execution generation, which a later turn never reuses.
     return decided
 
