@@ -290,7 +290,7 @@ def _inject_pending_steer(agent: Any, messages: Any, steer_text: str, turn_start
     """Append the steer marker as a standalone user row at the tail once this turn (from *turn_start*) has a
     tool result. Otherwise put the text back for a later drain. Never further up: inserting it there would
     change history the model has already seen."""
-    from agent.agent_runtime_helpers import _requeue_pending_steer, append_steer_row
+    from agent.interrupt_control import append_steer_row, requeue_drained_steer
     if isinstance(turn_start, int):
         worked = any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_start + 1:])
     else:
@@ -299,7 +299,7 @@ def _inject_pending_steer(agent: Any, messages: Any, steer_text: str, turn_start
     if worked:
         append_steer_row(agent, messages, steer_text)
     else:
-        _requeue_pending_steer(agent, steer_text)
+        requeue_drained_steer(agent, steer_text)
 
 
 @dataclass

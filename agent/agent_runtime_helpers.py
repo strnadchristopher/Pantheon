@@ -21,7 +21,7 @@ from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
-from agent.voice_turn_route import spoken_steer_row
+from agent.interrupt_control import append_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
@@ -3105,26 +3105,6 @@ def _requeue_pending_steer(agent, steer_text: str) -> None:
     requeue_drained_steer(agent, steer_text)
 
 
-def append_steer_row(agent, messages: list, steer_text: str) -> bool:
-    """Append drained steer text as its own user row at the transcript tail. One that carries saved
-    admissions is stored before any request can include it, so a crash never runs it again; when it
-    cannot be stored it goes back to the buffer. Returns whether the row was appended."""
-    from agent.interrupt_control import last_drained_steer_tickets
-    saved_admissions = last_drained_steer_tickets(agent, steer_text)
-    messages.append(spoken_steer_row(agent, steer_text))
-    if not saved_admissions:
-        return True
-    try:
-        stored = agent._flush_messages_to_session_db(messages) is not False
-    except Exception:
-        _ra().logger.warning("Could not store a steer before sending it", exc_info=True)
-        stored = False
-    if not stored:
-        messages.pop()
-        _requeue_pending_steer(agent, steer_text)
-    return stored
-
-
 def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: int) -> None:
     """Persist any pending /steer text as a standalone user message.
 
@@ -3154,9 +3134,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
     tail = range(len(messages) - 1, max(len(messages) - num_tool_msgs - 1, -1), -1)
     target = next((messages[j] for j in tail if isinstance(messages[j], dict) and messages[j].get("role") == "tool"), None)
     if target is None:
-        # No tool result in this batch (e.g. all skipped by interrupt);
-        # requeue so the fallback path delivers it as a normal next-turn
-        # user message (which persists like any other user turn).
+        # No tool result in this batch (e.g. all skipped by interrupt): the fallback path
+        # delivers it as a normal next-turn user message.
         _requeue_pending_steer(agent, steer_text)
         return
     if not append_steer_row(agent, messages, steer_text):

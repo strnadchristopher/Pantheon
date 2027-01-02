@@ -6,6 +6,8 @@ import threading
 
 import pytest
 
+from tests.waiting import async_wait_until
+
 from tests.gateway.test_prompt_queued_controls import _call, _connection, _ledger, interactive
 from tests.gateway.test_session_authority_cancel_settlement import REF, _authority, _submit
 from tests.gateway.test_steer_attachments import _row, _running, _staged
@@ -14,6 +16,12 @@ from tests.gateway.test_steer_attachments import _row, _running, _staged
 async def _finish(authority, turn):
     turn.release.set()
     await asyncio.wait_for(authority.sessions['s'].task, 30)
+
+
+async def _sent_or_waiting(authority, sending):
+    """Until *sending* finished (it passed the earlier message) or waits for the one before it."""
+    live, = authority.sessions.values()
+    await async_wait_until(lambda: sending.done() or live.join_lock._waiters, what='the later message arrives')
 
 
 @pytest.mark.asyncio
@@ -127,7 +135,7 @@ async def test_a_client_that_disconnects_mid_send_loses_neither_its_message_nor_
         monkeypatch.setattr(admissions, 'steer', steer)
         first.cancel()
         second = asyncio.create_task(_call(conn, 'prompt.submit', text='second', input_id='second'))
-        await asyncio.sleep(.3)
+        await _sent_or_waiting(authority, second)
         commit.set()
         await second
         assert turn.agent.steers == ['first', 'second']
@@ -172,7 +180,7 @@ async def test_a_message_still_being_prepared_is_not_passed_by_a_later_one(tmp_p
         await asyncio.wait_for(preparing.wait(), 20)
         second = asyncio.create_task(_call(conn, 'session.steer', text='second', submission_id='second',
                                            execution_generation=generation))
-        await asyncio.sleep(.3)
+        await _sent_or_waiting(authority, second)
         prepared.set()
         await asyncio.gather(first, second)
         assert turn.agent.steers == ['first', 'second']

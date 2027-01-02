@@ -195,6 +195,26 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, list(parts) + _steer_parts(agent))  # ahead of anything newer
 
 
+def append_steer_row(agent, messages: list, steer_text: str) -> bool:
+    """Append drained steer text as its own user row at the transcript tail. One that carries saved
+    admissions is stored before any request can include it, so a crash never runs it again; when it
+    cannot be stored it goes back to the buffer. Returns whether the row was appended."""
+    from agent.voice_turn_route import spoken_steer_row
+    saved_admissions = last_drained_steer_tickets(agent, steer_text)
+    messages.append(spoken_steer_row(agent, steer_text))
+    if not saved_admissions:
+        return True
+    try:
+        stored = agent._flush_messages_to_session_db(messages) is not False
+    except Exception:
+        logger.warning("Could not store a steer before sending it", exc_info=True)
+        stored = False
+    if not stored:
+        messages.pop()
+        requeue_drained_steer(agent, steer_text)
+    return stored
+
+
 def _ic_codex_method(agent, name: str):
     """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
     if getattr(agent, "api_mode", None) != "codex_app_server":
