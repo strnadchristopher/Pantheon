@@ -212,7 +212,7 @@ def test_the_run_gets_the_tool_and_is_told_so(monkeypatch):
     assert REPORT_TOOLSET not in made[0]['enabled_toolsets'] and REPORT_TOOLSET in made[1]['enabled_toolsets']
     assert 'desktop_project' not in scheduler_prompt._build_job_prompt(job)
     assert 'desktop_project works here' in scheduler_prompt._build_job_prompt(marked)
-    assert set(REPORT_ACTIONS) == {'agents', 'message', 'ask', 'escalate', 'settle', 'stopped', 'release'}
+    assert set(REPORT_ACTIONS) == {'agents', 'message', 'ask', 'escalate', 'settle', 'read', 'stopped', 'release'}
 
 
 class _Model(BaseHTTPRequestHandler):

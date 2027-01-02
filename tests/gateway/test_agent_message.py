@@ -49,6 +49,7 @@ def agent_thread(env, cid):
 
 
 def use_owner(env, monkeypatch):
+    monkeypatch.setattr(messages, 'STARTING_WAIT', 0)  # these model stubs adopt no agent unless the test does
     monkeypatch.setattr(messages, 'host_owner_subject', lambda: env.owner.subject)
     monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
     # The tool finds its chat through the turn's workspace route, which these model stubs do not open.

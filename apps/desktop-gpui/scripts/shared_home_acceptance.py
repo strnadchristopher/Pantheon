@@ -128,6 +128,8 @@ def open_the_task(window, log):
 def long_history(window, out, log):
     """A long Oracle opens on its newest page; older pages join above without moving the reader."""
     log.with_name('home-long-history').touch()
+    if f'stored:{FORMER_HOME}' not in window.read()['anchors']:  # Done is folded while something runs
+        window.click('group-Done')
     window.click(f'stored:{FORMER_HOME}')
     window.state(home=False)
     window.click('noah-home')
@@ -268,11 +270,11 @@ def journey(window, out, log):
                        'Home did not display the live user turn')
     quiet(live)
     working_row(window, out)
-    docked = subagent_bar(window, out, log, canonical_key)
+    docked = no_bar(window, out, log, canonical_key)
     window.click('draft')
     window.ids.type_ascii('I can keep writing in Home.')
     window.state(draft='I can keep writing in Home.', running=False)
-    subagent_list(window, out, log, canonical_key, docked)
+    task_thread(window, out, log, canonical_key, docked)
     open_the_task(window, log)
     long_history(window, out, log)
 
@@ -287,7 +289,7 @@ def journey(window, out, log):
     saved = log.with_name('prompt-cap-saved.txt')
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
-    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, subagent bar and list)', flush=True)
+    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, no subagent bar)', flush=True)
 
 
 def opening_prompt(window, out, log):
@@ -327,7 +329,7 @@ def quiet(frame):
 
 
 def subagents_alone(window, out, log):
-    """PARITY_HOME_STEP=subagents: Oracle's bar and list alone, with the task asked for from another device."""
+    """PARITY_HOME_STEP=subagents: Oracle's task alone, with the task asked for from another device."""
     window.click('noah-home')
     window.state(home=True, session=FORMER_HOME)
     window.click(f'stored:{HOME}')
@@ -335,31 +337,22 @@ def subagents_alone(window, out, log):
     log.with_name('home-dispatch.ask').touch()
     window.click('noah-home')
     window.wait(lambda f: f['state']['home'] and f['state']['running'], 'Oracle did not start on the task')
-    subagent_list(window, out, log, canonical_key, subagent_bar(window, out, log, canonical_key))
-    print("Oracle's subagent bar and list passed", flush=True)
+    task_thread(window, out, log, canonical_key, no_bar(window, out, log, canonical_key))
+    print("Oracle's task is a thread, and no bar counts it", flush=True)
 
 
-def subagent_bar(window, out, log, canonical_key):
-    """Oracle hands a task off: its text box gets the bar. Returns where the text box sits."""
+def no_bar(window, out, log, canonical_key):
+    """Oracle hands a task off: it is a thread on the list, so nothing counts it a second time over the text box.
+    Returns where the text box sits."""
     log.with_name('home-dispatch.release').touch()
     window.click('noah-home')
-    active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['allSubagents'] == 1
-                         and f'subagent-bar/{canonical_key}' in f['anchors'],
-                         'Oracle has no bar for the independently running subagent')
+    active = window.wait(lambda f: not f['state']['running'] and not f['state']['refreshing'],
+                         'Oracle did not finish handing the task off')
     quiet(active)
-    bar = active['anchors'][f'subagent-bar/{canonical_key}']
-    require(bar['text']['label'] == '1 Active Subagent', f"wrong subagent count: {bar['text']}")
-    composer = apply_rect(active['anchors']['composer-input-surface'])
-    require(abs(apply_rect(bar)[3] - composer[1]) <= 1.5, f'the bar is not on the text box: {bar} vs {composer}')
-    # The pill shows the activity feed's last sample, read every few seconds, so it may still name the turn
-    # that just ended: wait for the sample taken after it.
-    def pill(frame):
-        return frame['anchors'].get(f'session-activity/{canonical_key}', {}).get('text', {}).get('label', '')
-    try:
-        waiting = pill(window.wait(lambda f: pill(f).startswith('Waiting on background'), 'the activity pill'))
-    except Unavailable:
-        raise Unavailable(f'the activity pill reads {pill(window.read() or active)!r}') from None
-    require('subagent' not in waiting, f'the activity pill reads {waiting!r}')
+    bar = f'subagent-bar/{canonical_key}'
+    require(bar not in active['anchors'], 'a bar counts the thread Oracle started')
+    time.sleep(1)  # past the next read of what runs
+    require(bar not in window.read()['anchors'], 'a bar counts the thread Oracle started')
     window.png(out / 'shared-home-active-task.png')
     return text_box(active)
 
@@ -371,31 +364,22 @@ def text_box(frame):
     return bottom - box[1], bottom - box[3]
 
 
-def subagent_list(window, out, log, canonical_key, docked):
-    """The list opens the task's own chat, offers no Stop, and goes with the bar when the task ends."""
-    window.click(f'subagent-bar/{canonical_key}')
-    roster = window.wait(lambda f: f'session-card/{HOME_TASK}' in f['anchors'], 'the subagent list did not list the task')
-    time.sleep(0.3)
-    card = roster['anchors'][f'session-card/{HOME_TASK}']['text']['action']
-    require(card == 'Subagent · Working', f'dispatched row is not a working subagent: {card!r}')
-    require(f'activity-stop-subagent-{HOME_TASK}' not in roster['anchors'],
-            'an independent session offered a worker Stop')
-    window.png(out / 'shared-home-subagents-roster.png')
-    window.click(f'session-card/{HOME_TASK}')
+def task_thread(window, out, log, canonical_key, docked):
+    """The task opens as its own chat from the sidebar, and Oracle's text box never moves while it runs or ends."""
+    window.click(f'stored:{HOME_TASK}')
     child = check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
-    require(child['state']['running'], 'the independent subagent stopped when opened')
+    require(child['state']['running'], 'the thread stopped when opened')
     require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
     log.with_name('home-task.release').touch()
     window.click('noah-home')
     # A task that never confirmed its outcome is told in Home; one that finished well is not.
     finished = window.wait(lambda f: ['assistant', HOME_STOPPED_RESULT] in f['state']['messages']
-                           and f['state']['activityStack']['allSubagents'] == 0
                            and f'subagent-bar/{canonical_key}' not in f['anchors'],
-                           'the subagent bar did not leave after the outcome')
+                           'Oracle did not tell the outcome')
     quiet(finished)
     # Opening the task can add a tile, so the text box is measured within Oracle's own.
     settled = text_box(finished)
-    require(settled == docked, f'the composer moved when the subagent finished: {docked} then {settled}')
+    require(settled == docked, f'the composer moved when the thread finished: {docked} then {settled}')
     require(finished['state']['messages'].count(['assistant', HOME_STOPPED_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
     require(['assistant', HOME_TASK_RESULT] not in finished['state']['messages'], 'Home shows a finish report')

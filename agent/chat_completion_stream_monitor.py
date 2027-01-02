@@ -35,6 +35,20 @@ class StreamingWaitMonitor:
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
     _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
 
+    _first_sign_timeout = None  # seconds a request may show nothing at all (``process_transport.first_sign_timeout``)
+    _lost_attempt = 0  # the attempt killed for showing nothing in that time
+
+    def _awaits_first_sign(self) -> bool:
+        """Whether silence still means a lost request. One is retried early once; the next silent one (the streak
+        counts the kill), and any that showed a sign of life, get the full patience: slow thinking is never cut."""
+        diag = getattr(getattr(self, "clients", None), "diag", None)
+        return (self._first_sign_timeout is not None and not getattr(self.agent, "_consecutive_stale_streams", 0)
+                and not (isinstance(diag, dict) and diag.get("first_chunk_at")))
+
+    def _stale_limit(self) -> float:
+        full = self._stream_stale_timeout
+        return min(self._first_sign_timeout, full) if self._awaits_first_sign() else full
+
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at
         return since is None or self.last_chunk_time["t"] > since
@@ -191,7 +205,7 @@ class StreamingWaitMonitor:
         if waiting_secs >= 60.0:
             # No chunks for 60s+: say WHAT the wait is and WHEN recovery kicks in —
             # once per silence, not every heartbeat (#92550).
-            stale = self._stream_stale_timeout
+            stale = self._stream_stale_timeout if self._stream_stale_timeout is None else self._stale_limit()
             watchdog = ("stream stale", stale - waiting_secs) if stale is not None and stale != float("inf") else None
             diag = getattr(getattr(self, "clients", None), "diag", None)
             phase = "post_chunk" if isinstance(diag, dict) and diag.get("first_chunk_at") else "first_chunk"
@@ -291,7 +305,7 @@ class StreamingWaitMonitor:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            if _stale_elapsed > self._stale_limit():
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)

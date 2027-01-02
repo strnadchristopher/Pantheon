@@ -58,7 +58,8 @@ class Task(BaseModel):
     brief: str = Field(min_length=1, max_length=24000, description=(
         'A self-contained assignment with the goal, essential context, constraints, and success criteria.'))
     project: str = Field(default='', max_length=200, description=(
-        'For project work, use home_project to contact its manager.'))
+        'The existing project this is about, by ID or name: its instructions and notes go with the brief. '
+        'Empty for work outside projects.'))
     routing_class: ThreadRoutingClass | None = Field(default=None, description=THREAD_ROUTING_CLASS_DESCRIPTION)
     model: str | None = Field(default=None, max_length=200, description=MODEL_DESCRIPTION)
     effort: ThreadEffort | None = Field(default=None, description=EFFORT_DESCRIPTION)
@@ -71,13 +72,14 @@ class Steer(BaseModel):
         'An active assignment or project thread: its ID or @session: link.'))
     text: str = Field(min_length=1, max_length=24000, description='The user’s course correction for this assignment.')
     kind: thread_reuse.Kind | None = Field(default=None, description=thread_reuse.KIND_HELP)
+    title: str = Field(default='', max_length=80, description=thread_reuse.TITLE_HELP)
 
 
 class ProjectMessage(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
 
     project: str = Field(min_length=1, max_length=200, description='An existing project ID or name.')
-    text: str = Field(min_length=1, max_length=24000, description='The request and context for its Project Manager.')
+    text: str = Field(min_length=1, max_length=24000, description='The job, question or preference, with its context.')
     title: str = Field(default='', max_length=80, description=(
         'For work, what the user asked for: one line on their screen follows it until it ships. ' + TITLE_RULE
         + ' Send each separate thing they asked for as its own call. Leave it empty for a question or a preference.'))
@@ -87,14 +89,17 @@ class ProjectMessage(BaseModel):
 
 _PROJECT_SCHEMA = {
     'name': PROJECT_TOOL,
-    'description': 'Send a request to an existing Project Manager and return its session link immediately.',
+    'description': (
+        'Hand a project\'s manager a job with several parts to plan and split, a question about the project\'s history, or a '
+        'standing preference. Returns its session link immediately.'),
     'parameters': ProjectMessage.model_json_schema(),
 }
 
 
 _SCHEMA = {
     'name': TOOL,
-    'description': 'Start one substantive assignment outside projects and return its native session link immediately.',
+    'description': (
+        'Start one thread on one piece of work, in a project or outside them, and return its session link immediately.'),
     'parameters': Task.model_json_schema(),
 }
 
@@ -106,10 +111,12 @@ _STEER_SCHEMA = {
 }
 
 _GUIDANCE = """You are {agent}, the user's top-level orchestrator.
-One rule decides where work goes: work about an existing project goes to its Project Manager with home_project, and
-everything else to home_dispatch. Never do either kind yourself, and never send project work to home_dispatch, however
-small. Each separate thing the user asked for is its own call with its own title, because they follow it under that
-title until it ships. Send project-specific status questions and standing preferences to home_project without a title.
+One rule decides who does work: a job one agent can do from start to finish goes straight to a thread with
+home_dispatch, naming its project if it has one, whose notes go along. A project job with several parts that affect each
+other goes to its Project Manager with home_project, to plan it, split it and check that the pieces fit. When unsure, use
+home_dispatch. Never do work yourself. Each separate thing the user asked for is its own call with its own title, because
+they follow it under that title until it ships. Send questions about a project's past decisions, and standing
+preferences for it, to home_project without a title.
 When the user names a model or a reasoning effort, pass both in model and effort exactly as named.
 State the user's intent, relevant context, constraints and what you need back.
 Include requirements, limits, relevant decisions and source references in every self-contained handoff.
@@ -127,8 +134,8 @@ For handoff and reporting conventions, use the project-board skill's Main agent 
 _STEER_GUIDANCE = ("When the user asks to change how an active assignment is proceeding, use home_steer with its "
                    "session ID and the user's correction. A queued response means the running turn accepted the "
                    "message for delivery. If refused, tell the user briefly and link the session. When the user addresses "
-                   "one project thread directly, home_steer reaches it too, running or idle. New work goes to "
-                   "home_project, even on a topic an old thread covered; home_steer to a finished or very long one "
+                   "one project thread directly, home_steer reaches it too, running or idle. New work gets a "
+                   "new thread, even on a topic an old one covered; home_steer to a finished or very long one "
                    "starts a new one and returns its link.")
 _ATTENTION_GUIDANCE = ("The user's attention list (approvals, questions, ready pull requests, finished work) is in "
                        "home_attention. When the user asks you to approve, answer, merge or clear rows, list them, "
@@ -386,9 +393,9 @@ async def steer(authority, parent, row, generation, request):
         if pid is None:
             if task is not None:
                 return await _steer_assignment(authority, parent, row, generation, principal, sid, task, request.text,
-                                               request.kind or '')
+                                               request.kind or '', request.title)
         return await _steer_project_thread(authority, parent, row, generation, principal, sid, request.text,
-                                           request.kind or '', task)
+                                           request.kind or '', task, request.title)
 
 
 def _past_task(store, sid, *, in_project=False):
@@ -402,7 +409,7 @@ def _past_task(store, sid, *, in_project=False):
                       'phase': 'finished'}
 
 
-async def _steer_assignment(authority, parent, row, generation, principal, sid, task, text, kind):
+async def _steer_assignment(authority, parent, row, generation, principal, sid, task, text, kind, title=''):
     """Hand one of Home's assignments outside projects the user's words: into its running turn, as its next turn while
     its own work is unfinished, or else as a new assignment that links to it. The caller holds ``_lock``."""
     from gateway.session_queued_controls import send_or_steer, sent_status
@@ -432,13 +439,14 @@ async def _steer_assignment(authority, parent, row, generation, principal, sid, 
                          before=task['request_id'] if running is not None else None)
             status = await send_or_steer(authority, actor, Submission(request_id, ref, {'text': text}, 'queue'), running)
             return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': status}
-    return await _follow_up(authority, parent, row, generation, principal, text, '', earlier)
+    return await _follow_up(authority, parent, row, generation, principal, text, '', earlier,
+                            title or task['title'] or board_title(text))
 
 
-async def _follow_up(authority, parent, row, generation, principal, text, project, card):
+async def _follow_up(authority, parent, row, generation, principal, text, project, card, title):
     """Start *text* as a new assignment of Home's that links to *card*'s thread, which is left as it is."""
     # Not validated again: the pointer may carry a brief at the length limit past it.
-    task = Task.model_construct(title=board_title(text), project=project, model=None, effort=None, brief=f'{text}\n\n{thread_reuse.earlier(card)}')
+    task = Task.model_construct(title=title, project=project, model=None, effort=None, brief=f'{text}\n\n{thread_reuse.earlier(card)}')
     return {**await _dispatch(authority, parent, row, generation, principal, task), **thread_reuse.moved(card)}
 
 
@@ -453,7 +461,7 @@ async def _track(authority, store, sid, principal, request_id, title, before=Non
     _start_supervisor(authority)
 
 
-async def _steer_project_thread(authority, parent, row, generation, principal, sid, text, kind='', task=None):
+async def _steer_project_thread(authority, parent, row, generation, principal, sid, text, kind='', task=None, title=''):
     """A project's thread: its manager's, or one Home started there as *task*, which takes the user's words as they are
     and stays followed."""
     from gateway import project_board_rpc as board_rpc
@@ -467,13 +475,14 @@ async def _steer_project_thread(authority, parent, row, generation, principal, s
     if task is None:
         name = await asyncio.to_thread(main_agent_name, store)
         return await send_to_thread(authority, parent, row, generation, actor, pid, sid,
-                                    f"From {name}, on the user's behalf:\n\n{text}", request_id, kind)
+                                    f"From {name}, on the user's behalf:\n\n{text}", request_id, kind, title=title)
 
     async def track(running):
         await _track(authority, store, sid, principal, request_id, task['title'],
                      before=task['request_id'] if running else None)
     return await send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id, kind, track=track,
-                                start_new=partial(_follow_up, authority, parent, row, generation, principal, text, pid))
+                                start_new=lambda card: _follow_up(authority, parent, row, generation, principal, text, pid,
+                                                                  card, title or card['title']))
 
 
 def _thread_project(db, sid):
@@ -489,8 +498,8 @@ async def dispatch(authority, parent, row, generation, task):
 
 
 async def _dispatch(authority, parent, row, generation, principal, task):
-    from gateway.session_assist import project_block
     from gateway.session_local_title import title_new_session, validate_title
+    from gateway.session_project_manager_tools import project_context
     store = authority_persistence(authority)
     async with async_owner_scope(authority):
         actor = SessionActor(principal, authority.profile_id, _CAPABILITIES, 'home-dispatch')
@@ -530,7 +539,7 @@ async def _dispatch(authority, parent, row, generation, principal, task):
         await _track(authority, store, sid, principal, request_id, title)
         _check_claim(authority, parent, row, generation)
         if project is not None:
-            text = project_block(project.to_dict()) + '\n\n' + text
+            text = f'{await project_context(authority, project)}\n\n{text}'
         receipt = await authority.submit(actor, Submission(request_id, child, {'text': text}, 'queue'))
         if project is not None:
             await asyncio.to_thread(sync_membership, authority, sid, board_text)

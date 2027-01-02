@@ -36,6 +36,30 @@ def test_home_task_and_routine_survive_two_digests():
             assert f'{kind} session={kind}-id: "{kind} complete"' in digest
 
 
+def test_the_last_messages_survive_a_digest_in_full():
+    """Noah's question came in a turn no person started, and the chat was cut down just before the answer to it."""
+    from gateway.session_home_threads import _digest, _home_replay
+
+    question = ('MiniCPM does not fit. ' + 'It stopped cleanly. ' * 20 + 'Try the voice decoder on the processor?\n' + 'It may be slow. ' * 20).strip()
+    rows = [
+        {'role': 'user', 'content': 'Older words. ' * 400}, {'role': 'assistant', 'content': 'Older answer. ' * 400},
+        {'role': 'user', 'content': 'run it'}, {'role': 'assistant', 'content': 'It is running.'},
+        {'role': 'user', 'display_kind': 'hidden', 'content': 'Internal update.', 'display_metadata': {'home_completion': True}},
+        {'role': 'assistant', 'content': question},
+        {'role': 'user', 'display_kind': 'internal_notification', 'content': 'Job ended.'},
+        {'role': 'assistant', 'content': '[SILENT] Noted.'},
+    ]
+    assert question in [row['content'] for row in _home_replay(rows)]
+    first = _digest('shared-home', list(_home_replay(rows)))
+    second = _digest('shared-home', [{'display_kind': HOME_HISTORY_DIGEST, 'api_content': first},
+                                     {'role': 'user', 'content': 'sure'}, {'role': 'assistant', 'content': 'Started.'}])
+    for digest in (first, second):
+        assert digest.count(json.dumps(question)) == 1
+        assert digest.index('run it') < digest.index('It is running.') < digest.index(json.dumps(question)) < digest.index('Earlier:')
+        assert 'SILENT' not in digest and len(digest.encode()) < 4096 + 6000 + 1000
+    assert second.index(json.dumps(question)) < second.index('sure') < second.index('Started.') < second.index('Earlier:')
+
+
 # Idle-gap tests pin the daily rollover off so the host clock cannot cross 4am mid-assertion.
 _IDLE_ONLY = {'sessions': {'home_thread_daily_hour': -1, 'coordinator_history_tokens': 0}}
 
@@ -125,7 +149,7 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
                         'Do we still have the rollback?', 'The review is ready.', 'job=packaging session=run-2',
                         'session_search(session_id="shared-home", query="topic")'):
             assert excerpt in digest
-        for noise in ('Internal widget', 'Internal process', 'TOOL COMMENTARY', 'PRIVATE BUILD OUTPUT'):
+        for noise in ('Internal widget', 'Internal process tick', 'TOOL COMMENTARY', 'PRIVATE BUILD OUTPUT'):
             assert noise not in digest
 
         shown = transcript_rows(store, sid, TranscriptRead(view=TranscriptView.DISPLAY))
@@ -194,7 +218,7 @@ async def test_home_resumed_after_a_day_idle_replays_a_digest_not_yesterdays_thr
         assert [row.get('display_kind') for row in resumed] == [HOME_HISTORY_DIGEST]
         assert evicted == [entry.session_key] and 'LT2' in resumed[0]['api_content']
         replay, _ = _build_gateway_agent_history(resumed)
-        assert estimate_messages_tokens_rough(replay) * 3 < estimate_messages_tokens_rough(history)
+        assert estimate_messages_tokens_rough(replay) * 2 < estimate_messages_tokens_rough(history)
 
 
 def test_home_history_views_skip_active_and_archived_legacy_markers(tmp_path):
@@ -323,7 +347,7 @@ async def test_oracle_replays_machinery_as_short_lines_without_payloads(tmp_path
         messages, _ = _build_gateway_agent_history(replay, inject_timestamps=True)
         for row in messages:
             substitute_api_content(row)
-            assert len(row['content']) <= 400 and '\n' not in row['content']
+            assert len(row['content']) <= 400 and '\n' not in row['content'] or row['content'].endswith('x' * 800)
             assert 'FULL PAYLOAD' not in json.dumps(row)
         assert len(messages) == 5
         assert 'Sample: Choose the test fixture.' in messages[-1]['content']

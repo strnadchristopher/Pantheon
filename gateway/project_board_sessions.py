@@ -10,7 +10,7 @@ import uuid
 import weakref
 from pathlib import Path
 
-from gateway import asks
+from gateway import asks, work
 from gateway.agent_identity import agent_name, agent_note, assign_agent
 from gateway.ask_reading import UNWORDED, closing_ask
 from gateway.project_board_leftovers import leftovers
@@ -568,14 +568,14 @@ def _held(store, row, sid, seq, found, why, *, old):
     if ask is None and found and not old and not asks.raised_since(store, sid, seq):
         kind, text, said, worded = found
         ask = asks.create(store, session_id=sid, seq=seq, project_id=row['project_id'], kind=kind,
-                          text=text, why=said or why, worded=worded, level='manager')
+                          text=text, why=said or why, worded=worded, level=work.holder(store, sid))
     if ask is None or ask['state'] != 'open':
         return None
     if ask['level'] == 'person':
         return dict(status='needs_you', detail=ask['message'] or ask['text'])
-    if not (ask['message'] or ask['worded']):
-        return dict(status='running', detail='Its Project Manager is working out what this still needs.')
     holder = 'its Project Manager' if ask['level'] == 'manager' else 'the main agent'
+    if not (ask['message'] or ask['worded']):
+        return dict(status='running', detail=f'{holder[0].upper()}{holder[1:]} is working out what this still needs.')
     return dict(status='running', detail=f"Asked {holder}: {ask['text']}"[:240])
 
 

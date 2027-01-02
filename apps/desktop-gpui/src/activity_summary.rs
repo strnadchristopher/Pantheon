@@ -247,10 +247,10 @@ pub fn tool(name: &str, args: &Value) -> Summary {
             _ => Summary::new("Using", "the computer"),
         },
         "delegate_task" | "subagent" | "task" | "spawn_agent" => match action {
-            "list" => Summary::new("Checking", "subagents"),
-            "stop" => Summary::new("Stopping", "a subagent"),
-            "steer" => Summary::new("Sending", "a note to a subagent"),
-            _ => Summary::new("Handing off", "work to a subagent"),
+            "list" => Summary::new("Checking", "helpers"),
+            "stop" => Summary::new("Stopping", "a helper"),
+            "steer" => Summary::new("Sending", "a note to a helper"),
+            _ => Summary::new("Handing off", "work to a helper"),
         },
         "todo" | "todo_write" | "todo_list" | "update_plan" | "todos" => {
             Summary::new("Planning", "next steps")
@@ -1356,7 +1356,7 @@ mod tests {
             (
                 "delegate_task",
                 json!({"goal": "do the private thing"}),
-                "Handing off work to a subagent",
+                "Handing off work to a helper",
             ),
             (
                 "tool_call",

@@ -23,7 +23,8 @@ from hermes_cli.sqlite_util import write_txn
 from persistence.conversation.usage import UsageDelta
 from tests.fixtures.storage_seed import seed_messages
 from persistence.core.errors import AuthorityRefusal
-from tests.gateway.test_agent_message import agent_thread, finish, message, use_owner
+from gateway.session_cli_turn import cli_turn
+from tests.gateway.test_agent_message import agent_thread, finish, message, tool, use_owner
 from tests.gateway.test_home_dispatch import _stop, _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, synthetic_owner
@@ -153,7 +154,7 @@ async def test_the_main_agents_message_to_a_finished_thread_starts_a_new_one(tmp
                 authority.executing[ctx.parent], ctx.env.owner.subject, ctx.sid, 'Write the summary.')
         result = await ctx.turn(steer)
         assert result['new_thread'] and result['session_id'] != ctx.sid
-        assert ctx.card(result['session_id'])['title'] == 'Write the summary.'
+        assert ctx.card(result['session_id'])['title'] == ctx.card(ctx.sid)['title'], 'it takes over the same work'
 
 
 @pytest.mark.asyncio
@@ -377,6 +378,99 @@ async def test_a_coordinators_correction_does_not_wait_for_a_running_command(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('reads', [True, False])
+async def test_the_answer_to_an_ask_reaches_the_turn_that_waits_for_it(tmp_path, monkeypatch, reads):
+    """A thread asks its manager and goes on with a long command. The answer moves the command to the background and
+    is read in the same turn, signed by the manager. Unread, it is the thread's next turn, once."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        parent = (await resolve(env))['session_id']
+        sid, name = agent_thread(env, 'voice')
+        agent, seen, sent = Agent(), [], []
+        agent._tool_worker_threads, agent._tool_worker_threads_lock = set(), threading.Lock()
+
+        def command():
+            with _registered_tool_worker(agent):
+                return json.loads(terminal_tool("python3 -c 'import time; time.sleep(60)'", task_id='asker', timeout=90))
+
+        async def model(event):
+            if event.source.chat_id == parent:
+                ask, = asks.listed(env.store)
+                sent.append(await message(parent, name, 'Yes, start it once.', kind='result', ask=ask['id']))
+                return finish()
+            seen.append(event.text)
+            if len(seen) == 1:
+                env.authority.adopt_agent(sid, env.authority.executing[sid], agent)
+                asks.create(env.store, session_id=sid, seq=1, kind='question', text='May I start it?', why='It is his call.',
+                            level='manager', project_id=env.pid)
+                seen.append(await asyncio.to_thread(command))
+                await messages.flush(env.authority)  # the loop's pass does not take it from the turn that still runs
+                if reads:
+                    seen.append(agent._drain_pending_steer())
+                    seen.append(await tool(sid, action='read'))
+                    seen.append(await tool(sid, action='read'))
+            return finish()
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='work', text='Work')
+        await async_wait_until(lambda: agent._tool_worker_threads, what='the command runs')
+        await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='ask', text='Answer it')
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), timeout=20, what='the thread ended its turn')
+        process_registry.kill_process(seen[1]['session_id'])
+        assert seen[1]['status'] == 'yielded_to_background', seen
+        assert sent[0]['status'] == 'queued' and 'read it at their next step' in sent[0]['note'], sent
+        assert asks.listed(env.store) == []
+        await messages.flush(env.authority)
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='settled')
+        if reads:
+            assert 'not the user' in seen[2] and 'Yes, start it once.' not in seen[2], 'only the notice speaks as a steer'
+            assert [item['text'] for item in seen[3]['messages']] == ['Yes, start it once.'] and 'approve nothing' in seen[3]['note']
+            assert seen[4]['messages'] == [] and len(seen) == 5, 'read once, and no turn of its own'
+        else:
+            assert len(seen) == 3 and seen[2].endswith('Yes, start it once.'), seen
+            assert agent._drain_pending_steer() is None, 'the unread notice never reaches a later turn'
+
+
+@pytest.mark.asyncio
+async def test_messages_for_a_thread_at_work_never_queue_and_are_read_together(tmp_path, monkeypatch):
+    """Two messages from another thread: one notice, both read signed in the running turn, and what is sent back counts
+    as the next message of their exchange, so two threads at work cannot keep each other going without end."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        (first, ada), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        agent, said, ready, wrote = Agent(), {}, asyncio.Event(), asyncio.Event()
+
+        async def model(event):
+            sid = event.source.chat_id
+            if sid == first and 'work' not in said:
+                env.authority.adopt_agent(sid, env.authority.executing[sid], agent)
+                said['work'] = event.text
+                ready.set()
+                await wrote.wait()
+                said['notice'] = agent._drain_pending_steer()
+                said['read'] = await tool(sid, action='read')
+                said['reply'] = await message(sid, bo, 'Port 9', kind='result')
+            elif sid == second and 'sent' not in said:
+                said['sent'] = [await message(sid, ada, text, kind='question') for text in ('Which port?', 'Which host?')]
+                said['queued'] = [row.status for row in env.store.admissions.list(session_id=first)]
+                wrote.set()
+            elif sid == second:
+                said['back'] = cli_turn(event.message_id)['turn_author']['hops']
+            return finish()
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='work', text='Work')
+        await ready.wait()
+        await rpc(env.viewer, 'prompt.submit', session_id=second, input_id='ask', text='Ask it')
+        await async_wait_until(lambda: 'back' in said, what='the reply arrived')
+        assert [item['status'] for item in said['sent']] == ['queued', 'queued'], said
+        assert said['queued'] == ['started'], 'nothing waits in the thread\'s queue'
+        assert said['notice'].count('From the gateway') == 1 and 'Which' not in said['notice']
+        assert [(item['from'], item['text']) for item in said['read']['messages']] == [(bo, 'Which port?'), (bo, 'Which host?')]
+        assert said['back'] == 2
+        await messages.flush(env.authority)
+        assert not env.store.admissions.list(session_id=first) and len(env.store.admissions.list(session_id=first, pending_only=False)) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_agents_message_hands_no_new_work_to_a_finished_thread(tmp_path, monkeypatch):
     """Only a handoff, or a message that says no kind, is new work. Writing back to whoever wrote is no exception."""
     async with project_gateway(tmp_path, monkeypatch) as env:
@@ -477,11 +571,12 @@ async def test_home_work_for_a_finished_assignment_starts_one_linked_assignment(
             await async_wait_until(lambda: received and not env.store.admissions.list(session_id=sid), what='it ends')
             if reported:
                 await async_wait_until(lambda: sid not in home._active(env.store), timeout=30, what='Home was told')
-            one, again = await tool('home_steer', dict(session_id=sid, text='Now check the other one.'), 2)
+            one, again = await tool('home_steer', dict(session_id=sid, text='Alex says: "check the other one".'), 2)
             assert one.get('new_thread') and one['session_id'] == again['session_id'] != sid, one
             await async_wait_until(lambda: len(received) == 2, what='the new assignment runs')
             assert received[1][0] == one['session_id']
-            assert 'Now check the other one.' in received[1][1] and f'@session:{sid}' in received[1][1]
+            assert 'check the other one' in received[1][1] and f'@session:{sid}' in received[1][1]
+            assert env.store.sessions.get(one['session_id']).title == 'Check it #2', 'not "Alex says"'
         finally:
             await _stop(env.authority)
 
@@ -556,8 +651,9 @@ async def test_home_follows_new_work_handed_to_its_long_running_assignment_in_a_
         target = physical_target(ctx.env.authority, SessionRef(ctx.env.authority.profile_id, ctx.sid))
         ctx.store.usage.queue_usage(target, UsageDelta(api_call_count=900))
         ctx.store.usage.flush_usage()
-        new = await ctx.tool('home_steer', session_id=ctx.sid, text='Build the other page.', kind='handoff')
+        new = await ctx.tool('home_steer', session_id=ctx.sid, text='Build the other page.', kind='handoff', title='Other page')
         assert new.get('new_thread') and new['session_id'] != ctx.sid, new
+        assert ctx.store.sessions.get(new['session_id']).title == 'Other page'
         assert (ctx.store.sessions.get(new['session_id']).project_id or '') == (ctx.env.pid if project else '')
         await async_wait_until(lambda: any('Outcome 2.' in text for text in ctx.reports), timeout=30, what='the new outcome')
         assert ctx.received[1][0] == new['session_id'] and f'@session:{ctx.sid}' in ctx.received[1][1]

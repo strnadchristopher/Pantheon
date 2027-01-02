@@ -394,49 +394,6 @@ fn recap(summary: &str) -> Option<String> {
     (!cut && sentence.chars().count() <= RECAP_MAX).then(|| sentence.to_owned())
 }
 
-/// The second line of an active Oracle dispatch's card: what the subagent is
-/// doing, in words. Only `started` and `blocked` cards are shown.
-pub fn subagent_status(phase: &str) -> &'static str {
-    match phase {
-        "blocked" => "Subagent · Needs you",
-        "stalled" => "Subagent · Stalled",
-        _ => "Subagent · Working",
-    }
-}
-
-/// Home's active subagents. The gateway's dispatch ledger is the source of truth
-/// when the client has it (`subagent.list` `thralls`): it drops a task once its
-/// outcome posts and marks one stalled when its session stops advancing. Older
-/// gateways fall back to the transcript's task cards.
-pub fn home_roster<'a>(
-    ledger: Option<&'a [crate::activity_state::HomeSubagent]>,
-    messages: &'a [Message],
-) -> Vec<HomeTask<'a>> {
-    match ledger {
-        Some(subagents) => subagents
-            .iter()
-            .map(|task| HomeTask {
-                session: &task.session,
-                title: &task.title,
-                phase: &task.phase,
-            })
-            .collect(),
-        None => active_home_tasks(messages),
-    }
-}
-
-pub fn active_home_tasks(messages: &[Message]) -> Vec<HomeTask<'_>> {
-    let mut seen = std::collections::HashSet::new();
-    let mut active: Vec<_> = messages
-        .iter()
-        .rev()
-        .filter_map(HomeTask::from_notice)
-        .filter(|task| seen.insert(task.session) && matches!(task.phase, "started" | "blocked"))
-        .collect();
-    active.reverse();
-    active
-}
-
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1089,69 +1046,10 @@ mod tests {
         assert_eq!(rows[1].text(), "I started the verification.");
         assert!(rows[1].reasoning_text().is_empty());
         assert!(is_machine_notice(&rows[2]));
-        assert_eq!(active_home_tasks(&rows)[0].session, "task");
         assert!(!crate::activity_state::visible_indices(&rows, false).contains(&3));
-        let mut outcome = rows[3].clone();
-        outcome.display_metadata["home_task"]["phase"] = "finished".into();
-        rows.push(outcome);
-        assert!(active_home_tasks(&rows).is_empty());
-        assert_eq!(subagent_status("started"), "Subagent · Working");
-        assert_eq!(subagent_status("blocked"), "Subagent · Needs you");
         assert!(home_activity_noise("reasoning.delta"));
         assert!(!home_activity_noise("approval.request"));
         assert!(!home_activity_noise("message.complete"));
-    }
-
-    /// The Home roster follows the gateway's dispatch ledger once it has one:
-    /// cards whose outcomes this client missed no longer count as Working, and a
-    /// stuck task reads Stalled.
-    #[test]
-    fn home_roster_trusts_the_dispatch_ledger_over_stale_cards() {
-        let started = |session: &str, title: &str| {
-            notice(
-                "Task started.",
-                serde_json::json!({"session": session, "title": title, "phase": "started"}),
-            )
-        };
-        // Four started cards whose finished cards never reached this client.
-        let rows = vec![
-            started("promote", "Promote beta to main"),
-            started("accelerate", "Accelerate agent iteration"),
-            started("overlap", "Fix GPUI text overlap"),
-            started("fast-lane", "Beta fast lane"),
-        ];
-        assert_eq!(
-            home_roster(None, &rows).len(),
-            4,
-            "older gateways keep the card fallback"
-        );
-        let ledger = vec![
-            crate::activity_state::HomeSubagent {
-                session: "live".into(),
-                title: "Finish agent iteration superhighway".into(),
-                phase: "started".into(),
-            },
-            crate::activity_state::HomeSubagent {
-                session: "stuck".into(),
-                title: "Accelerate agent iteration".into(),
-                phase: "stalled".into(),
-            },
-        ];
-        let roster = home_roster(Some(&ledger), &rows);
-        assert_eq!(
-            roster
-                .iter()
-                .map(|task| (task.session, subagent_status(task.phase)))
-                .collect::<Vec<_>>(),
-            [
-                ("live", "Subagent · Working"),
-                ("stuck", "Subagent · Stalled")
-            ]
-        );
-        assert!(
-            home_roster(Some(&[]), &rows).is_empty(),
-            "an empty ledger means none are active"
-        );
     }
 
     #[test]

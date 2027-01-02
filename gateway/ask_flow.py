@@ -12,7 +12,7 @@ from functools import partial
 import logging
 import time
 
-from gateway import agent_stops as stops, asks
+from gateway import agent_stops as stops, asks, work
 from gateway.owner_identity import host_owner_subject
 from gateway.session_agent_message import (CAPABILITIES, MAX_HOPS, HOURLY_LIMIT, act_on_stop, agents_of, ask_request, calling,
                                            from_tool, hops_of, sent_this_hour, stamp, submission_text)
@@ -67,12 +67,15 @@ async def _act(authority, session_id, args):
         session_id = me.session_id  # a scheduled run asks and settles from the chat of the agent it acts for
         action, text = args['action'], str(args.get('text') or '').strip()
         if action == 'ask':
-            work = partial(asks.create, store, session_id=session_id, seq=turn.seq, project_id=me.project_id,
+            level = _LEVEL[me.role]
+            if level == 'manager':
+                level = await asyncio.to_thread(work.holder, store, session_id)
+            create = partial(asks.create, store, session_id=session_id, seq=turn.seq, project_id=me.project_id,
                            kind='task' if args.get('kind') == 'task' else 'question', text=text,
-                           why=args.get('why'), choices=args.get('choices'), level=_LEVEL[me.role],
+                           why=args.get('why'), choices=args.get('choices'), level=level,
                            replace=not me.schedule)  # a fresh run was never told what its chat has open
             check()
-            ask = await tracked_write(authority, work)
+            ask = await tracked_write(authority, create)
             holder = {'manager': 'your Project Manager', 'main': 'the main agent', 'person': 'the user'}[ask['level']]
             return {'success': True, 'ask': ask['id'], 'with': holder,
                     'note': 'Do what does not depend on it, then end your turn. The answer arrives as its own turn. '

@@ -253,7 +253,10 @@ impl Workspace {
                     .justify_center()
                     .gap(px(1.))
                     .children(pills)
-                    .child(row_title(item.title.clone()))
+                    .child(row_title(hermes_desktop_gpui::wire::thread_label(
+                        ask.shown.row.agent_name.as_deref(),
+                        &item.title,
+                    )))
                     .child(
                         div()
                             .w_full()
