@@ -110,9 +110,14 @@ def _answer_saved(store, session_id) -> bool:
     """Whether a lost turn saved its final answer: the transcript ends with it, not with a reply that a stop gate
     (``agent/turn_stop_gates.py``) or a cut-off sent back to work. Every message it read is stored before that."""
     from persistence.conversation.messages import TranscriptRead
+    from persistence.core.errors import PersistenceError
     segment = store.lineage.current_segments([session_id]).get(session_id, session_id)
-    rows = [row for row in store.messages.read_transcript(segment, TranscriptRead(limit=64, latest=True))
-            if row.role not in ('session_meta', 'system')]
+    try:
+        read = store.messages.read_transcript(segment, TranscriptRead(limit=64, latest=True))
+    except PersistenceError:  # one damaged chat must not keep the gateway from starting
+        logger.warning('Could not read whether the lost turn of session %s was answered', session_id, exc_info=True)
+        return False
+    rows = [row for row in read if row.role not in ('session_meta', 'system')]
     last = rows[-1] if rows else None
     return (last is not None and last.role == 'assistant' and not last.tool_calls and not last.display_kind
             and last.finish_reason in (None, '', 'stop') and bool(str(last.content or '').strip()))
