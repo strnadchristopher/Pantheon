@@ -7,10 +7,12 @@ A real daemon on a disposable home, real SQLite, the real terminal tool and a lo
 * while the model is answering, and between turns: nothing is lost or repeated.
 * the gateway is SIGKILLed inside a command: that turn closes quoting its message and is never run again, what was
   queued behind it runs, and new messages work.
+* the gateway is SIGKILLed after a message moved the command to the background: the turn continues, and is told that
+  the command's result is unknown.
 """
 import asyncio
 import base64
-from contextlib import closing
+from contextlib import closing, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -52,11 +54,11 @@ class Model(BaseHTTPRequestHandler):
         text = _text(last) if last.get('role') == 'user' else ''
         self.server.requests.append({'at': time.monotonic(), 'messages': messages})
         message = {'role': 'assistant', 'content': 'ACK'}
-        if text.endswith('THINK'):
+        if 'THINK' in text:
             self.server.thinking.set()
             self.server.release.wait(60)
         for name, command in self.server.commands.items():
-            if text.endswith(name):
+            if text.endswith(name) and 'backend restart' not in text:  # a continuation quotes the request
                 message = {'role': 'assistant', 'content': None, 'tool_calls': [{
                     'index': 0, 'id': f'call_{len(self.server.requests)}', 'type': 'function',
                     'function': {'name': 'terminal', 'arguments': json.dumps({'command': command})}}]}
@@ -78,18 +80,14 @@ class Model(BaseHTTPRequestHandler):
             pass
 
 
-@pytest.mark.platforms('linux')
-def test_a_persons_messages_are_read_now_once_and_in_order(tmp_path):
-    root = Path(__file__).resolve().parents[2]
-    home, user, ran = tmp_path / 'state', tmp_path / 'user', tmp_path / 'ran.log'
+def _serve(tmp_path, commands):
+    """The loopback model, its URL and the environment of a daemon on a disposable home that uses it."""
+    home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.daemon_threads, peer.block_on_close = True, False
-    peer.requests, peer.thinking, peer.release = [], threading.Event(), threading.Event()
-    peer.commands = {
-        'RUN_BUILD': f"echo build >> {ran}; python3 -c 'import time; time.sleep(20)'; echo built >> {ran}; echo RESULT_77; exit 3",
-        'RUN_DEPLOY': f"echo deploy >> {ran}; python3 -c 'import time; time.sleep(300)'"}
+    peer.requests, peer.thinking, peer.release, peer.commands = [], threading.Event(), threading.Event(), commands
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
     (home / 'config.yaml').write_text(json.dumps({
@@ -98,9 +96,18 @@ def test_a_persons_messages_are_read_now_once_and_in_order(tmp_path):
         'auxiliary': {'title_generation': {'enabled': False}}, 'terminal': {'cwd': str(home), 'timeout': 400},
         'approvals': {'mode': 'off'}, 'platform_toolsets': {'cli': ['terminal']}}))
     env = child_env()
-    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
+    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
                HERMES_GATEWAY_EXTERNAL_SUPERVISOR='1')
+    return peer, url, env
+
+
+@pytest.mark.platforms('linux')
+def test_a_persons_messages_are_read_now_once_and_in_order(tmp_path):
+    root, home, ran = Path(__file__).resolve().parents[2], tmp_path / 'state', tmp_path / 'ran.log'
+    peer, url, env = _serve(tmp_path, {
+        'RUN_BUILD': f"echo build >> {ran}; python3 -c 'import time; time.sleep(20)'; echo built >> {ran}; echo RESULT_77; exit 3",
+        'RUN_DEPLOY': f"echo deploy >> {ran}; python3 -c 'import time; time.sleep(300)'"})
 
     def rows():
         with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
@@ -207,3 +214,55 @@ def test_a_persons_messages_are_read_now_once_and_in_order(tmp_path):
     assert 'exit code 3' in result.lower() or 'exit_code=3' in result or 'code 3' in result, result
     notices = [str(m.get('text') or m.get('content')) for m in shown if m.get('display_kind') == 'failed_turn']
     assert len(notices) == 1 and '"RUN_DEPLOY"' in notices[0] and 'not be run again' in notices[0], notices
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.live_system_guard_bypass  # the command outlives its gateway, so it is no child of this test when it is ended
+def test_a_turn_resumed_after_a_kill_is_not_left_waiting_for_a_backgrounded_command(tmp_path):
+    """A message moved the command to the background, then the gateway was SIGKILLed: the turn continues, the command is
+    not started again, and the model is told that its result is unknown."""
+    root, home, ran = Path(__file__).resolve().parents[2], tmp_path / 'state', tmp_path / 'ran.log'
+    peer, url, env = _serve(tmp_path, {
+        'RUN_DEPLOY': f"echo $$ >> {ran}; python3 -c 'import time; time.sleep(300)'"})
+
+    async def call(ws, method, **params):
+        reply = await rpc(ws, method, **params)
+        assert 'result' in reply, reply
+        return reply['result']
+
+    async def first(desc, owner):
+        async with websocket(home, desc) as ws:
+            sid = (await call(ws, 'session.create', source='gui', request_id='bg', cwd=str(home), model='join-model',
+                              provider='custom', base_url=url, toolsets=['terminal']))['session_id']
+            await call(ws, 'prompt.submit', session_id=sid, submission_id='RUN_DEPLOY', text='RUN_DEPLOY')
+            await async_wait_until(ran.exists, timeout=60, interval=.05, what='the command starts')
+            await call(ws, 'prompt.submit', session_id=sid, submission_id='THINK', text='THINK')
+            await async_wait_until(peer.thinking.is_set, timeout=60, interval=.05, what='the message reaches the model')
+            os.kill(owner.pid, signal.SIGKILL)
+            await asyncio.to_thread(owner.wait, 30)
+
+    def resumed():
+        return next((r['messages'] for r in peer.requests if 'backend restart' in _text((r['messages'] or [{}])[-1])), None)
+
+    async def second():
+        await async_wait_until(resumed, timeout=60, interval=.05, what='the turn continues')
+
+    try:
+        with daemon(root, home, env, barrier=False) as (owner, desc):
+            asyncio.run(first(desc, owner))
+        os.killpg(int(ran.read_text().split()[0]), signal.SIGKILL)  # the command ends while no gateway runs
+        peer.release.set()
+        with daemon(root, home, env, barrier=False):
+            asyncio.run(second())
+    finally:
+        peer.release.set()
+        peer.shutdown()
+        peer.server_close()
+        for pid in ran.read_text().split() if ran.exists() else ():
+            with suppress(ProcessLookupError):
+                os.killpg(int(pid), signal.SIGKILL)
+
+    messages = resumed()
+    assert any('yielded_to_background' in _text(m) for m in messages if m['role'] == 'tool'), messages
+    assert 'its result is unknown' in _text(messages[-1]), messages[-1]
+    assert len(ran.read_text().split()) == 1, 'the command ran again'

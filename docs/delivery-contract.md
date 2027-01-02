@@ -111,9 +111,11 @@ Events at or below the last applied sequence are ignored, so a replay cannot dra
 - While draining, the gateway either saves new input durably or refuses it with `runtime_draining`. It
   never accepts input it has not saved.
 - Queued messages belong to the database, not the process, so the next gateway runs them.
-- A turn cut off by a restart resumes from its transcript, unless an action with side effects has no
-  recorded result. In a local chat that turn then closes with a `failed_turn` notice, and the messages behind
-  it run. An API turn waits for its caller.
+- A turn cut off by a restart resumes from its transcript, and is told that the result of any command left in
+  the background is unknown.
+- After a hard kill it does not resume if an action with side effects has no recorded result, a person stopped
+  it, it was already resumed twice, or its transcript can't be read. In a local chat it then closes with a
+  `failed_turn` notice, and the messages behind it run. An API turn waits for its caller.
 - The notice's `display_metadata` is what a client needs to offer a retry: `admission_id` and `submission_id` of
   the lost message, the full `text` (every message that turn took, a blank line between them) and `attachments`
   as `[{path, mime}]`, which `prompt.submit` accepts for 24 hours. `attachments_lost: true` says some or all

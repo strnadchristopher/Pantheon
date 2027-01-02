@@ -68,22 +68,29 @@ MAX_ATTEMPTS = 2
 RESUMING_NOTICE = ('Hermes restarted in the middle of this turn. It picks the turn back up from here '
                    'once it reconnects. If nothing happens, send your message again.')
 
+# A recovered process has no exit status to collect, so its completion notice may never come.
+_BACKGROUND = ('A command left running in the background may have ended or still be running: its result is unknown, '
+               'and the notice promised for its end may never come. Check it yourself, and do not start it again '
+               'before you have. ')
+
 _NOTE = ('[System note: Your previous turn was interrupted by a Hermes backend restart before it finished. '
          'Everything above this note is exactly what had happened: finished tool calls kept their results, '
          'and a tool the restart cut short is recorded as interrupted (its command may have partly run). A '
          'tool that was waiting for approval never ran. Check the current state before redoing anything '
-         'with side effects, do not repeat work that already completed, then finish the request. The '
-         'interrupted request was:]\n\n')
+         'with side effects, do not repeat work that already completed, then finish the request. ' + _BACKGROUND +
+         'The interrupted request was:]\n\n')
 
 _FORCED_NOTE = ('[System note: This turn was interrupted by a Hermes backend restart before it '
                 'finished. Continue it now from everything above this note.{doing} Before repeating any step that '
                 'reaches outside this chat (an install, a push, a merge, a deploy, a message sent, a purchase), '
-                'check the real state first: it may have partly or fully happened. Do not repeat finished work. '
+                'check the real state first: it may have partly or fully happened. Do not repeat finished work. ' +
+                _BACKGROUND +
                 'The pause itself needs nothing from anyone, so do not report it. The interrupted request '
                 'began:]\n\n')
 # The turn that asked for the restart itself: it is told the result, which it owes the chat.
 _REQUESTED_NOTE = ('[System note: The backend restart this turn asked for is finished. {report} Do not restart '
-                   'again. Tell the user the result, then finish anything left of the request, which began:]\n\n')
+                   'again. ' + _BACKGROUND + 'Tell the user the result, then finish anything left of the request, '
+                   'which began:]\n\n')
 _FORCED_REQUEST_CHARS = 400
 _DOING_CHARS = 300
 
