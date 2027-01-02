@@ -100,7 +100,8 @@ pub fn keep_opening_prompts(
         });
         // A row with no id (a live bubble, an older gateway): the newest thing said is this prompt.
         let by_words = shown().find(|row| row.role == "user").is_some_and(|row| {
-            row.display_metadata["submission_id"].is_null() && row.text() == prompt.text
+            row.display_metadata["submission_id"].is_null()
+                && crate::user_images::same_message(&row.text(), &prompt.text)
         });
         if by_id || by_words || in_flight == Some(prompt.text.as_str()) {
             continue;

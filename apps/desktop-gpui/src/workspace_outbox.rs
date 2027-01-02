@@ -455,6 +455,7 @@ impl Workspace {
                     if !tile.shows_recent(&entry.text) {
                         let mut row = hermes_desktop_gpui::wire::Message::plain("user", entry.text);
                         row.audience = entry.audience;
+                        hermes_desktop_gpui::user_images::attach(&mut row, &entry.attachments);
                         tile.push_message(row);
                         tile.animated_from = tile.messages.len();
                     }

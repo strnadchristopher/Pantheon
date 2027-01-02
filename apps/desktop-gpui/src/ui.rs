@@ -20,6 +20,9 @@ pub(crate) use thread_ui::ThreadView;
 pub(crate) mod row_fade;
 #[path = "transcript_edge.rs"]
 pub(crate) mod transcript_edge;
+#[cfg(test)]
+#[path = "user_bubble_tests.rs"]
+mod user_bubble_tests;
 
 use crate::discovery;
 use crate::{
@@ -2960,6 +2963,18 @@ impl ReplyPart {
     }
 }
 
+/// The width limit of a user bubble, held by a box around it. On the bubble itself the limit came
+/// after its text was measured at the full row width, so text that wrapped only at the narrower
+/// width spilled out below the bubble.
+pub(crate) fn bubble_cap(chat: bool) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .justify_end()
+        .when(chat, |cap| cap.max_w(crate::theme::scaled(BUBBLE_MAX)))
+}
+
 pub(crate) fn render_message(
     message: &Message,
     cached_blocks: Option<&[crate::markdown::MdBlock]>,
@@ -2983,7 +2998,7 @@ pub(crate) fn render_message(
             let blocks = match cached_blocks {
                 Some(blocks) => blocks,
                 None => {
-                    owned = crate::markdown::parse(&text);
+                    owned = hermes_desktop_gpui::user_images::blocks(message);
                     &owned
                 }
             };
@@ -3010,60 +3025,60 @@ pub(crate) fn render_message(
                 // live (a 👍 on a follow-up mid-turn) never moves the transcript.
                 .pb(px(landing::PROMPT_CLEARANCE))
                 .child(
-                    column()
-                        .min_w_0()
-                        .max_w_full()
-                        .when(palette.classic, |bubble| {
-                            bubble
-                                .w_full()
-                                .max_w_full()
-                                .border_1()
-                                .border_color(palette.line)
-                        })
-                        .when(chat, |bubble| {
-                            bubble.max_w(crate::theme::scaled(BUBBLE_MAX))
-                        })
-                        .px(px(if chat { BUBBLE_PAD_X } else { 10. }))
-                        .py(px(if chat { BUBBLE_PAD_Y } else { 6. }))
-                        .gap(px(10.))
-                        .relative()
-                        .child(transcript_edge::surface(
-                            palette.bubble,
-                            gpui::transparent_black(),
-                            corners,
-                        ))
-                        .text_size(crate::theme::scaled(landing::CHAT_TEXT))
-                        .line_height(crate::theme::scaled(landing::CHAT_LINE))
-                        .when_some(
-                            message.display_kind.as_deref().and_then(|kind| match kind {
-                                "composer_steered" => Some("Steered"),
-                                "composer_queued" => Some("Queued"),
-                                "composer_sending" => Some("Sending…"),
-                                _ => None,
-                            }),
-                            |bubble, status| {
-                                bubble.child(
-                                    muted(status, palette).text_size(crate::theme::scaled(12.)),
-                                )
-                            },
-                        )
-                        .children(blocks.iter().enumerate().map(|(ix, block)| {
-                            render_md_block(
-                                block,
-                                palette,
-                                probe,
-                                highlighting,
-                                &[],
-                                text_binding(selection, ix, palette),
+                    bubble_cap(chat).child(
+                        column()
+                            .debug_selector(|| "user-bubble".into())
+                            .min_w_0()
+                            .max_w_full()
+                            .when(palette.classic, |bubble| {
+                                bubble
+                                    .w_full()
+                                    .max_w_full()
+                                    .border_1()
+                                    .border_color(palette.line)
+                            })
+                            .px(px(if chat { BUBBLE_PAD_X } else { 10. }))
+                            .py(px(if chat { BUBBLE_PAD_Y } else { 6. }))
+                            .gap(px(10.))
+                            .relative()
+                            .child(transcript_edge::surface(
+                                palette.bubble,
+                                gpui::transparent_black(),
+                                corners,
+                            ))
+                            .text_size(crate::theme::scaled(landing::CHAT_TEXT))
+                            .line_height(crate::theme::scaled(landing::CHAT_LINE))
+                            .when_some(
+                                message.display_kind.as_deref().and_then(|kind| match kind {
+                                    "composer_steered" => Some("Steered"),
+                                    "composer_queued" => Some("Queued"),
+                                    "composer_sending" => Some("Sending…"),
+                                    _ => None,
+                                }),
+                                |bubble, status| {
+                                    bubble.child(
+                                        muted(status, palette).text_size(crate::theme::scaled(12.)),
+                                    )
+                                },
                             )
-                        }))
-                        .children(reactions.map(|chips| {
-                            div()
-                                .absolute()
-                                .left(px(-8.))
-                                .bottom(px(-landing::PROMPT_CLEARANCE))
-                                .child(chips)
-                        })),
+                            .children(blocks.iter().enumerate().map(|(ix, block)| {
+                                render_md_block(
+                                    block,
+                                    palette,
+                                    probe,
+                                    highlighting,
+                                    &[],
+                                    text_binding(selection, ix, palette),
+                                )
+                            }))
+                            .children(reactions.map(|chips| {
+                                div()
+                                    .absolute()
+                                    .left(px(-8.))
+                                    .bottom(px(-landing::PROMPT_CLEARANCE))
+                                    .child(chips)
+                            })),
+                    ),
                 );
             match transcript::compaction_marker(message) {
                 Some(label) => column()

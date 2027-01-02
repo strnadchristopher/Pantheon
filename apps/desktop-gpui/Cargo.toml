@@ -80,6 +80,8 @@ windows = { version = "=0.61.3", features = ["Data_Xml_Dom", "Foundation", "UI_N
 tray-icon = { version = "=0.24.2", default-features = false, optional = true }
 
 [dev-dependencies]
+# Headless windows for layout tests.
+gpui = { version = "=0.2.2", features = ["test-support"] }
 hermes-native-genui = { path = "plugins/hermes-genui" }
 hermes-native-quota = { path = "plugins/quota" }
 hermes-native-memory = { path = "plugins/hermes-memory-ui" }

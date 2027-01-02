@@ -1,6 +1,8 @@
 use super::{Operation, OutboxDelivery, OutboxPrompt, PastedImage, Tile, Workspace};
 use gpui::{Context, Window};
-use hermes_desktop_gpui::{busy_attachments, drafts::BusySend, gateway::Reply, wire::*};
+use hermes_desktop_gpui::{
+    busy_attachments, drafts::BusySend, gateway::Reply, user_images, wire::*,
+};
 
 impl Workspace {
     /// A fixed composer budget, independent of queue length and model-facing payload size.
@@ -121,6 +123,9 @@ impl Workspace {
             )
         };
         if sent && let Some(tile) = self.tile_mut(key) {
+            let mut message = Message::plain("user", text.clone());
+            message.display_kind = Some("composer_sending".into());
+            user_images::attach(&mut message, &attachments);
             tile.busy_input = !durable;
             // In flight with the send; a refused send puts them back (busy_input_written).
             let kept: Vec<_> = tile.held_files().chain(files.iter().copied()).collect();
@@ -143,11 +148,9 @@ impl Workspace {
                 });
             }
             tile.draft.update(cx, |editor, cx| {
-                editor.last_sent = text.clone();
+                editor.last_sent = text;
                 editor.set_text(String::new(), cx);
             });
-            let mut message = Message::plain("user", text);
-            message.display_kind = Some("composer_sending".into());
             tile.push_view_message(audience, message);
             tile.sync_list_tail();
             tile.scroll_to_bottom();
@@ -323,6 +326,7 @@ impl Workspace {
                 let mut message = Message::plain("user", entry.text.clone());
                 message.display_kind = Some("composer_sending".into());
                 message.audience = entry.audience;
+                user_images::attach(&mut message, &entry.attachments);
                 tile.push_message(message);
             }
             tile.settle_busy(entry.text, &entry.attachments, result, cx);
@@ -459,12 +463,12 @@ impl Tile {
         };
         let files = std::mem::take(&mut entry.files);
         let shown = std::mem::replace(&mut entry.text, text.clone());
-        entry.attachments = attachments;
+        entry.attachments = attachments.clone();
         self.images.retain(|image| !files.contains(&image.id));
         if self.notice.as_deref() == Some(busy_attachments::FAILED) {
             self.notice = None;
         }
-        if shown != text
+        if (shown != text || !attachments.is_empty())
             && let Some(index) = self.messages.iter().position(|message| {
                 message.display_kind.as_deref() == Some("composer_sending")
                     && message.text() == shown
@@ -473,6 +477,7 @@ impl Tile {
             let mut message = Message::plain("user", text);
             message.display_kind = Some("composer_sending".into());
             message.audience = self.transcript_view().unwrap_or_default();
+            user_images::attach(&mut message, &attachments);
             self.messages[index] = message;
             self.parsed_messages[index] = Default::default();
             self.reset_list();
@@ -487,7 +492,7 @@ impl Tile {
             .rev()
             .filter(|message| message.role == "user")
             .take(3)
-            .any(|message| message.text() == text)
+            .any(|message| user_images::same_message(&message.text(), text))
     }
 
     /// Mark the waiting bubble as landed, or put a refused message back on the composer.
@@ -551,15 +556,15 @@ pub(super) fn retain_busy_inputs(previous: &[Message], next: &mut Vec<Message>) 
         ) {
             continue;
         }
-        if next
-            .iter()
-            .any(|row| row.role == "user" && row.text() == message.text())
-        {
+        if next.iter().any(|row| {
+            row.role == "user" && user_images::same_message(&row.text(), &message.text())
+        }) {
             continue;
         }
         let after = previous[..index].iter().rev().find_map(|prior| {
-            next.iter()
-                .rposition(|row| row.role == prior.role && row.text() == prior.text())
+            next.iter().rposition(|row| {
+                row.role == prior.role && user_images::same_message(&row.text(), &prior.text())
+            })
         });
         next.insert(after.map_or(next.len(), |index| index + 1), message.clone());
     }

@@ -226,7 +226,9 @@ src/updates_page.rs PARITY_APP_UPDATE_ONLY=1
 src/updates_ui.rs PARITY_FIVE_ONLY=1
 src/usage_hold.rs logic
 src/user_device.rs logic
+src/user_bubble_tests.rs logic
 src/user_echo.rs logic
+src/user_images.rs logic
 src/voice.rs logic
 src/voice/continuity.rs logic
 src/voice/promise.rs logic
