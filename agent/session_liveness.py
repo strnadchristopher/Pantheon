@@ -41,7 +41,7 @@ def live_background(
     for job in (snapshot_jobs() if jobs is None else jobs):
         if (job.get("creator_session_id") in session_ids and job.get("next_run_at")
                 and is_job_runnable(job) and not is_terminal_job(job)):
-            waiting.append(f'cron {job["id"]}')
+            waiting.append(job.get("name") or "a scheduled job")
     review = getattr(agent, "_background_review_run", None)
     if review is not None and not review.cancel_requested.is_set() and not review.request_done.is_set():
         waiting.append("background review")

@@ -6,6 +6,7 @@
 //! in `oracle_attention_ui.rs`.
 use crate::approvals::WaitKind;
 use crate::delivery::retry_delay;
+use crate::live_progress::LiveProgress;
 use crate::project_manager::clip;
 use crate::wire::Method;
 use crate::work::WorkItem;
@@ -276,6 +277,9 @@ pub struct Row {
     /// The bigger goal its card serves, shared with sibling threads.
     #[serde(default)]
     pub goal: Option<String>,
+    /// How far along its work is and whether it is alive.
+    #[serde(default)]
+    pub progress: Option<LiveProgress>,
     /// The ask this row stands for (`work::groups`).
     #[serde(skip)]
     pub work: Option<Arc<WorkItem>>,

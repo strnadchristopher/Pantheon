@@ -598,6 +598,10 @@ def _set_worker_activity_callback(agent) -> None:
         from terminal_backends.environment import set_activity_callback
 
         set_activity_callback(agent._touch_activity)
+    with contextlib.suppress(Exception):
+        from terminal_backends import command_progress
+
+        command_progress.bind(getattr(agent, "command_progress_callback", None))
 
 
 # Must stay far below the gateway turn-inactivity timeout (default 1800s) so a silent tool never looks idle.

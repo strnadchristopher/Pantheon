@@ -7575,6 +7575,17 @@
             ],
             "default": null,
             "title": "Waiting On"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -27701,6 +27712,90 @@
         "title": "LegacyPluginRow",
         "type": "object"
       },
+      "LiveProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "command": {
+            "maxLength": 400,
+            "title": "Command",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "active_at": {
+            "title": "Active At",
+            "type": "number"
+          },
+          "bar": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgressBar"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgressSteps"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usual": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usual"
+          },
+          "quiet": {
+            "title": "Quiet",
+            "type": "boolean"
+          },
+          "checking": {
+            "title": "Checking",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "command",
+          "started_at",
+          "active_at",
+          "bar",
+          "steps",
+          "usual",
+          "quiet",
+          "checking"
+        ],
+        "title": "LiveProgress",
+        "type": "object"
+      },
       "LiveSessionStatus": {
         "enum": [
           "idle",
@@ -38211,6 +38306,118 @@
         "title": "ProfilesSetAssetResult",
         "type": "object"
       },
+      "ProgressBar": {
+        "additionalProperties": false,
+        "properties": {
+          "unit": {
+            "enum": [
+              "bytes",
+              "items",
+              "percent"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "done": {
+            "title": "Done",
+            "type": "number"
+          },
+          "total": {
+            "title": "Total",
+            "type": "number"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "each": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Each"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "unit",
+          "done",
+          "total",
+          "rate",
+          "left",
+          "each",
+          "at"
+        ],
+        "title": "ProgressBar",
+        "type": "object"
+      },
+      "ProgressSteps": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "each": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Each"
+          }
+        },
+        "required": [
+          "done",
+          "running",
+          "total",
+          "each"
+        ],
+        "title": "ProgressSteps",
+        "type": "object"
+      },
       "ProjectCard": {
         "additionalProperties": false,
         "properties": {
@@ -47973,6 +48180,24 @@
           "session_id"
         ],
         "title": "SessionParams",
+        "type": "object"
+      },
+      "SessionProgressPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/LiveProgress"
+          }
+        },
+        "required": [
+          "session_id",
+          "progress"
+        ],
+        "title": "SessionProgressPayload",
         "type": "object"
       },
       "SessionProjectBadge": {
@@ -62812,6 +63037,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/SessionLatestPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "session.progress",
+      "summary": "What a running chat is doing and how far along it is; to every client, at most every two seconds a chat.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/SessionProgressPayload"
           }
         }
       ]

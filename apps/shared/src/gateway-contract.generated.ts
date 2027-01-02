@@ -5116,6 +5116,7 @@ export interface AttentionRow {
   dismissible: boolean
   goal?: string | null
   waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
+  progress?: LiveProgress | null
 }
 export interface AttentionAsk {
   kind: 'approval' | 'clarify' | 'merge' | 'review' | 'answer'
@@ -5152,6 +5153,32 @@ export interface AttentionCard {
   id: string
   revision: number
   status: string
+}
+export interface LiveProgress {
+  action: string
+  command: string
+  started_at: number | null
+  active_at: number
+  bar: ProgressBar | null
+  steps: ProgressSteps | null
+  usual: number[] | null
+  quiet: boolean
+  checking: boolean
+}
+export interface ProgressBar {
+  unit: 'bytes' | 'items' | 'percent'
+  done: number
+  total: number
+  rate: number | null
+  left: number | null
+  each: number[] | null
+  at: number
+}
+export interface ProgressSteps {
+  done: number
+  running: number
+  total: number
+  each: number[] | null
 }
 export interface WorkItem {
   id: string
@@ -7682,6 +7709,10 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
+export interface SessionProgressPayload {
+  session_id: string
+  progress: LiveProgress
+}
 export interface AttentionChangedPayload {
   profile_id: string
   at: number
@@ -9036,6 +9067,8 @@ export interface BackendGatewayEventMap {
   'session.info': SessionLiveInfo
   /** A running chat's current action for its row's preview line; profile-wide, not only to subscribers. */
   'session.latest': SessionLatestPayload
+  /** What a running chat is doing and how far along it is; to every client, at most every two seconds a chat. */
+  'session.progress': SessionProgressPayload
   /** The backend reclaimed a live session out from under its clients. */
   'session.reclaimed': SessionReclaimedPayload
   /** Deferred resume hydration progress. */
@@ -9157,6 +9190,7 @@ export const GATEWAY_EVENT_TYPES = [
   'session.control.update',
   'session.info',
   'session.latest',
+  'session.progress',
   'session.reclaimed',
   'session.resume_progress',
   'session.title',

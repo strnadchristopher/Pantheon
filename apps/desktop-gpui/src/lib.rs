@@ -34,6 +34,7 @@ pub mod chat_files;
 pub mod frame_stats;
 pub mod kpi;
 pub mod landing;
+pub mod live_progress;
 pub mod markdown;
 pub mod message_reactions;
 pub mod model_catalog;

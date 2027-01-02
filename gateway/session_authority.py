@@ -1466,6 +1466,8 @@ class SessionAuthority:
             if event_type == 'tool.start':
                 from gateway.session_latest import note_tool_start
                 note_tool_start(self, session_id, payload)
+            from gateway import live_progress
+            live_progress.note(self, session_id, event_type, payload)
             from gateway.session_api_turn import publish_api_event
             observed = publish_api_event(self, session_id, event_type, payload)
             return bool(delivered or observed)
