@@ -1198,11 +1198,12 @@ export interface DisplayImageSwitch {
   target_image: string
   containers: number
 }
-/** One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. */
+/** One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. ``open`` is false while the browser has no window, which leaves its screen black (``display.openBrowser`` gives it one). */
 export interface DisplayScreen {
   id: string
   display?: string | null
   missing?: string | null
+  open?: boolean
 }
 /** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
 export interface DisplayLease {
@@ -7853,6 +7854,8 @@ export interface RpcMethods {
   'display.lease.release': { params: DisplayLeaseReleaseParams; result: DisplayLeaseResult }
   /** Mint a single-use ticket for /api/display/ws and the server-minted viewer id for this connection. */
   'display.observe': { params: DisplayObserveParams; result: DisplayObserveResult }
+  /** Open a window in the agent's attached browser when it has none; refused when it is on no screen here. */
+  'display.openBrowser': { params: ProfileParams; result: DisplayStatus }
   /** Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published. */
   'display.start': { params: ProfileParams; result: DisplayStatus }
   /** Runtime + lease snapshot for this profile's screen. */
@@ -8336,6 +8339,7 @@ export const RPC_METHODS = [
   'display.lease.acquire',
   'display.lease.release',
   'display.observe',
+  'display.openBrowser',
   'display.start',
   'display.status',
   'display.stop',
