@@ -92,6 +92,8 @@ src/kpi.rs logic
 src/landing.rs PARITY_HOME_ONLY=1
 src/lib.rs logic
 src/library_ui.rs full
+src/live_progress.rs logic
+src/live_progress_ui.rs PARITY_ORACLE_ATTENTION_ONLY=1,PARITY_SIDEBAR_GOALS_ONLY=1
 src/linux_status_item.rs PARITY_TRAY_ONLY=1
 src/linux_tray.rs logic
 src/local_attach.rs logic

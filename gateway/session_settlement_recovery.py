@@ -144,7 +144,8 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
     if hold:
         authority.usage_holds.publish(ref.session_id, hold)
     # G3: every client's row for this chat shows the reply's first line without re-listing.
-    from gateway import session_latest
+    from gateway import live_progress, session_latest
+    live_progress.settle(authority, ref.session_id)
     session_latest.forget(authority, ref.session_id)
     if isinstance(response, str) and (line := session_latest.one_line(response)):
         session_latest.push(authority, ref.session_id, line, 'assistant')

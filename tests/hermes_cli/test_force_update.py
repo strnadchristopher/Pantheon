@@ -242,6 +242,18 @@ def test_only_force_skips_the_wait_for_running_work(root, ledger, backend, monke
     assert update.read_job(root)["force"] is True
 
 
+def test_an_update_pauses_chats_only_between_steps_and_only_ones_that_continue(ledger):
+    ledger.thread("s1", "sleep 5", agent="Marsha")
+    ledger.state("ALTER TABLE session_admissions ADD COLUMN payload_json TEXT")
+    assert not record.between_steps([ledger.home])  # a command would be cut
+    ledger.answer("s1")
+    assert record.between_steps([ledger.home])
+    # A cron run keeps its own recovery: nothing would continue it, so it is waited for.
+    ledger.state("UPDATE session_admissions SET principal_id = 'automation:cron', payload_json = ?",
+                 json.dumps({"text": "x", "cron": {}}))
+    assert not record.between_steps([ledger.home])
+
+
 def test_a_detached_job_outlives_a_forced_stop_and_only_that(ledger, monkeypatch):
     from agent.client_lifecycle import ClientLifecycleMixin
     from terminal_backends.process_registry import ProcessRegistry, ProcessSession

@@ -123,6 +123,14 @@ def _publish_process(session, event_type, payload) -> None:
     live.event_stream.publish(session_id, payload, event_type=event_type)
 
 
+def _note_process(session) -> None:
+    with _lock:
+        route = _process_routes.get(str(session.session_key or ""))
+    if route is not None:
+        from gateway import live_progress
+        live_progress.background(*route, session)
+
+
 def _install_process_sinks() -> None:
     """main's ``_wire_desktop_sinks``: live output and tab close for background processes (once)."""
     global _process_sinks_installed
@@ -135,6 +143,7 @@ def _install_process_sinks() -> None:
     if getattr(process_registry, "on_close", None) is None:
         process_registry.on_close = lambda session, pid: _publish_process(
             session, "terminal.close", {"process_id": pid})
+    process_registry.on_progress = _note_process
     _process_sinks_installed = True
 
 

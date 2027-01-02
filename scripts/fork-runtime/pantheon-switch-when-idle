@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# pantheon-switch-when-idle <release-id> -> wait until no chat has a live turn, then pantheon-switch.
+# pantheon-switch-when-idle <release-id> -> wait for a quiet moment, then pantheon-switch.
+# Quiet is no chat with a live turn. On a busy system that may never come, and an update can be what the
+# busy chats are waiting for (2027-01-02), so after PANTHEON_IDLE_PATIENCE_S it is enough that every
+# running chat is between two steps: no command is cut, and the new version continues each one.
 # Run it as its own unit so stopping the gateway cannot stop it:
 #   systemd-run --user --collect --unit=pantheon-flip-<id> ~/.local/bin/pantheon-switch-when-idle <id>
 #
 # The wait is reported as the "waiting" step (docs/backend-update-status.md); pantheon-switch then
 # continues the same run. Chats still busy after the cap: nothing is changed and it exits 4.
 #
-# Env: HERMES_FORK_RUNTIME_ROOT, HERMES_HOME, PANTHEON_SWITCH, PANTHEON_IDLE_CAP_S, PANTHEON_IDLE_POLL_S.
+# Env: HERMES_FORK_RUNTIME_ROOT, HERMES_HOME, PANTHEON_SWITCH, PANTHEON_IDLE_CAP_S, PANTHEON_IDLE_POLL_S,
+#      PANTHEON_IDLE_PATIENCE_S.
 set -uo pipefail
 TO=${1:?release id}
 RT=${HERMES_FORK_RUNTIME_ROOT:-$HOME/.local/share/hermes-fork-runtime}
@@ -15,6 +19,7 @@ SWITCH=${PANTHEON_SWITCH:-$HERE/pantheon-switch}
 STATUS=$HERE/backend_update_status.py
 CAP=${PANTHEON_IDLE_CAP_S:-3600}
 POLL=${PANTHEON_IDLE_POLL_S:-10}
+PATIENCE=${PANTHEON_IDLE_PATIENCE_S:-300}
 report() {
   local cmd=$1; shift
   [ -f "$STATUS" ] && timeout 10 python3 -I "$STATUS" --root "$RT" "$cmd" --pid $$ "$@" >/dev/null 2>&1
@@ -27,6 +32,11 @@ db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=10)
 print(db.execute("SELECT COUNT(DISTINCT conversation_id) FROM session_turn_leases WHERE expires_at > ?",
                  (time.time(),)).fetchone()[0])
 EOF
+}
+
+between_steps() {  # only a release that can also continue the chats answers yes
+  [ "$(cd "${TMPDIR:-/tmp}" && timeout 30 "$RT/releases/$TO/venv/bin/python" -I -m hermes_cli.force_update_record between-steps \
+    2>/dev/null)" = yes ]
 }
 
 # Hold the stage lock so the stage timer cannot prune this release while we wait.
@@ -45,6 +55,14 @@ while :; do
   echo "$(date +%T) ${detail:-no chats running}"
   report step waiting --detail "$detail" --limit $((CAP + 300))
   [ "$quiet" -ge 2 ] && break  # twice in a row, so a gap between two turns does not count
+  if [ $(( $(date +%s) - start )) -ge "$PATIENCE" ]; then
+    POLL=2  # the gap between two steps is short
+    if between_steps; then
+      echo "$(date +%T) pausing between steps: ${detail:-no chats running}"
+      export PANTHEON_PAUSE=1
+      break
+    fi
+  fi
   if [ $(( $(date +%s) - start )) -ge "$CAP" ]; then
     report finish failed --code busy_timeout
     echo "not switched: chats never went idle" >&2; exit 4

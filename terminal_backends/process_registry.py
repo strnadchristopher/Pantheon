@@ -35,6 +35,7 @@ from gateway.systemd_scope import (
 
 from agent.completion_notices.rendering import (
     format_process_notification, is_child_process_notification, should_surface_notification)
+from terminal_backends.command_progress import ProgressReader
 from terminal_backends.process_registry_activity import (
     ProcessActivity, ProcessActivityMixin, finish_process_activity, rebind_process_activity, track_process_activity,
 )
@@ -198,6 +199,7 @@ class ProcessSession:
     activity_home: str = ""
     activity: ProcessActivity | None = field(default=None, repr=False)
     last_output_at: float | None = None
+    progress: ProgressReader = field(default_factory=ProgressReader, repr=False)
 
     def __post_init__(self):
         # A session built without an explicit owner is owned by its own task, so ownership checks compare
@@ -224,6 +226,7 @@ class ProcessSession:
         if text:
             self.last_output_at = time.time()
         text = self._scrubber.feed(text) + (self._scrubber.flush() if final else "")  # final: stream ended
+        self.progress.feed(text)
         self.output_buffer += text
         self.total_output_chars += len(text)
         if len(self.output_buffer) > self.max_output_chars:
@@ -314,6 +317,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
         # a read-only terminal tab without killing the process.
         self.on_output = None
         self.on_close = None
+        self.on_progress = None  # on_progress(session): it started, or exited
         self._heartbeat_thread: Optional[threading.Thread] = None
 
     @staticmethod
@@ -335,6 +339,11 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
             return
         with suppress(Exception):
             sink(session, chunk)
+
+    def _emit_progress(self, session: ProcessSession) -> None:
+        if self.on_progress is not None and not session.sandbox_key:
+            with suppress(Exception):
+                self.on_progress(session)
 
     def _check_watch_patterns(self, session: ProcessSession, new_text: str) -> None:
         """Scan a freshly-read chunk for watch patterns and queue notifications.
@@ -683,6 +692,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
             self._running[session.id] = session
         if session.activity is not None:
             self._ensure_heartbeat_thread()
+        self._emit_progress(session)
         self._write_checkpoint()
 
     def _spawn_local_pty(self, session: ProcessSession, safe_command: str, env_vars: dict) -> ProcessSession:
@@ -1079,6 +1089,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
                 self._running.pop(session.id)
             self._finished[session.id] = session
         self._release_job_group(session)
+        self._emit_progress(session)
         # Release the retained Popen/PTY handles now: otherwise every
         # finished-but-unpruned session keeps its stdout pipe (or PTY master)
         # FD open until FINISHED_TTL_SECONDS elapses, and heavy background

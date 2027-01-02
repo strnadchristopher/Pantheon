@@ -1198,11 +1198,12 @@ export interface DisplayImageSwitch {
   target_image: string
   containers: number
 }
-/** One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. */
+/** One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. ``open`` is false while the browser has no window, which leaves its screen black (``display.openBrowser`` gives it one). */
 export interface DisplayScreen {
   id: string
   display?: string | null
   missing?: string | null
+  open?: boolean
 }
 /** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
 export interface DisplayLease {
@@ -5116,6 +5117,7 @@ export interface AttentionRow {
   dismissible: boolean
   goal?: string | null
   waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
+  progress?: LiveProgress | null
 }
 export interface AttentionAsk {
   kind: 'approval' | 'clarify' | 'merge' | 'review' | 'answer'
@@ -5152,6 +5154,32 @@ export interface AttentionCard {
   id: string
   revision: number
   status: string
+}
+export interface LiveProgress {
+  action: string
+  command: string
+  started_at: number | null
+  active_at: number
+  bar: ProgressBar | null
+  steps: ProgressSteps | null
+  usual: number[] | null
+  quiet: boolean
+  checking: boolean
+}
+export interface ProgressBar {
+  unit: 'bytes' | 'items' | 'percent'
+  done: number
+  total: number
+  rate: number | null
+  left: number | null
+  each: number[] | null
+  at: number
+}
+export interface ProgressSteps {
+  done: number
+  running: number
+  total: number
+  each: number[] | null
 }
 export interface WorkItem {
   id: string
@@ -7682,6 +7710,10 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
+export interface SessionProgressPayload {
+  session_id: string
+  progress: LiveProgress
+}
 export interface AttentionChangedPayload {
   profile_id: string
   at: number
@@ -7822,6 +7854,8 @@ export interface RpcMethods {
   'display.lease.release': { params: DisplayLeaseReleaseParams; result: DisplayLeaseResult }
   /** Mint a single-use ticket for /api/display/ws and the server-minted viewer id for this connection. */
   'display.observe': { params: DisplayObserveParams; result: DisplayObserveResult }
+  /** Open a window in the agent's attached browser when it has none; refused when it is on no screen here. */
+  'display.openBrowser': { params: ProfileParams; result: DisplayStatus }
   /** Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published. */
   'display.start': { params: ProfileParams; result: DisplayStatus }
   /** Runtime + lease snapshot for this profile's screen. */
@@ -8305,6 +8339,7 @@ export const RPC_METHODS = [
   'display.lease.acquire',
   'display.lease.release',
   'display.observe',
+  'display.openBrowser',
   'display.start',
   'display.status',
   'display.stop',
@@ -9036,6 +9071,8 @@ export interface BackendGatewayEventMap {
   'session.info': SessionLiveInfo
   /** A running chat's current action for its row's preview line; profile-wide, not only to subscribers. */
   'session.latest': SessionLatestPayload
+  /** What a running chat is doing and how far along it is; to every client, at most every two seconds a chat. */
+  'session.progress': SessionProgressPayload
   /** The backend reclaimed a live session out from under its clients. */
   'session.reclaimed': SessionReclaimedPayload
   /** Deferred resume hydration progress. */
@@ -9157,6 +9194,7 @@ export const GATEWAY_EVENT_TYPES = [
   'session.control.update',
   'session.info',
   'session.latest',
+  'session.progress',
   'session.reclaimed',
   'session.resume_progress',
   'session.title',

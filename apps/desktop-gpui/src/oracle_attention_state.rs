@@ -9,6 +9,7 @@ use super::{Boot, Operation, Workspace};
 use gpui::{Context, FocusHandle, ScrollHandle, Window};
 use hermes_desktop_gpui::{
     gateway::Reply,
+    live_progress::LiveProgress,
     oracle_attention::{self as model, Act, GroupKey, Primary},
     oracle_overview::Refresh,
     project_board::{self as board_model, Action},
@@ -22,6 +23,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const ELAPSED_EVERY: Duration = Duration::from_secs(30);
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub(crate) enum Op {
@@ -43,6 +45,10 @@ pub(crate) struct Attention {
     pub reads: u64,
     pub overlay: model::Overlay,
     pub lines: model::LiveLines,
+    /// What `session.progress` said since the feed was read; `None`: nothing to show any more.
+    pub progress: HashMap<String, Option<LiveProgress>>,
+    /// A repaint is booked for "Active 3 seconds ago".
+    progress_due: bool,
     paint_due: bool,
     /// A repaint is booked, so the elapsed times keep moving while nothing else happens.
     tick_due: bool,
@@ -80,6 +86,15 @@ impl Attention {
             .as_ref()
             .map(|feed| model::shown_chats(feed, &self.overlay))
             .unwrap_or_default()
+    }
+
+    /// Whether any chat has progress to show.
+    fn progressing(&self) -> bool {
+        let rows = (self.feed.iter().flat_map(|feed| &feed.groups))
+            .flat_map(|group| &group.projects)
+            .flat_map(|project| &project.rows);
+        self.progress.values().any(Option::is_some)
+            || rows.into_iter().any(|row| row.progress.is_some())
     }
 
     /// The asks as shown, when the gateway lists them that way.
@@ -193,6 +208,7 @@ impl Workspace {
                 attention.overlay.settle(&feed, Instant::now());
                 // The feed reads each running row's newest line itself.
                 attention.lines.clear();
+                attention.progress.clear();
                 if attention
                     .confirm_merge
                     .as_ref()
@@ -296,6 +312,23 @@ impl Workspace {
                 }
                 false
             }
+            "session.progress" => {
+                if self.home.attention.feed.is_some()
+                    && let Some(session) = event.text("session_id")
+                {
+                    let said = event.payload.get("progress").cloned().unwrap_or_default();
+                    let said = serde_json::from_value(said).unwrap_or_default();
+                    self.home
+                        .attention
+                        .progress
+                        .insert(session.to_owned(), said);
+                    // While a line shows progress the panel repaints each second anyway.
+                    if !self.home.attention.progress_due && self.oracle_view() {
+                        cx.notify();
+                    }
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -354,6 +387,28 @@ impl Workspace {
             })
             .detach();
         }
+        self.tick_progress(cx);
+    }
+
+    /// "Active 3 seconds ago" counts seconds: one repaint each second while a line on screen says so.
+    pub(crate) fn tick_progress(&mut self, cx: &mut Context<Self>) {
+        if !self.oracle_view()
+            || self.home.attention.progress_due
+            || !self.home.attention.progressing()
+        {
+            return;
+        }
+        self.home.attention.progress_due = true;
+        cx.spawn(async move |app, cx| {
+            cx.background_executor().timer(PROGRESS_EVERY).await;
+            let _ = app.update(cx, |app, cx| {
+                app.home.attention.progress_due = false;
+                if app.oracle_view() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn finish_attention(&mut self, op: Op, reply: Reply, cx: &mut Context<Self>) {

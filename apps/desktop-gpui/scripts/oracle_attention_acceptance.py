@@ -250,6 +250,20 @@ def check_live(window, log):
                 "the running row's live line did not update")
 
 
+def check_progress(window, out, log):
+    """A working line draws a bar or segments only for work that can be measured, and always says it is alive."""
+    flag(log, "attention-progress")
+    window.wait(lambda f: all(f"progress-detail:{key}" in f["anchors"] for key in
+                              ("att-settings", "att-newsletter", "pm-p_gimme", "att-export-long")),
+                "the running rows do not show their progress")
+    reveal(window, "attention-row:att-export-long")
+    shot(window, out, "attention-progress")
+    anchors = window.read()["anchors"]
+    for key, drawn in (("att-settings", True), ("att-newsletter", True), ("pm-p_gimme", False),
+                       ("att-export-long", False)):
+        require((f"progress-gauge:{key}" in anchors) == drawn, f"{key} has the wrong bar")
+
+
 def check_answers(window, out, log):
     tap(window, "attention-choice:att-cache:once")
     frame = window.wait(lambda f: where(f, "att-cache")[0] == "running", "Approve did not move the row at once")
@@ -658,6 +672,7 @@ def journey(window, out, log):
     for check in OVER_CHATS:
         check(window, out)
     check_live(window, log)
+    check_progress(window, out, log)
     check_answers(window, out, log)
     check_slow_ask(window, out, log)
     check_review(window, out)
