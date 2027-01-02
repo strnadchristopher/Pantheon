@@ -3,12 +3,14 @@ import asyncio
 import dataclasses
 from contextlib import asynccontextmanager
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from agent.turn_iteration_prep import _inject_pending_steer
 from agent.interrupt_control import InterruptControlMixin
+from agent.tool_executor import _registered_tool_worker
 from gateway import agent_outbox as outbox, asks, session_agent_message as messages, project_board_sessions as sessions, session_home_dispatch as home
 from gateway import session_project_manager_supervisor as supervisor, session_project_manager_tools as manager, thread_reuse
 from gateway.session_ancillary import physical_target
@@ -26,8 +28,10 @@ from tests.gateway.test_home_dispatch import _stop, _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.gateway.test_unviewed_completion_notes import _restart
+from terminal_backends.process_registry import process_registry
 from tests.waiting import async_wait_until
 from tests.gateway.thread_routing_fixtures import seed_thread_subscription
+from tools.terminal_tool import terminal_tool
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 OPEN_PR = json.dumps({'number': 7, 'repo': 'example/test', 'state': 'OPEN', 'detail': 'open, clean, checks: success'})
@@ -327,6 +331,49 @@ async def test_a_correction_replayed_after_a_restart_is_never_delivered_twice(tm
         finally:
             if watch := getattr(authority, '_agent_message_watch', None):
                 watch.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('coordinator', ['manager', 'home'])
+async def test_a_coordinators_correction_does_not_wait_for_a_running_command(tmp_path, monkeypatch, coordinator):
+    """The thread waits on one long terminal command: a correction moves it to the background, alive, and is read. An
+    agent's message does not, and its sender is told what would."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        monkeypatch.setattr(home, 'host_owner_subject', lambda: env.owner.subject)
+        parent = (await (resolve(env) if coordinator == 'manager' else _resume(env.viewer)))['session_id']
+        sid, name = agent_thread(env, 'voice')
+        agent, sent, results = Agent(), [], []
+        agent._tool_worker_threads, agent._tool_worker_threads_lock = set(), threading.Lock()
+
+        def command():
+            with _registered_tool_worker(agent):
+                return json.loads(terminal_tool("python3 -c 'import time; time.sleep(60)'", task_id='busy-thread', timeout=90))
+
+        async def model(event):
+            if event.source.chat_id == sid:
+                env.authority.adopt_agent(sid, env.authority.executing[sid], agent)
+                results.append(await asyncio.to_thread(command))
+                results.append(agent._drain_pending_steer())
+            elif not sent:
+                sent.append(await message(parent, name, 'Which port?', kind='question'))
+                await asyncio.sleep(1)
+                assert not results, 'an agent message leaves the command alone'
+                args = {'session_id': sid, 'text': 'Pause the tests.'}
+                sent.append(await (asyncio.to_thread(tool_call, env, event, 'project_send', args) if coordinator == 'manager' else
+                                   asyncio.to_thread(_tool, env.authority, env.runner, event, args, name='home_steer')))
+            return finish()
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='work', text='Work')
+        await async_wait_until(lambda: agent._tool_worker_threads, what='the command runs')
+        await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='ask', text='Tell it to pause')
+        await async_wait_until(lambda: len(results) == 2, timeout=20, what='the thread reads the correction')
+        try:
+            assert results[0]['status'] == 'yielded_to_background' and 'Pause the tests.' in results[1], results
+            assert {'manager': 'project_send', 'home': 'home_steer'}[coordinator] in sent[0]['note'], sent
+            assert process_registry.poll(results[0]['session_id'])['status'] == 'running'
+        finally:
+            process_registry.kill_process(results[0]['session_id'])
 
 
 @pytest.mark.asyncio

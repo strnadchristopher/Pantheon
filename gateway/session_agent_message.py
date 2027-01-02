@@ -4,8 +4,8 @@ agent all reach each other, in any project of the same owner, as do Home's assig
 
 Delivery is always the recipient's own turn. An idle recipient wakes; a busy one takes the message when its
 running turn ends (it is never steered in, which would give it a user correction's weight), and a queue the
-person stopped stays stopped. The sender is told only that the message was delivered: a recipient's reply is a
-message of its own, so nothing answers automatically.
+person stopped stays stopped. The sender is told only that the message was delivered, and a coordinator also how to
+reach a busy thread at once: a recipient's reply is a message of its own, so nothing answers automatically.
 
 The sender is committed with the admission (``agent_message_v1``, and ``display_v1`` for the transcript). Only
 ``SessionAuthority.submit``'s server-side argument writes it, so no client can claim to be an agent. The words
@@ -91,6 +91,7 @@ FYI = 'fyi'
 ANSWER = 'result'
 WAKING = ('question', 'blocker', 'result', 'correction', 'handoff')
 DEFAULT_KIND = 'question'
+_CORRECTS = {'main': 'home_steer', 'manager': 'project_send'}  # the tool that puts the user's words into a running turn
 FYI_TURN_COUNT, FYI_TURN_CHARS = 20, 24000  # what one turn takes along; the rest waits for the one after
 READ_WAIT = 120
 # "Not right now": the recipient is there, so the message is saved for it.
@@ -582,9 +583,13 @@ async def deliver(authority, session_id, to, text, child=None, kind=None, ask=No
         check()
         if not entry['why'] and not me.schedule:
             sent_this_hour(authority, address).append(time.monotonic())  # before the await: parallel calls each count
+        busy = not listener and authority.executing.get(target['session_id']) is not None
         status = await _hand_over(authority, actor, entry, listener, [item for item in saved if _pair(item) == _pair(entry)])
         if status != 'held':
             notes = ['Unmarked, so it starts a turn for them. Set kind; fyi when they need not act.'] if unmarked else []
+            if busy and recipient.role == 'thread' and me.role in _CORRECTS:
+                notes.append('They are in the middle of a turn and read this when it ends, which can take long. If the user '
+                             f'needs it sooner, {_CORRECTS[me.role]} reaches them now, also during a running command.')
             if still := await asyncio.to_thread(_still_asked, store, me, entry, ask):
                 notes.append(still)
             return result(status, **({'note': ' '.join(notes)} if notes else {}))
