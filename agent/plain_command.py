@@ -87,12 +87,14 @@ def _one(argv):
         return _one(rest[rest.index('-m') + 1:])
     if program in _MANAGERS and (kind := next((word for word in rest[:3] if word in _INSTALL), None)):
         return _WEIGHT['install'], _named([word for word in rest if word != kind], 'Installing', 'what it needs')
+    if program in {'pip', 'pip3'} and verb == 'download':
+        return _WEIGHT['download'], _named([word for word in words[1:] if '/' not in word], 'Downloading', 'files')
     if program in {'hf', 'huggingface-cli'} and 'download' in words or program in {'ollama', 'docker', 'podman'} and verb == 'pull':
         return _WEIGHT['download'], _named(words[1:2], 'Downloading', 'files')
     if program in {'curl', 'wget', 'aria2c', 'yt-dlp', 'gdown'}:
         address = next((word for word in rest if '://' in word), '')
         saves = program != 'curl' or any(re.fullmatch(r'-[a-zA-Z]*[oO]|--output|--remote-name', word) for word in rest)
-        if re.search(r'://(?:localhost|127\.0\.0\.1|\[::1\])', address) or not saves:
+        if '/dev/null' in rest or program == 'wget' and re.search(r'(?:^| )-\w*O ?-(?: |$)|--spider', ' '.join(rest)) or not saves:
             return _WEIGHT['check'], 'Checking a web address'
         return _WEIGHT['download'], _named([address] if address else [], 'Downloading', 'files')
     if program in {'tar', 'unzip', '7z', '7za', 'unrar', 'gunzip', 'unzstd', 'bsdtar'}:

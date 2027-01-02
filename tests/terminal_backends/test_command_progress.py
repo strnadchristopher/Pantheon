@@ -8,6 +8,9 @@ from terminal_backends.command_progress import ProgressReader, read_line
  ('[#2089b0 400MiB/1.0GiB(39%) CN:1 DL:115MiB ETA:5s]','bytes',400*2**20,2**30,None,5),
  (' 61 12.0G   61 7400M    0     0  19.0M      0  0:10:46  0:06:29  0:04:17 19.1M','bytes',7400*2**20,12*2**30,19.1*2**20,257),
  ('  1,234,567  50%   10.00MB/s    0:00:10 (xfr#1, to-chk=3/5)','bytes',1234567,2469134,10*2**20,10),
+ ('     25,657,344B  50%   8.00MB/s    0:00:10  ','bytes',25657344,51314688,8*2**20,10),
+ ('  3000K .......... .......... .......... .......... ..........  12% 1.50M 1m10s','bytes',3072000,25600000,None,70),
+ ('  8750K .......... .......... .........              100%  255M=1.7s','bytes',8960000,8960000,None,0),
  ('Receiving objects:  45% (123/456), 12.00 MiB | 3.00 MiB/s','items',123,456,3*2**20,None),
  ('[12/345] Compiling foo.c','items',12,345,None,None),
  ('(3/12) installing mesa','items',3,12,None,None),
@@ -54,6 +57,12 @@ def test_a_count_gives_time_left_only_from_its_own_pace():
     assert at(120, '(2/6) installing two\n').each is None
     third = at(360, '(3/6) installing three\n')
     assert third.each == (120, 240) and third.left == 540
+
+
+def test_a_transfer_that_states_no_speed_has_its_own():
+    _, at = _reader()
+    assert at(0, '  1000K .......... ..........  50% 900M 9s\n').rate is None
+    assert at(4, '  1400K .......... ..........  70% 900M 5s\n').rate == 400 * 1024 / 4
 
 
 def test_a_new_count_starts_its_own_pace():

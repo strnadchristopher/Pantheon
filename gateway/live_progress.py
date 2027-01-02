@@ -31,6 +31,8 @@ from tui_gateway.transport import send_to_all
 logger = logging.getLogger(__name__)
 
 HISTORY_KEY = 'live_progress.history.v1'
+#: A full bar is shown this long.
+_FULL_SECONDS = 5
 #: A chat this long without a sign of life is quiet; one that stays so this long is looked at.
 QUIET_SECONDS = 4 * 60
 CHECK_SECONDS = 10 * 60
@@ -227,13 +229,15 @@ def _shown(command):
 def _bar(progress, at):
     if progress is None:
         return None
+    if progress.unit != 'items' and progress.done >= progress.total and time.time() - at > _FULL_SECONDS:
+        return None  # that download is in; the command is busy with something it gives no figure for
     return {'unit': progress.unit, 'done': progress.done, 'total': progress.total, 'rate': progress.rate,
             'left': progress.left, 'each': list(progress.each) if progress.each else None, 'at': at}
 
 
 def _silent_by_design(tool, job):
     """A wait says nothing until it ends."""
-    return tool in _WAITS or job.words.startswith('Waiting')
+    return job.progress is None and (tool in _WAITS or job.words.startswith('Waiting'))
 
 
 def _speaks(chat):

@@ -14,6 +14,8 @@ from dataclasses import dataclass, replace
 _LINE = 400
 #: How long a count must have run before its own pace says how long is left.
 _SETTLED = 10.0
+#: The same for the speed of a transfer that states none.
+_PACED = 3.0
 
 _SIZE = r'(\d+(?:\.\d+)?)\s?([kKMGT]?)(i?[bB])?'
 _POWERS = {'': 0, 'K': 1, 'M': 2, 'G': 3, 'T': 4}
@@ -25,8 +27,11 @@ _ETA = re.compile(r'(?:<|\beta:?\s+|\bETA:)((?:\d+:)?\d+:\d\d|(?:\d+h)?(?:\d+m)?
 #: curl's table: % total % received % xferd, average down and up, total, spent and left times, current speed.
 _CURL = re.compile(r'^\s*\d+\s+([\d.]+[kMGTP]?)\s+\d+\s+([\d.]+[kMGTP]?)\s+\d+\s+[\d.]+[kMGTP]?\s+([\d.]+[kMGTP]?)'
                    r'\s+[\d.]+[kMGTP]?\s+[\d:-]+\s+[\d:-]+\s+([\d:-]+)\s+([\d.]+[kMGTP]?)\s*$')
-#: rsync --info=progress2 and wget: bytes so far, percent, rate, time left.
-_RSYNC = re.compile(r'^\s*([\d,.]+)([KMGT]?)\s+(\d{1,3})%\s+([\d.]+)([kKMGT]?)B/s\s+((?:\d+:)?\d+:\d\d)')
+#: rsync --info=progress2: bytes so far, percent, rate, time left.
+_RSYNC = re.compile(r'^\s*([\d,.]+)([KMGT]?)B?\s+(\d{1,3})%\s+([\d.]+)([kKMGT]?)B/s\s+((?:\d+:)?\d+:\d\d)')
+#: wget into a log: "8750K .......... ..........  42% 5.07M 3s", one line for each 50K. Its rate is that
+#: piece's own, which says nothing about the whole.
+_DOTS = re.compile(r'^\s*(\d+)K[ .]+\s(\d{1,3})%\s+[\d.]+[KMGT]?(?:\s+([\dhms]+)|=\S+)$')
 _PERCENT = re.compile(r'(?<![\w.])(\d{1,3})(?:\.\d+)?%')
 #: "[12/345]", "(3/12) installing", "Receiving objects: 45% (123/456)", "Building [==> ] 123/456: serde".
 _COUNT = re.compile(r'[\[(]\s*(\d{1,7})\s?/\s?(\d{1,7})\s*[\])]|(?:\]|\|)\s*(\d{1,7})/(\d{1,7})(?=[:\s]|$)')
@@ -82,6 +87,11 @@ def read_line(line):
             done = _bytes(number, power, 1024)
             return _whole('bytes', done, done * 100 / int(percent), rate=_bytes(rate, rate_power, 1024),
                           left=_seconds(left))
+    if found := _DOTS.match(line):
+        number, percent, left = found.groups()
+        if 0 < int(percent) <= 100:
+            done = float(number) * 1024
+            return _whole('bytes', done, done * 100 / int(percent), left=_seconds(left) if left else 0.0)
     rate = _RATE.search(line)
     left = _ETA.search(line)
     more = {'rate': _bytes(rate[1], rate[2], 1024 if 'i' in rate[3] else 1000) if rate else None,
@@ -149,6 +159,8 @@ class ProgressReader:
         begun, since = self._first
         if found.left is None and len(self._took or (0, 0)) >= 2 and found.done > begun and now - since >= _SETTLED:
             found = replace(found, left=(found.total - found.done) * (now - since) / (found.done - begun))
+        if found.unit == 'bytes' and found.rate is None and now - since >= _PACED:
+            found = replace(found, rate=(found.done - begun) / (now - since))
         if len(self._took) >= 2:
             found = replace(found, each=(min(self._took), max(self._took)))
         self.latest, self.stated_at = found, time.time()
