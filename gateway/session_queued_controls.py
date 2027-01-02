@@ -194,10 +194,10 @@ def yield_foreground(agent):
         release()
 
 
-def steer_own(connection, ref, admission_id, *, person):
+def steer_own(connection, ref, admission_id, generation=None, *, person):
     """Hand over the row a send just admitted. Its sender asked for exactly this, so the launch-source rule
     for other producers' rows does not apply."""
-    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True, person=person)
+    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True, person=person, only=generation)
 
 
 def steer_when_adopted(connection, ref, admission_id, generation, *, person):
@@ -225,8 +225,7 @@ def steer_when_adopted(connection, ref, admission_id, generation, *, person):
                 await asyncio.sleep(0.1)
             while ids:
                 with contextlib.suppress(AuthorityRefusal):
-                    if authority._handle(ref).execution_generation == generation:
-                        await steer_own(connection, ref, ids[0][0], person=ids[0][1])
+                    await steer_own(connection, ref, ids[0][0], generation, person=ids[0][1])
                 ids.pop(0)
         finally:
             waiting.pop((session_id, generation), None)
@@ -262,7 +261,7 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
             steer_when_adopted(connection, ref, admission_id, running, person=person)  # behind the ones sent before it
         else:
             try:
-                await steer_own(connection, ref, admission_id, person=person)
+                await steer_own(connection, ref, admission_id, generation, person=person)
             except AuthorityRefusal:
                 steer_when_adopted(connection, ref, admission_id, running, person=person)
     row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=admission_id)
@@ -293,7 +292,8 @@ def sent_status(row):
     return 'queued' if steer_replayed(row) else row.status
 
 
-async def steer_queued(connection, ref, params, *, own=False, person=True):
+async def steer_queued(connection, ref, params, *, own=False, person=True, only=None):
+    """``prompt.steer_queued``: hand a queued row to the running turn (*only*: that generation, or it stays queued)."""
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
@@ -311,7 +311,7 @@ async def steer_queued(connection, ref, params, *, own=False, person=True):
     if not _pictures_only(row['payload']) or not own and 'steer' not in queued_controls(authority, row):
         raise AuthorityRefusal('unsupported_control')
     handle = authority._handle(ref)
-    if handle.execution_state != 'running':
+    if handle.execution_state != 'running' or only not in (None, handle.execution_generation):
         raise AuthorityRefusal('session_idle')
     generation, live = handle.execution_generation, authority.sessions[ref.session_id]
     images = await _pictures(row)

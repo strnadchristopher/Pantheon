@@ -182,3 +182,25 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
         assert len(replayed) >= min(3, len(rows))
         previous = rows
     assert rewrites <= -(-10 // 3)
+
+
+def test_a_picture_sent_mid_turn_leaves_the_rows_already_sent_unchanged(tmp_path):
+    """Five earlier pictures replay; one more, joining the running turn, must not move the window under them."""
+    _config(replay_recent_images=3)
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "api_server")
+    turns = [_live_turn(tmp_path, f"p{n}.png", f"photo {n}", data=_PNG + bytes([n]))[0] for n in range(6)]
+    for n, turn in enumerate(turns[:5]):
+        seed_messages(db, "s", {"role": "user", "content": _durable_content(turn["content"]), "timestamp": 1000.0 + 2 * n})
+        seed_messages(db, "s", {"role": "assistant", "content": f"reply {n}", "timestamp": 1001.0 + 2 * n})
+    agent, history = _Agent(), conversation(db, "s") + [{"role": "user", "content": "and now?"}]
+
+    def request():
+        return build_api_messages(
+            agent, history, current_turn_user_idx=10, ext_prefetch_cache="", plugin_user_context="",
+            moa_config=None, active_system_prompt="")[0]
+
+    before = request()
+    assert sum(isinstance(row["content"], list) for row in before) == 5
+    history.append(turns[5])
+    assert request()[:len(before)] == before

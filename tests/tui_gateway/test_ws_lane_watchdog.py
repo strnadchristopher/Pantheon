@@ -479,8 +479,10 @@ async def test_many_waiting_steers_delay_stop_no_longer_than_one(rig, monkeypatc
         sock.inbound.put_nowait(send("prompt", "prompt.submit"))
         for number in range(8):
             sock.inbound.put_nowait(send(f"steer-{number}", "session.steer"))
+        for number in range(3):  # every control behind the steers shares their one head start
+            sock.inbound.put_nowait(send(f"cancel-{number}", "prompt.cancel"))
         sock.inbound.put_nowait(send("stop", "session.interrupt"))
-        await asyncio.wait_for(stopped.wait(), timeout=4.0)
+        await asyncio.wait_for(stopped.wait(), timeout=2.5)
     finally:
         release.set()
         sock.inbound.put_nowait(None)

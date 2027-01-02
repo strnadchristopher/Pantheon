@@ -1204,17 +1204,18 @@ class AuthorityConnection:
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
-    async def submit(self, ref, params, *, steer=False, _retry_rewrite=None):
+    async def submit(self, ref, params, *, steer=False, only=None, _retry_rewrite=None):
         """Admit a person's prompt. While a turn runs it joins that turn (``joins_running``; *steer*: its sender
-        asked for exactly that), and otherwise it is the next turn, so no client has to name a turn."""
+        asked for exactly that; *only*: that generation or none), and otherwise it is the next turn, so no client
+        has to name a turn."""
         if ref.session_id not in self.authority.sessions:
             await self._attach_for_send(ref)
         live = self.authority.sessions.get(ref.session_id)
         # Held from arrival, before the assists: a message sent later never passes one still being prepared.
         async with live.join_lock if live is not None else contextlib.nullcontext():
-            return await self._submit_in_order(ref, params, steer=steer, _retry_rewrite=_retry_rewrite)
+            return await self._submit_in_order(ref, params, steer=steer, only=only, _retry_rewrite=_retry_rewrite)
 
-    async def _submit_in_order(self, ref, params, *, steer, _retry_rewrite):
+    async def _submit_in_order(self, ref, params, *, steer, only, _retry_rewrite):
         from gateway.session_queued_controls import join_running, joins_running
         from gateway.session_runtime_workers import track_mutation
         original_text = params.get('text')
@@ -1258,7 +1259,7 @@ class AuthorityConnection:
                 typed_style=self._operator is True and params.get("typed_style") is True,
                 resume_interrupted=not params.get('outbox_replay', False),
                 home_dispatch=True, _retry_rewrite=_retry_rewrite)
-            if joins and await join_running(self, ref, receipt.admission_id, receipt.status, person=True):
+            if joins and await join_running(self, ref, receipt.admission_id, receipt.status, only, person=True):
                 receipt = await self.authority.receipt(self.actor, ref, receipt.admission_id)
             return receipt
 

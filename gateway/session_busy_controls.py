@@ -223,6 +223,7 @@ async def correct(connection, ref, params, *, verb):
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
     authorize(connection, ref, params, 'session:control')
+    named = params['execution_generation'] if params.get('submission_id') is None else None
     if params.get('attachments') is not None and params.get('submission_id') is None:
         # Pictures are admitted before they join, so a turn that cannot take them leaves them queued.
         params = {**params, 'submission_id': f'steer-{uuid.uuid4()}'}
@@ -236,7 +237,7 @@ async def correct(connection, ref, params, *, verb):
             and _send_ahead(connection.authority, ref, params['execution_generation'])):
         params = {**params, 'submission_id': f'steer-{uuid.uuid4()}'}
     if params.get('submission_id') is not None:
-        return await durable_steer(connection, ref, params)
+        return await durable_steer(connection, ref, params, only=named)
     return await correct_running(connection.authority, ref, params['execution_generation'], params['text'],
                                  verb=verb, voice=voice)
 
@@ -252,12 +253,13 @@ def _send_ahead(authority, ref, generation):
             or any(session_id == ref.session_id for session_id, _ in authority.__dict__.get('steers_awaiting_agent', ())))
 
 
-async def durable_steer(connection, ref, params):
+async def durable_steer(connection, ref, params, *, only=None):
     """``durable-steer-v1`` (docs/delivery-contract.md): the steer is admitted under the client's
     ``submission_id`` before anything else, then handed to the running turn as ``prompt.steer_queued``
     hands over a queued row. The turn running now takes it, whichever turn the client named: a message sent
     as a turn ends joins the next one. A turn that cannot take it leaves it queued, so it runs next: once
-    saved, a steer is never refused. An exact retry answers the same admission and steers nothing twice."""
+    saved, a steer is never refused. An exact retry answers the same admission and steers nothing twice.
+    *only*: a steer the client gave no id joins that turn or none."""
     from gateway.session_persistence import authority_persistence
     from persistence.authority.admissions import steer_replayed
     authority = connection.authority
@@ -265,7 +267,7 @@ async def durable_steer(connection, ref, params):
               if params.get(key) is not None}
     if 'attachments' in queued and not _attachments_valid(queued['attachments']):
         raise AuthorityRefusal('invalid_params', field='attachments')
-    receipt = await connection.submit(ref, {'session_id': ref.session_id, **queued, 'queued': True}, steer=True)
+    receipt = await connection.submit(ref, {'session_id': ref.session_id, **queued, 'queued': True}, steer=True, only=only)
     row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=receipt['admission_id'])
     steered = row is not None and steer_replayed(row)
     return {'status': 'queued', 'text': params['text'],

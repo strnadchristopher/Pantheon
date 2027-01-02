@@ -549,7 +549,6 @@ def test_retriage_after_interrupted_stop_replaces_only_the_queued_board_input(en
 
 
 def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
-    from gateway import session_unattended_unknown
     from gateway.session_authority import initialize_session_authority
     from tests.fixtures.storage_seed import seed_messages
 
@@ -570,7 +569,7 @@ def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
         # Leave a durable claim and its user row as a hard kill would.
         lost = ledger.claim(epoch=previous.epoch, session_id=sid)
         assert lost.admission_id == first['admission_id']
-        # A command with no recorded result is not safe to run again, so recovery leaves it for review.
+        # A command with no recorded result is not safe to run again, so recovery closes the turn.
         seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'},
                       {'role': 'assistant', 'content': '', 'tool_calls': [
                           {'id': 'push', 'type': 'function',
@@ -592,32 +591,17 @@ def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
         assert card['session_id'] == sid
         snapshot = await rpc(env, 'session.resume', session_id=card['session_id'], include_inventory=False)
-        assert [row['status'] for row in snapshot['pending']] == ['unknown', 'queued']
-        refused, release = asyncio.Event(), asyncio.Event()
-        settle_unattended = session_unattended_unknown.settle_unattended_unknown
-
-        async def park_after_refusal(owner, ref):
-            settled = await settle_unattended(owner, ref)
-            refused.set()
-            await release.wait()
-            return settled
-
-        monkeypatch.setattr(session_unattended_unknown, 'settle_unattended_unknown', park_after_refusal)
-        try:
-            replay = await rpc(env, 'prompt.submit', session_id=sid, text='lost', input_id='lost')
-            assert (replay['admission_id'], replay['status']) == (lost.admission_id, 'unknown')
-            await asyncio.wait_for(refused.wait(), timeout=15)
-            # The fresh send schedules work while the drain still owns its stale refusal.
-            await rpc(env, 'prompt.submit', session_id=sid, text='New board message', input_id='fresh')
-            settled = ledger.get(admission_id=lost.admission_id)
-            assert (settled.status, settled.outcome) == ('terminal', 'interrupted')
-        finally:
-            release.set()
+        assert [(row['input_id'], row['status']) for row in snapshot['pending']] == [('follower', 'queued')]
+        replay = await rpc(env, 'prompt.submit', session_id=sid, text='lost', input_id='lost')
+        assert (replay['admission_id'], replay['status'], replay['outcome']) == (lost.admission_id, 'terminal', 'interrupted')
+        await rpc(env, 'prompt.submit', session_id=sid, text='New board message', input_id='fresh')
         await async_wait_until(lambda: not ledger.list(session_id=sid), what='board chat FIFO settled')
         assert executed == ['follower', 'fresh']
         snapshot = await rpc(env, 'session.resume', session_id=sid, display_projection=True)
-        assert any('This turn was interrupted when Hermes restarted.' in row['text']
-                   for row in snapshot['display_messages'])
+        # The notice quotes what the person sent, never the project block their first message was saved with.
+        notice, = [row for row in snapshot['display_messages'] if row.get('display_kind') == 'failed_turn']
+        assert 'Hermes restarted before it finished your message "lost"' in notice['text']
+        assert notice['display_metadata'] == {'admission_id': lost.admission_id, 'submission_id': 'lost', 'text': 'lost'}
     run(go(), env)
 
 

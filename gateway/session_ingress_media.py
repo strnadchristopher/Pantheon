@@ -159,15 +159,15 @@ def wire_attachments(payload):
 
 
 def keep_attachments(payload):
-    """Restart the retention age (``sweep_settled_media``) of a lost message's files, so a person can send it again.
-    False when one is gone or changed."""
-    media = (payload.get('attachments_v1') or {}).get('media') or []
-    try:
-        for path in restore_native_media(media):
-            os.utime(path)
-    except (OSError, ValueError, AuthorityRefusal):
-        return False
-    return True
+    """The ``wire_attachments`` of a lost message that a person can still send again, their retention age
+    (``sweep_settled_media``) restarted. One that is gone or changed is left out."""
+    kept = []
+    for reference, item in zip((payload.get('attachments_v1') or {}).get('media') or (), wire_attachments(payload)):
+        with suppress(OSError, ValueError, AuthorityRefusal):
+            restore_native_media([reference])
+            os.utime(reference['path'])
+            kept.append(item)
+    return kept
 
 
 def attachable(path, staging):
@@ -202,14 +202,14 @@ def admit_attachments(attachments, *, admitted=None):
     paths = [Path(item['path']) for item in attachments]
     if any(not attachable(path, staging) for path in paths):
         raise AuthorityRefusal('invalid_params')
-    mimes = [item['mime'] for item in attachments]
+    mimes, retained = [item['mime'] for item in attachments], [_retained(path) for path in paths]
     row = admitted() if admitted is not None else None
     committed = row['payload'].get('attachments_v1') if row is not None else None
     try:
         hashes = _attachment_hashes(paths)
     except (OSError, ValueError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
-    if any(digest is not None and _retained(path) and digest != path.parent.name for path, digest in zip(paths, hashes)):
+    if any(digest is not None and kept and digest != path.parent.name for path, kept, digest in zip(paths, retained, hashes)):
         raise AuthorityRefusal('invalid_params')  # not the bytes that were retained under this name
     if None in hashes:
         if (committed is None or [Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
@@ -229,7 +229,10 @@ def admit_attachments(attachments, *, admitted=None):
         if row['status'] != 'terminal':
             restore_native_media(committed['media'])
         return {'attachments_v1': committed}
-    return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
+    media = capture_native_media(paths)
+    if any(kept and reference['path'] != str(path) for path, kept, reference in zip(paths, retained, media)):
+        raise AuthorityRefusal('invalid_params')  # replaced since it was checked
+    return {'attachments_v1': {'media': media, 'media_types': mimes}}
 
 
 def ingress_fingerprint(payload, raw=None):

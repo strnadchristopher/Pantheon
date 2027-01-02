@@ -94,7 +94,8 @@ def settle_recovered_unattended(store, epoch) -> int:
     for row in unattended:
         try:
             store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
+                                             generation=row['generation'],
+                                             **_closing(store, row, AUTOMATION_INTERRUPTED_NOTICE))
         except AuthorityRefusal as exc:
             logger.warning('Lost automation admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
@@ -106,21 +107,44 @@ def settle_recovered_unattended(store, epoch) -> int:
 
 
 def _lost_message(store, row) -> dict:
-    """What a client needs to offer the lost message of *row* again: its ids, its full text and its pictures. A
-    continuation's own text is a hidden note, so it names the message it continued. The pictures stay on disk for
-    the media sweep's 24 hours from now; when one is already gone, ``attachments_lost`` says so instead."""
+    """What a client needs to offer the lost work of *row* again: the ids of its message, the full text and the
+    pictures of that message and of every one that joined the turn (each saved as read, so never run again). Empty
+    when no person's message was in it. A continuation's own text is a hidden note, so the message it continued
+    stands for it. The pictures stay on disk for the media sweep's 24 hours from now; ``attachments_lost`` says
+    that some are already gone."""
+    from gateway.session_assist import without_project_block
     from gateway.session_authority import admission_row
-    from gateway.session_ingress_media import keep_attachments, wire_attachments
-    from gateway.session_restart_resume import PAYLOAD_KEY, original_id, submission_id
-    record = store.admissions.get(admission_id=original_id(store, row['admission_id'], row['payload']))
-    original = admission_row(record) if record is not None else row
-    payload = original['payload']
-    hidden = (payload.get('display_v1') or {}).get('kind') == 'hidden'
-    found = {'admission_id': original['admission_id'], 'submission_id': submission_id(original),
-             'text': (payload.get(PAYLOAD_KEY) or {}).get('text') or ('' if hidden else payload.get('text') or '')}
-    if attachments := wire_attachments(payload):
-        found |= {'attachments': attachments} if keep_attachments(payload) else {'attachments_lost': True}
-    return found
+    from gateway.session_ingress_media import _ATTACHMENT_LIMIT, keep_attachments, wire_attachments
+    from gateway.session_restart_resume import PAYLOAD_KEY, marker, submission_id
+    from persistence.authority.admissions import steer_replayed
+
+    def hidden(message):
+        return (message['payload'].get('display_v1') or {}).get('kind') == 'hidden'
+
+    turns = [row]
+    while (earlier := marker(turns[-1]['payload']).get('of')) and (record := store.admissions.get(admission_id=earlier)):
+        turns.append(admission_row(record))
+    claims, original = {(turn['owner_epoch'], turn['generation']) for turn in turns}, turns[-1]
+    said = (original['payload'].get(PAYLOAD_KEY) or {}).get('text') or ('' if hidden(original) else original['payload'].get('text'))
+    messages = [] if _settles_itself(original) else [(original, said or '')]
+    messages += [(joined, joined['payload'].get('text') or '') for joined in map(
+        admission_row, store.admissions.list(session_id=row['target_session_id'], pending_only=False))
+        if steer_replayed(joined) and (joined['owner_epoch'], joined['generation']) in claims
+        and not hidden(joined) and not is_unattended(joined)]
+    if not messages:
+        return {}
+    found = {'admission_id': messages[0][0]['admission_id'], 'submission_id': submission_id(messages[0][0]),
+             'text': '\n\n'.join(filter(None, (without_project_block(text) for _, text in messages)))}
+    sent = [item for message, _ in messages for item in wire_attachments(message['payload'])]
+    kept = [item for message, _ in messages for item in keep_attachments(message['payload'])][:_ATTACHMENT_LIMIT]
+    return {**found, **({'attachments': kept} if kept else {}), **({'attachments_lost': True} if len(kept) < len(sent) else {})}
+
+
+def _closing(store, row, notice) -> dict:
+    """The transcript notice of a self-settling turn: *notice*, or the person's messages that had joined it."""
+    from agent.turn_failure_copy import lost_message_notice
+    lost = _lost_message(store, row)
+    return {'notice': lost_message_notice(lost['text']), 'display_metadata': lost} if lost else {'notice': notice}
 
 
 def settle_lost_local(store, epoch) -> int:
@@ -275,7 +299,8 @@ async def settle_unattended_unknown(authority, ref) -> bool:
             # The single notice is scheduled from the shielded commit callback, with the committed
             # record, so cancelling this caller can never leave a settled turn with no notice.
             await authority.resolve_unknown_as_owner(
-                ref, row['admission_id'], row['generation'], notice=notice, owner_settle=chat,
+                ref, row['admission_id'], row['generation'], owner_settle=chat,
+                **await asyncio.to_thread(_closing, store, row, notice),
                 on_commit=partial(_notify_committed, authority, ref, row, notice) if chat else None)
         except AuthorityRefusal as exc:
             if chat and exc.reason == 'stale_generation':
