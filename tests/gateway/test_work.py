@@ -151,3 +151,10 @@ def test_a_model_is_found_by_the_name_a_person_gives_it():
     offered = ['claude-opus-5-6[1m]', 'claude-opus-5-5', 'claude-sonnet-5-6', 'gpt-6-sol']
     assert [named_id(name, offered) for name in ('Opus 5.6', 'opus', 'Claude Sonnet', 'claude-opus-5-5', 'GPT 6', 'Opus 6', '')] == [
         'claude-opus-5-6[1m]', 'claude-opus-5-6[1m]', 'claude-sonnet-5-6', 'claude-opus-5-5', 'gpt-6-sol', None, None]
+
+
+def test_the_merge_checks_shorthand_is_never_the_report():
+    shorthand = 'merged, unknown, checks: success'
+    card = {'detail': shorthand, 'pr': {'number': 41, 'detail': shorthand}}
+    assert attention._done_line(card) == 'Merged PR #41'
+    assert attention._done_line({**card, 'detail': 'Chats open at once.'}) == 'Chats open at once. · Merged PR #41'

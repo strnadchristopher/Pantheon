@@ -403,6 +403,8 @@ def _idle(reader, sid, moved):
 def _done_line(card):
     detail = _line(card.get('detail'))
     pr = card.get('pr') or {}
+    if detail and detail == _line(pr.get('detail')):
+        detail = ''  # the merge check's own shorthand, not a report
     if pr and str(pr.get('detail') or '').lower().startswith('merged'):
         merged = f"Merged PR #{pr.get('number')}"
         return f'{detail} · {merged}' if detail and 'merge' not in detail.lower() else (detail or merged)
