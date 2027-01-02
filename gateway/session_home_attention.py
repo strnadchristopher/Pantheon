@@ -282,7 +282,7 @@ def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
             'project_id': project, 'line': _line(line, ASK_MAX if state == 'needs_you' else LINE_MAX),
             'line_kind': line_kind, 'since': float(since or 0),
-            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None, 'goal': None}
+            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None, 'goal': None, 'progress': None}
 
 
 def _written_file(reader, sid):
@@ -415,19 +415,24 @@ def _running_row(reader, key, sid, title, kind, since, *, fallback=None, project
     from gateway.session_latest import running_action
     action = running_action(reader.authority, sid) if sid else None
     from gateway.session_home_dispatch import STALL_SECONDS
+    from gateway.live_progress import read
+    progress = read(reader.authority, sid) if sid else None
     last = reader.store.sessions.last_active(sid) if sid in reader.authority.executing else None
     if last is not None and reader.now - last >= STALL_SECONDS:
         line, line_kind = 'No progress for a while', 'stalled'
     elif action:
         line, line_kind = action, 'action'
     elif sid and sid not in reader.authority.executing and will_wake(reader.authority, sid):
-        line, line_kind = 'Waiting on background work', 'status'
+        line = progress['action'] if progress and progress['action'] else 'Waiting on background work'
+        line_kind = 'status'
     elif fallback:
         line, line_kind = fallback, 'action'
     else:
         line, line_kind = 'Thinking', 'thinking'
     started = reader.first_seen(key, 'running', since)
-    return _row(key, sid, title, kind, 'running', line, started, line_kind=line_kind, project=project, card=card)
+    row = _row(key, sid, title, kind, 'running', line, started, line_kind=line_kind, project=project, card=card)
+    row['progress'] = progress
+    return row
 
 
 def _kind(reader, sid, row):
@@ -823,7 +828,7 @@ def push(authority):
 
 
 async def _watch(authority):
-    from gateway import work_activity
+    from gateway import live_progress, work_activity
     previous = signature(authority)
     while not authority.retiring and not getattr(authority, 'retired', False):
         await asyncio.sleep(_WATCH_EVERY)
@@ -835,6 +840,10 @@ async def _watch(authority):
         if current != previous:
             previous = current
             push(authority)
+        try:
+            await live_progress.tick(authority)
+        except Exception:  # health: allow BLE001 -- the next pass sends what this one could not
+            logger.warning('Live progress pass failed', exc_info=True)
         try:
             await work_activity.look(authority)
         except Exception:  # health: allow BLE001 -- the lock screen catches up on the next pass

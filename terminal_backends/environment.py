@@ -28,6 +28,7 @@ from tools.context import consume_yield, is_interrupted, is_thread_interrupted
 from terminal_backends.environment_foreground import (
     _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
 )
+from terminal_backends import command_progress
 from terminal_backends.environment_output import (
     ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
 )
@@ -768,12 +769,14 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # The activity callback is thread-local and the wait runs on the
         # deadline worker, so copy it across or long commands look idle.
         parent_activity_cb = get_activity_callback()
+        parent_progress = command_progress.bound()  # thread-local too
         proc_holder: list = []
         output_holder: list = []
 
         def _spawn_and_wait() -> dict:
             if parent_activity_cb is not None:
                 set_activity_callback(parent_activity_cb)
+            command_progress.bind(parent_progress)
             entered_epoch = _enter_foreground_spawn()
             if entered_epoch is None:
                 return {"output": "[host is exiting: command not started]", "returncode": 130}

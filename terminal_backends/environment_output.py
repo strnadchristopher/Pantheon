@@ -20,6 +20,7 @@ from typing import IO, Callable, Protocol
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, SPILL_CAP_NOTICE, Hide, hidden_near, join_cut, seal
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 from hermes_constants import get_hermes_home
+from terminal_backends.command_progress import ProgressReader, follow
 from terminal_backends.fd_wait import open_fd_waiter
 from tools.results import head_tail_split, truncation_notice
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -85,11 +86,12 @@ class _BoundedOutputCollector:
 
     def __init__(self, max_chars: int, spill_path: Path | None = None, control_marker: str = "",
                  scrubber: ExactValueStreamScrubber | None = None, trailing_markers: tuple[str, ...] = (),
-                 watch: RawTextWatch | None = None):
+                 watch: RawTextWatch | None = None, progress: ProgressReader | None = None):
         self.max_chars = max(1, int(max_chars))
         # The window and ``render`` cut raw text; a cut through a registered secret would leave a
         # fragment the result-time exact scrub no longer matches, so values are masked on the way in.
         self._scrubber = scrubber
+        self._progress = progress  # fed the masked text as it is stored
         # What reads the masked text must not read data the shell printed: the closing
         # ``\n<marker>value<marker>\n`` lines (cwd, pipeline status; a 4-char password can sit in a
         # path) are held raw and cut out into ``control_lines`` (marker -> value), never stored where
@@ -311,6 +313,8 @@ class _BoundedOutputCollector:
     def _store_locked(self, text: str) -> None:
         if not text:
             return
+        if self._progress is not None:
+            self._progress.feed(text)
         text_len = len(text)
         # Spill tee activates at the first overflow, then mirrors every chunk.
         if self._spill_path is not None and (
@@ -428,10 +432,11 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "",
     except Exception:
         capture_limit = 50_000
     spill_path = None
+    progress = follow(getattr(proc, "pid", None))
     from tools.context import host_feature_enabled
     if not host_feature_enabled("tool_host_artifacts"):  # a hosted agent's output is never teed here
         return _BoundedOutputCollector(capture_limit, control_marker=control_marker, scrubber=scrubber,
-                                       trailing_markers=trailing_markers, watch=watch)
+                                       trailing_markers=trailing_markers, watch=watch, progress=progress)
     try:
         spill_dir = get_hermes_home() / "cache" / "terminal-output"
         spill_path = spill_dir / f"out-{int(time.time())}-{os.getpid()}-{secrets.token_hex(8)}.log"
@@ -439,7 +444,7 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "",
     except Exception:
         spill_path = None
     return _BoundedOutputCollector(capture_limit, spill_path=spill_path, control_marker=control_marker,
-                                   scrubber=scrubber, trailing_markers=trailing_markers, watch=watch)
+                                   scrubber=scrubber, trailing_markers=trailing_markers, watch=watch, progress=progress)
 
 
 def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, returncode: int | None) -> dict:

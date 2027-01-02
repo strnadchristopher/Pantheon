@@ -56,6 +56,9 @@ def action_line(tool_name, args):
     if not name or name.startswith('_'):
         return ''
     args = args if isinstance(args, dict) else {}
+    if name == 'terminal':
+        from agent.plain_command import plain_command
+        return one_line(plain_command(args.get('command')))
     try:
         from agent.display import _TOOL_VERBS_NO_PREVIEW, _tool_verb, build_tool_preview, tool_verb_connector
         verb = _tool_verb(name)

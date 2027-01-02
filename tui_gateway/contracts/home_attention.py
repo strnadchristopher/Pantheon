@@ -75,6 +75,46 @@ class AttentionCard(Result):
     status: str
 
 
+class ProgressBar(Result):
+    # A figure the running command stated itself: a size in bytes, a count, or a bare percentage.
+    unit: Literal['bytes', 'items', 'percent']
+    done: float
+    total: float
+    rate: float | None  # bytes a second
+    left: float | None  # seconds left as of ``at``: count down from there
+    each: list[float] | None  # shortest and longest seconds one item took
+    at: float
+
+
+class ProgressSteps(Result):
+    # The agent's own list of steps: one segment each.
+    done: int
+    running: int
+    total: int
+    each: list[float] | None
+
+
+class LiveProgress(Result):
+    # What it is doing in plain words (empty while it thinks), and the raw command behind it.
+    action: str
+    command: str = Field(max_length=400)
+    started_at: float | None
+    # The last sign of life: "active 3 seconds ago".
+    active_at: float
+    bar: ProgressBar | None
+    steps: ProgressSteps | None
+    # Shortest and longest seconds this same command took before. Null: say nothing about time.
+    usual: list[float] | None
+    # Silent for much longer than normal; ``checking``: the main agent was asked to look at it.
+    quiet: bool
+    checking: bool
+
+
+class SessionProgressPayload(Payload):
+    session_id: str
+    progress: LiveProgress
+
+
 class AttentionRow(Result):
     # Stable across reads: the session id, or ``card:<id>`` for a card without one.
     key: str
@@ -101,6 +141,8 @@ class AttentionRow(Result):
     goal: str | None = Field(default=None, max_length=60)
     # Needs You only: what kind of wait it is; null for finished work to read or merge.
     waiting_on: WaitingOn | None = None
+    # In Progress only (feature ``live_progress``); ``session.progress`` keeps it current between reads.
+    progress: LiveProgress | None = None
 
 
 class AttentionProject(Result):
@@ -241,5 +283,7 @@ canonical_method('home.attention.answer', params=AttentionAnswerParams, result=A
                  doc="Answer a session's parked approval or question from the attention list; repeating is safe.")
 canonical_method('approval.missed', params=ApprovalMissedParams, result=ApprovalMissedResult,
                  doc='Settle an approval that timed out with nobody answering; repeating is safe.')
+event('session.progress', SessionProgressPayload,
+      doc='What a running chat is doing and how far along it is; to every client, at most every two seconds a chat.')
 event('home.attention.changed', AttentionChangedPayload,
       doc='The attention list may have changed: read home.attention again (at most once a second).')

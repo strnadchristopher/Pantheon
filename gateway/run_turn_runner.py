@@ -342,6 +342,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     ctx.wire_turn_id = authority.executing_wire_turn_id(owner_id, generation)
 
 
+    def _note_command_progress(self, reader, pid):
+        from gateway import live_progress
+        authority, session_id, generation = self._approval_owner
+        if authority.executing.get(session_id) == generation:
+            live_progress.command(authority, session_id, reader, pid)
+
     def _publish_execution(self, event_type, payload):
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
@@ -646,6 +652,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # ALWAYS attached (never gated to None): its body gates each event class, and subagent-
         # failure notices must fire even with tool_progress/thinking off.
         agent.tool_progress_callback = ctx.progress_callback
+        agent.command_progress_callback = self._note_command_progress if self._approval_owner is not None else None
         # Discord's one-time voice ack and Slack's task cards both ride the authoritative start
         # callback, so neither infers identity from tool names.
         agent.tool_start_callback = (

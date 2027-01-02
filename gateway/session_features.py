@@ -30,6 +30,8 @@ FEATURES = (
     'thread_goals',
     # home.attention takes work: true and answers one item per ask, Ready for Review included; home.attention.review.
     'work',
+    # running rows of home.attention carry progress; session.progress pushes it (gateway/live_progress.py).
+    'live_progress',
     # changes.list: what is new in Pantheon, by day, and what the next update brings.
     'changes',
     # The one gate for Needs You / Done (docs/notifications-contract.md): notification.changed, notifications.*.
