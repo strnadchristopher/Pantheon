@@ -84,9 +84,9 @@ impl Workspace {
             };
             self.tabs = tiles;
         }
-        // Preserve unsent text from older workspaces that opened more than 16 sessions.
+        // Preserve unsent text and waiting messages of chats past the 16 that reopen.
         self.parked_drafts = saved_tiles
-            .filter(|tile| !tile.text.is_empty())
+            .filter(TileDraft::kept_past_limit)
             .chain(state.parked)
             .take(32)
             .filter(|tile| {

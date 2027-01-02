@@ -453,6 +453,17 @@ impl Workspace {
             Operation::ReadUsageHold(key, session_id) => {
                 self.usage_hold_read(key, &session_id, reply, cx)
             }
+            Operation::ReadLogin {
+                tile,
+                session_id,
+                input_id,
+                expanded,
+            } => self.usage_login_read(tile, &session_id, &input_id, expanded, reply, cx),
+            Operation::ExpandWaiting {
+                tile,
+                session_id,
+                input_id,
+            } => self.waiting_skill_expanded(tile, &session_id, &input_id, reply, cx),
             Operation::ChooseUsageHold {
                 tile,
                 session_id,
@@ -658,11 +669,9 @@ impl Workspace {
                     tile.refreshing = false;
                     tile.creating = None;
                     // It waits for the next attach or Retry, not for the outbox watch.
-                    if let Some(entry) = tile
-                        .outbox
-                        .first_mut()
-                        .filter(|entry| entry.delivery == OutboxDelivery::Queued)
-                    {
+                    if let Some(entry) = tile.outbox.first_mut().filter(|entry| {
+                        entry.kept.is_none() && entry.delivery == OutboxDelivery::Queued
+                    }) {
                         entry.delivery = OutboxDelivery::Failed {
                             retry_on_attach: true,
                         };
@@ -734,7 +743,7 @@ impl Workspace {
                 if let Some(send) = &mut tile.optimistic {
                     send.fail(false);
                 }
-                if let Some(entry) = tile.outbox.first_mut() {
+                if let Some(entry) = tile.outbox.first_mut().filter(|entry| entry.kept.is_none()) {
                     entry.delivery = OutboxDelivery::Failed {
                         retry_on_attach: false,
                     };

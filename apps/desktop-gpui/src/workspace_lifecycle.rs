@@ -19,7 +19,11 @@ pub fn app_restart_blocked(
                 .iter()
                 .any(|entry| entry.delivery == OutboxDelivery::Sending)
         } else {
-            running || !outbox.is_empty()
+            // A kept message is on disk; only its files are not.
+            running
+                || outbox
+                    .iter()
+                    .any(|entry| entry.kept.is_none() || !entry.files.is_empty())
         }
 }
 
@@ -172,6 +176,10 @@ mod tests {
             busy: None,
             audience: Default::default(),
             files: Vec::new(),
+            held: false,
+            settled: false,
+            tried: false,
+            kept: None,
             skill: false,
             delivery: OutboxDelivery::Queued,
         };

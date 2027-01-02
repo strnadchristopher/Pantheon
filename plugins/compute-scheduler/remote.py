@@ -117,11 +117,14 @@ def hyprland():
     except (OSError, ValueError):
         return {}
     os.environ.update(XDG_RUNTIME_DIR=str(runtime), HYPRLAND_INSTANCE_SIGNATURE=newest.name)
+    # A fullscreen window on any screen, focused or not. The same rule as ``_fullscreen`` in ``gateway/fleet/metrics.py``.
     try:
-        window = json.loads(output('hyprctl', 'activewindow', '-j') or '{}')
+        monitors, workspaces = (json.loads(output('hyprctl', question, '-j') or '[]') for question in ('monitors', 'workspaces'))
     except ValueError:
-        window = {}
-    return {'cursor': output('hyprctl', 'cursorpos'), 'fullscreen': bool(window.get('fullscreen'))}
+        monitors, workspaces = [], []
+    shown = {monitor[kind]['name'] for monitor in monitors for kind in ('activeWorkspace', 'specialWorkspace')}
+    return {'cursor': output('hyprctl', 'cursorpos'),
+            'fullscreen': any(workspace['hasfullscreen'] and workspace['name'] in shown for workspace in workspaces)}
 
 
 def probe():

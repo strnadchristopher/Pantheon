@@ -100,7 +100,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|send| send.in_flight() || send.waiting())
                 || !tile.pending.is_empty()
-                || !tile.outbox.is_empty(),
+                || hermes_desktop_gpui::drafts::sends_by_itself(&tile.outbox),
             recovering: tile.submission.recovery().is_some(),
             draft_empty: tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty(),
             connected: self.boot == Boot::Ready,

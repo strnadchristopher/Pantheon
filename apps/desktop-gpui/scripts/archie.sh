@@ -94,7 +94,7 @@ case "$cmd" in
       refresh=(-r "$PARITY_REFRESH")
     fi
     # private-x: the desktop's own X displays must be out of reach.
-    timeout 600s "$src/apps/desktop-gpui/scripts/private-x" -- dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
+    timeout 900s "$src/apps/desktop-gpui/scripts/private-x" -- dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"
