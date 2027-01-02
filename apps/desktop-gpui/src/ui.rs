@@ -3013,6 +3013,8 @@ pub(crate) fn render_message(
                 gpui::Corners::all(px(6.))
             };
             let bubble = row()
+                // Also in a column that hugs its right edge, where a long line would run off the left.
+                .w_full()
                 .justify_end()
                 .when(chat, |line| line.pl(px(BUBBLE_GUTTER)))
                 // The same whether or not a turn is running: a turn starting must not move the transcript.

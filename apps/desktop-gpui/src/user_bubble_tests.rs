@@ -1,6 +1,8 @@
 //! Every message of the person's is inside its bubble, at any width: a bubble is exactly as tall as
 //! its own blocks are when they are laid out at the width it was given.
 use super::*;
+// `gpui::test` expands to `#[test]`, which the glob above would read as itself.
+use core::prelude::v1::test;
 use gpui::TestAppContext;
 
 const PATH: &str = "/home/christopher/.hermes/cache/documents/native-inputs/009ceb84637f42fb52abb7bd8b43ce06ce4fa5fc55e7d0f8e4c5b4d2a3b1c0de/upload_np35ydf3.png";
@@ -63,7 +65,7 @@ impl Render for Sample {
 
 #[gpui::test]
 fn a_bubble_encloses_its_message_at_every_width(cx: &mut TestAppContext) {
-    let flat = Palette::new(crate::theme::Theme::Dark, WindowAppearance::Dark);
+    let flat = Palette::new(crate::workspace::Theme::Dark, WindowAppearance::Dark);
     let mut chat = flat;
     chat.reply = Some(flat.bubble);
     let (view, cx) = cx.add_window_view(|_, _| Sample {

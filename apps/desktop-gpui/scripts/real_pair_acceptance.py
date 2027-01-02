@@ -32,6 +32,7 @@ import real_pair_boards
 import real_pair_conclave
 import real_pair_main_chat
 import real_pair_fleet
+import real_pair_user_bubble
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720], "broad": [1600, 1200]}
@@ -1853,6 +1854,11 @@ def conclave(j, check):
 @step
 def main_chat(j, check):
     real_pair_main_chat.main_chat(j, check, sys.modules[__name__])
+
+
+@step
+def user_bubble(j, check):
+    real_pair_user_bubble.user_bubble(j, check, sys.modules[__name__])
 
 
 @step
