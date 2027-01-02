@@ -1314,7 +1314,7 @@ impl Workspace {
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
             || tile.busy_input
-            || !tile.outbox.is_empty()
+            || hermes_desktop_gpui::drafts::sends_by_itself(&tile.outbox)
             || tile.optimistic.as_ref().is_some_and(|send| send.visible())
         {
             if let Some(frame) = call.commentary(&route, "The chat is busy. You can ask for status or repeat the request when the task finishes.") {

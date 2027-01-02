@@ -68,6 +68,11 @@ impl TileDraft {
             || !self.outbox.is_empty()
     }
 
+    /// Whether a chat past the restore limit is kept as a draft: any text, or anything unsent.
+    pub fn kept_past_limit(&self) -> bool {
+        !self.text.is_empty() || self.worth_saving()
+    }
+
     /// Files that were still uploading died with the window: their messages go back to the composer
     /// instead of being sent without them, and so does everything written after them in that view,
     /// which would otherwise overtake. `None` when nothing was lost.
@@ -166,6 +171,12 @@ pub fn queue_outbox(outbox: &mut Vec<OutboxPrompt>, entry: OutboxPrompt) {
         .position(|entry| entry.kept.is_some())
         .unwrap_or(outbox.len());
     outbox.insert(end, entry);
+}
+
+/// Whether anything here still sends by itself. A kept message waits for the person, so the chat is
+/// not busy with it.
+pub fn sends_by_itself(outbox: &[OutboxPrompt]) -> bool {
+    outbox.iter().any(|entry| entry.kept.is_none())
 }
 
 /// Why a message that waited for usage was not sent.
@@ -761,6 +772,7 @@ mod tests {
         let decided = outbox.clone();
         settle_held(&mut outbox, &Settled::Keep(Kept::Unknown));
         assert_eq!(outbox, decided);
+        assert!(sends_by_itself(&outbox));
         keep_first(&mut outbox, Kept::Paid);
         assert_eq!(outbox[2].id, "one");
         assert_eq!(outbox[2].kept, Some(Kept::Paid));
@@ -771,6 +783,15 @@ mod tests {
         assert_eq!(ids, ["one", "two"]);
         assert_eq!(outbox.len(), 1);
         assert_eq!(outbox[0].kept, Some(Kept::Tried));
+        assert!(!sends_by_itself(&outbox));
+
+        // The new chat can be one more than a restart reopens: what moved there is still kept.
+        let moved = TileDraft {
+            outbox: moving,
+            ..TileDraft::default()
+        };
+        assert!(moved.kept_past_limit());
+        assert!(!TileDraft::default().kept_past_limit());
     }
 
     #[test]

@@ -177,7 +177,12 @@ impl Workspace {
             tile.usage_hold.reading = false;
             match read {
                 Ok(read) => tile.usage_hold.apply_value(&read.hold),
-                Err(_) if unknown => tile.usage_hold.unread(),
+                Err(_) if unknown => {
+                    tile.usage_hold.unread();
+                    // Asking again at once would repeat for as long as the gateway refuses.
+                    self.retry_delivery_later(key, cx);
+                    return;
+                }
                 Err(_) => {}
             }
             self.drain_outbox(key, false, cx);
