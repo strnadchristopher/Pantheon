@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import real_pair_agent_screen
 import real_pair_always_send
 import real_pair_boards
 import real_pair_conclave
@@ -1935,6 +1936,12 @@ def artifacts(j, check):
 def fleet(j, check):
     """The Fleet page: every state, pause and resume, what waits, and no page on a gateway without it."""
     real_pair_fleet.fleet(j, check, sys.modules[__name__])
+
+
+@step
+def agent_screen(j, check):
+    """The agent's browser in the screen view. Needs x11vnc on PATH (REAL_PAIR_TOOLS)."""
+    real_pair_agent_screen.agent_screen(j, check, sys.modules[__name__])
 
 
 def main(binary, out):

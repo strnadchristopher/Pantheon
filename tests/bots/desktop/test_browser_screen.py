@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -38,9 +40,9 @@ def _attach(monkeypatch, url: str) -> None:
     monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: url)
 
 
-def _on_screen(monkeypatch, display: str = ":99") -> browser_screen.BrowserScreen:
-    screen = browser_screen.BrowserScreen(display, 9222)
-    _attach(monkeypatch, "http://127.0.0.1:9222")
+def _on_screen(monkeypatch, display: str = ":99", port: int = 9222) -> browser_screen.BrowserScreen:
+    screen = browser_screen.BrowserScreen(display, port, size=(1920, 1080))
+    _attach(monkeypatch, f"http://127.0.0.1:{port}")
     monkeypatch.setattr(browser_screen, "_probe", lambda port: screen)
     return screen
 
@@ -60,7 +62,7 @@ def test_finds_the_display_the_cdp_listener_is_connected_to(monkeypatch):
         port = int(client.stdout.readline())
         _attach(monkeypatch, f"http://127.0.0.1:{port}")
         found = browser_screen.resolve()
-        assert found is not None and (found.display, found.port) == (f":{number}", port)
+        assert found is not None and (found.display, found.port, found.size) == (f":{number}", port, (320, 240))
         if shutil.which("x11vnc"):
             sock, proc = browser_screen.open_stream(found)
             with sock:
@@ -149,3 +151,35 @@ def test_the_viewer_fronts_the_chats_own_tab_then_the_latest(monkeypatch):
     browser_screen.remember_tab("chat-2", "BBB")
     assert browser_screen.show_tab(screen, "chat-1") and browser_screen.show_tab(screen, "chat-3")
     assert asked == ["AAA", "BBB"]
+
+
+def test_a_browser_without_a_window_is_said_to_be_closed_and_can_be_given_one(monkeypatch):
+    from websockets.sync.server import serve
+    from tui_gateway import server
+    targets = [{"type": "service_worker"}]
+    opened = []
+
+    def cdp(ws):
+        asked = json.loads(ws.recv())
+        opened.append((asked["method"], asked["params"]))
+        targets.append({"type": "page"})
+        ws.send(json.dumps({"id": asked["id"], "result": {"targetId": "AAA"}}))
+
+    class Reply:
+        def __init__(self, body):
+            self.json = lambda: body
+
+    def call(method):
+        return server.handle_request({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}})["result"]["screens"]
+
+    with serve(cdp, "127.0.0.1", 0) as chrome:
+        threading.Thread(target=chrome.serve_forever, daemon=True).start()
+        port = chrome.socket.getsockname()[1]
+        _on_screen(monkeypatch, port=port)
+        monkeypatch.setattr(browser_screen.requests, "get", lambda url, **kw: Reply(
+            targets if url.endswith("/json/list") else {"webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/"}))
+        assert [row["open"] for row in call("display.status")] == [False]
+        assert [row["open"] for row in call("display.openBrowser")] == [True]
+        call("display.openBrowser")
+    assert opened == [("Target.createTarget", {"url": "chrome://newtab/", "newWindow": True,
+                                               "left": 0, "top": 0, "width": 1920, "height": 1080})]

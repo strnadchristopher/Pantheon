@@ -871,6 +871,24 @@
       }
     },
     {
+      "name": "display.openBrowser",
+      "summary": "Open a window in the agent's attached browser when it has none; refused when it is on no screen here.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DisplayStatus"
+        }
+      }
+    },
+    {
       "name": "display.start",
       "summary": "Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published.",
       "params": [
@@ -21822,7 +21840,7 @@
       },
       "DisplayScreen": {
         "additionalProperties": false,
-        "description": "One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that\nis not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs.",
+        "description": "One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that\nis not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. ``open`` is false while the\nbrowser has no window, which leaves its screen black (``display.openBrowser`` gives it one).",
         "properties": {
           "id": {
             "title": "Id",
@@ -21851,6 +21869,11 @@
             ],
             "default": null,
             "title": "Missing"
+          },
+          "open": {
+            "default": true,
+            "title": "Open",
+            "type": "boolean"
           }
         },
         "required": [

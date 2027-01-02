@@ -44,6 +44,8 @@ struct ScreenInfo {
     id: String,
     /// A host package this screen needs before it can be shown.
     missing: Option<String>,
+    /// False while the browser has no window: its screen is plain black. A gateway that does not say has one.
+    open: Option<bool>,
 }
 
 const BROWSER: &str = "browser";
@@ -127,6 +129,9 @@ params_method!(ReadStatus, "display.status", Status);
 struct StartScreen {}
 params_method!(StartScreen, "display.start", Status);
 #[derive(Serialize)]
+struct OpenBrowser {}
+params_method!(OpenBrowser, "display.openBrowser", Status);
+#[derive(Serialize)]
 struct Observe {
     viewer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,6 +149,7 @@ pub(crate) enum ScreenOp {
     Status,
     Observe(u64),
     Start,
+    OpenBrowser,
     TakeOver,
     Release,
 }
@@ -278,9 +284,20 @@ impl Screen {
         self.status.as_ref().is_some_and(|status| {
             let current = self.current();
             match status.screens.iter().find(|screen| screen.id == current) {
-                Some(screen) => screen.missing.is_none(),
+                Some(screen) => screen.missing.is_none() && screen.open != Some(false),
                 None => status.running,
             }
+        })
+    }
+
+    /// The screen in view is the agent's browser, and it has no window.
+    fn browser_closed(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            let current = self.current();
+            status
+                .screens
+                .iter()
+                .any(|screen| screen.id == current && screen.open == Some(false))
         })
     }
 
@@ -637,6 +654,10 @@ impl Workspace {
                 self.screen.busy = Some("Starting the screen");
                 self.call(Operation::Screen(op), StartScreen {}, cx)
             }
+            ScreenOp::OpenBrowser => {
+                self.screen.busy = Some("Opening the browser");
+                self.call(Operation::Screen(op), OpenBrowser {}, cx)
+            }
             ScreenOp::TakeOver if self.screen.can_take() => {
                 let Some(viewer_id) = self.screen.viewer_id.clone() else {
                     return;
@@ -765,7 +786,7 @@ impl Workspace {
                     Err(_) => {}
                 }
             }
-            ScreenOp::Start => match reply.decode::<StartScreen>() {
+            ScreenOp::Start | ScreenOp::OpenBrowser => match reply.decode::<StartScreen>() {
                 Ok(status) => {
                     self.screen.busy = None;
                     self.set_screen_status(status, cx);
@@ -962,6 +983,14 @@ impl Workspace {
                 false,
             );
         }
+        if screen.browser_closed() {
+            return if screen.busy.is_some() {
+                waiting("Opening the browser")
+            } else {
+                let detail = "The agent opens one when it needs a page.";
+                ("No browser is open".into(), Some(detail.into()), false)
+            };
+        }
         if screen.showable() {
             return if screen.human() && !screen.mine() {
                 let detail = "It comes back here when they hand control back.";
@@ -1012,6 +1041,7 @@ impl Workspace {
             && self.screen.status.as_ref().is_some_and(|status| {
                 status.installed && status.blocker.is_none() && status.screens.is_empty()
             });
+        let openable = !waiting && self.screen.browser_closed();
         column()
             .relative()
             .size_full()
@@ -1053,6 +1083,14 @@ impl Workspace {
                     self.dock_button("screen-start", "Start screen", true, palette)
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.screen_button_act(ScreenOp::Start, window, cx)
+                        })),
+                )
+            })
+            .when(openable, |empty| {
+                empty.child(
+                    self.dock_button("screen-open-browser", "Open browser", true, palette)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.screen_button_act(ScreenOp::OpenBrowser, window, cx)
                         })),
                 )
             })
@@ -1256,6 +1294,7 @@ mod tests {
         let info = |id: &str| super::ScreenInfo {
             id: id.into(),
             missing: None,
+            open: None,
         };
         let mut screen = Screen {
             open: true,
@@ -1280,6 +1319,9 @@ mod tests {
         // The picked screen went away: back to the agent's own.
         screen.status.as_mut().unwrap().screens.pop();
         assert_eq!(screen.current(), "browser");
+        // Its last window closed: nothing to stream, and the view offers to open one.
+        screen.status.as_mut().unwrap().screens[0].open = Some(false);
+        assert!(screen.browser_closed() && !screen.can_watch());
     }
 
     #[test]
