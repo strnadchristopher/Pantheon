@@ -92,6 +92,15 @@ class _Hyprland:
             pass
         return None
 
+    def _fullscreen(self):
+        """A fullscreen window on any screen, focused or not. The same rule as ``hyprland`` in the scheduler's ``remote.py``."""
+        try:
+            monitors, workspaces = (json.loads(self._ask(question) or b'[]') for question in (b'j/monitors', b'j/workspaces'))
+        except ValueError:
+            return False
+        shown = {monitor[kind]['name'] for monitor in monitors for kind in ('activeWorkspace', 'specialWorkspace')}
+        return any(workspace['hasfullscreen'] and workspace['name'] in shown for workspace in workspaces)
+
     def look(self):
         cursor = self._ask(b'cursorpos')
         if cursor is None:
@@ -100,11 +109,7 @@ class _Hyprland:
         if self.cursor is not None and cursor != self.cursor:
             self.moved = now
         self.cursor = cursor
-        try:
-            fullscreen = bool(json.loads(self._ask(b'j/activewindow') or b'{}').get('fullscreen'))
-        except ValueError:
-            fullscreen = False
-        return {'idle_seconds': int(now - self.moved), 'fullscreen': fullscreen, 'locked': bool(_output('pgrep', '-x', 'hyprlock'))}
+        return {'idle_seconds': int(now - self.moved), 'fullscreen': self._fullscreen(), 'locked': bool(_output('pgrep', '-x', 'hyprlock'))}
 
 
 class _Mac:
