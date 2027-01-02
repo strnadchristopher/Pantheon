@@ -7,8 +7,8 @@ resolve, then the config is fixed while it runs. Real daemons, real SQLite, loop
 * ``stream``: killed mid-stream (no tool call pending). It resumes on its own, waits while the
   backend cannot run turns (its queued follower waits behind it, unrun and unfailed), then
   finishes once the provider resolves; the follower runs after it, exactly once.
-* ``tool``: killed inside a ``terminal`` command whose result was never recorded. It stays
-  ``unknown`` for a person to review; the command is never re-run.
+* ``tool``: killed inside a ``terminal`` command whose result was never recorded. It closes
+  with a notice quoting its message; the command is never re-run.
 * ``idle``: a finished chat gets no new turn.
 * ``stopped``: a person stopped it just before the kill; it stays stopped, its follower held.
 * ``child``: a Home-dispatched task killed mid-stream continues, and Home reports its real

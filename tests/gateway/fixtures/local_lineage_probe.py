@@ -92,8 +92,10 @@ def probe(tmp_path):
                 assert retry['result']['status'] == 'terminal', retry
             # The turn died mid-stream: it resumes once, then its follower runs.
             await terminal('follower')
-            resumed = await rpc(ws, 'session.resume', session_id=sessions['unknown'])
-            assert resumed['result']['pending'] == [], resumed
+            # A committed settlement reads as its started claim until it is published (``_pending_rows``).
+            async def settled():
+                return (await rpc(ws, 'session.resume', session_id=sessions['unknown']))['result']['pending'] == []
+            await async_wait_until(settled, timeout=20, interval=.03, what='the settlement to be published')
             # A rewritten profile_id no longer hashes to the session id: refused as corrupt.
             for name, reason in [('tampered', 'storage_unavailable'), ('fork', 'storage_unavailable')]:
                 refusal = await rpc(ws, 'session.resume', session_id=sessions[name])
