@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
+from agent.turn_iteration_prep import _inject_pending_steer
 from agent.interrupt_control import InterruptControlMixin
 from gateway import agent_outbox as outbox, asks, session_agent_message as messages, project_board_sessions as sessions, session_home_dispatch as home
 from gateway import session_project_manager_supervisor as supervisor, session_project_manager_tools as manager, thread_reuse
@@ -301,7 +301,7 @@ async def test_a_correction_replayed_after_a_restart_is_never_delivered_twice(tm
         assert 'Use the blue one.' in str(agent._pending_steer)
         if read:
             rows = [{'role': 'tool', 'content': 'Looked.'}]
-            apply_pending_steer_to_tool_results(agent, rows, 1)
+            _inject_pending_steer(agent, rows, agent._drain_pending_steer())
             seed_messages(env.store, sid, rows[-1])
 
         runner, authority = await _restart(tmp_path, monkeypatch, env.authority)

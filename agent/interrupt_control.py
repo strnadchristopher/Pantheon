@@ -149,6 +149,13 @@ def _steer_parts(agent) -> list:
     return list(parts)
 
 
+def steer_awaits_request(agent) -> bool:
+    """Whether a saved admission is buffered. Only the drain right before a model request takes it: a turn that
+    ends after its last tool batch never reads it, and the buffer hands it back to run next."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        return any(part.ticket is not None for part in _steer_parts(agent))
+
+
 def _set_steer_parts(agent, parts: list) -> None:
     agent._pending_steer_parts = parts
     agent._pending_steer = "\n".join(part.text for part in parts) or None
@@ -195,24 +202,18 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, list(parts) + _steer_parts(agent))  # ahead of anything newer
 
 
-def append_steer_row(agent, messages: list, steer_text: str) -> bool:
+def append_steer_row(agent, messages: list, steer_text: str) -> None:
     """Append drained steer text as its own user row at the transcript tail. One that carries saved
-    admissions is stored before any request can include it, so a crash never runs it again; when it
-    cannot be stored it goes back to the buffer. Returns whether the row was appended."""
+    admissions is stored before any request can include it, so a crash never runs it again. A store that
+    fails keeps the row: the next flush retries it, and its uid makes that one row even if this one landed."""
     from agent.voice_turn_route import spoken_steer_row
     saved_admissions = last_drained_steer_tickets(agent, steer_text)
     messages.append(spoken_steer_row(agent, steer_text))
-    if not saved_admissions:
-        return True
-    try:
-        stored = agent._flush_messages_to_session_db(messages) is not False
-    except Exception:
-        logger.warning("Could not store a steer before sending it", exc_info=True)
-        stored = False
-    if not stored:
-        messages.pop()
-        requeue_drained_steer(agent, steer_text)
-    return stored
+    if saved_admissions:
+        try:
+            agent._flush_messages_to_session_db(messages)
+        except Exception:
+            logger.warning("Could not store a steer before sending it", exc_info=True)
 
 
 def _ic_codex_method(agent, name: str):
@@ -490,7 +491,10 @@ class InterruptControlMixin:
         if tracker is None or tracker_lock is None:
             return
         with tracker_lock:
-            self._person_steer_waiting = True
+            with _ic_lock(self, "_pending_steer_lock"):
+                if not _steer_parts(self):
+                    return  # a drain already handed it to the turn: nothing is waiting
+                self._person_steer_waiting = True
             # Under the lock: a worker that ends now unregisters after this and clears its own request.
             for tid in tracker:
                 _request_yield(tid)

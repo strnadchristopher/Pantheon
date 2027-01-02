@@ -983,13 +983,24 @@ class TestSteerPlacement:
         agent._flush_messages_to_session_db = lambda messages, *_: (agent.saved.append(list(messages)), saves)[1]
         return agent
 
-    def test_a_steer_that_arrives_after_the_tool_batch_follows_the_one_before_it(self):
+    @staticmethod
+    def _before_request(agent, messages):
         from agent.turn_iteration_prep import _inject_pending_steer
+        _inject_pending_steer(agent, messages, agent._drain_pending_steer())
+
+    def test_a_saved_steer_the_last_tool_batch_cannot_deliver_goes_back(self):
         agent, messages = self._agent(), list(_ROUND)
         agent.steer("first", ticket="1")
         agent._apply_pending_steer_to_tool_results(messages, 1)
+        assert messages == _ROUND, "no model request follows yet"
+        assert agent.withdraw_steer("1") is True, "a turn that ends here returns it to its queue place"
+
+    def test_a_steer_that_arrives_after_the_tool_batch_follows_the_one_before_it(self):
+        agent, messages = self._agent(), list(_ROUND)
+        agent.steer("first")
+        agent._apply_pending_steer_to_tool_results(messages, 1)
         agent.steer("second", ticket="2")
-        _inject_pending_steer(agent, messages, agent._drain_pending_steer())
+        self._before_request(agent, messages)
         assert ["first" in m["content"] or "second" in m["content"] for m in messages[3:]] == [True, True]
         assert "first" in messages[3]["content"] and "second" in messages[4]["content"]
 
@@ -1006,12 +1017,12 @@ class TestSteerPlacement:
     def test_a_ticketed_steer_is_saved_before_the_model_can_read_it(self):
         agent, messages = self._agent(), list(_ROUND)
         agent.steer("first", ticket="1")
-        agent._apply_pending_steer_to_tool_results(messages, 1)
+        self._before_request(agent, messages)
         assert agent.saved and agent.saved[-1][-1] is messages[-1]
 
-    def test_a_steer_that_cannot_be_saved_stays_buffered(self):
+    def test_a_steer_whose_save_is_unconfirmed_stays_one_row(self):
         agent, messages = self._agent(saves=False), list(_ROUND)
         agent.steer("first", ticket="1")
-        agent._apply_pending_steer_to_tool_results(messages, 1)
-        assert messages == _ROUND
-        assert agent.withdraw_steer("1") is True, "its admission goes back to the queue"
+        self._before_request(agent, messages)
+        assert messages[-1] is agent.saved[-1][-1], "the next flush retries this row under its own uid"
+        assert agent._drain_pending_steer() is None

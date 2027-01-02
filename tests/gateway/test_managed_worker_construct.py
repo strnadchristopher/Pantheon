@@ -105,8 +105,11 @@ def run_pair(tmp_path, extra_config, turn, *, before_create=None, **create_param
             lambda: query('SELECT status FROM session_admissions WHERE request_id=?', (request_id,)) == [('terminal',)],
             timeout=120, interval=.05, what=f'admission {request_id} terminal')
         [(admission,)] = query('SELECT admission_id FROM session_admissions WHERE request_id=?', (request_id,))
-        receipt = await rpc(ws, 'prompt.receipt', session_id=sid, admission_id=admission, include_result=True)
-        return receipt['result']['result']
+        async def ended():
+            # The row commits before its completion is published, and until then the receipt still reads as started.
+            reply = await rpc(ws, 'prompt.receipt', session_id=sid, admission_id=admission, include_result=True)
+            return reply['result'].get('result')
+        return await async_wait_until(ended, timeout=30, interval=.05, what=f'result of {request_id}')
 
     results = {}
 

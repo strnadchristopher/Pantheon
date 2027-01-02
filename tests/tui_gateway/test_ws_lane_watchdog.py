@@ -332,3 +332,69 @@ async def test_reply_failing_during_stalled_close_keeps_the_stall_teardown(rig, 
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_steer_waiting_for_an_earlier_send_never_holds_up_stop(rig):
+    sock, gates, started, log = rig
+    gates["session.steer"] = release = asyncio.Event()
+    started["session.interrupt"] = stopped = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("steer", "session.steer"))
+        sock.inbound.put_nowait(rpc("stop", "session.interrupt"))
+        await asyncio.wait_for(stopped.wait(), timeout=5.0)
+        assert "done:steer" not in log
+        sock.inbound.put_nowait(None)  # the client leaves: its message is still delivered
+    finally:
+        release.set()
+        await asyncio.wait_for(task, timeout=5.0)
+    assert log.index("done:steer") < log.index("teardown"), log
+
+
+def send(req_id: str, method: str) -> dict:
+    return {**rpc(req_id, method), "params": {"session_id": "chat"}}
+
+
+@pytest.mark.asyncio
+async def test_a_chats_sends_keep_their_order_across_lanes(rig):
+    """A steer leaves the serial lane, but never passes a prompt read before it, nor is passed by one after."""
+    sock, gates, started, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = busy = asyncio.Event()
+    started["session.interrupt"] = stopped = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("slow", "session.resume"))
+        await asyncio.wait_for(busy.wait(), timeout=5.0)
+        for req_id, method in (("one", "prompt.submit"), ("two", "session.steer"), ("three", "prompt.submit")):
+            sock.inbound.put_nowait(send(req_id, method))
+        sock.inbound.put_nowait(rpc("stop", "session.interrupt"))
+        await asyncio.wait_for(stopped.wait(), timeout=5.0)
+        assert "start:two" not in log, log
+        sock.inbound.put_nowait(None)
+    finally:
+        release.set()
+        await asyncio.wait_for(task, timeout=5.0)
+    sends = [entry for entry in log if entry.partition(":")[2] in ("one", "two", "three")]
+    assert sends == [f"{step}:{req_id}" for req_id in ("one", "two", "three") for step in ("start", "done")]
+
+
+@pytest.mark.asyncio
+async def test_a_steer_behind_a_prompt_its_dead_lane_never_ran_does_not_hold_the_close(rig, monkeypatch):
+    sock, gates, started, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = busy = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("slow", "session.resume"))
+    await asyncio.wait_for(busy.wait(), timeout=5.0)
+    sock.inbound.put_nowait(send("one", "prompt.submit"))
+    sock.inbound.put_nowait(send("two", "session.steer"))
+
+    async def broken(line):
+        raise RuntimeError("socket gone")
+
+    sock.send_text = broken
+    release.set()
+    await asyncio.wait_for(task, timeout=10.0)
+    assert "teardown" in log

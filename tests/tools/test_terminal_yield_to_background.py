@@ -142,6 +142,7 @@ def test_a_command_that_ends_as_a_message_arrives_leaves_no_yield_for_the_next_o
     from agent import interrupt_control
     agent, tid, real = _Agent(), 987654321, interrupt_control._request_yield
     agent._tool_worker_threads.add(tid)
+    assert agent.steer("are you there?")
 
     def unregister():
         with agent._tool_worker_threads_lock:
@@ -159,3 +160,15 @@ def test_a_command_that_ends_as_a_message_arrives_leaves_no_yield_for_the_next_o
     agent.yield_foreground_commands()
     ending.join(5)
     assert interrupt_mod.consume_yield(tid) is False
+
+
+def test_a_message_the_turn_already_read_hurries_no_later_command():
+    """The turn can drain the message between ``steer()`` and the yield request that follows it."""
+    from agent import tool_executor
+    agent = _Agent()
+    assert agent.steer("run the tests")
+    assert agent._drain_pending_steer() == "run the tests"
+    agent.yield_foreground_commands()
+    with tool_executor._registered_tool_worker(agent) as tid:
+        assert tid not in interrupt_mod._yield_threads
+    assert not vars(agent).get("_person_steer_waiting")

@@ -21,7 +21,7 @@ from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
-from agent.interrupt_control import append_steer_row
+from agent.interrupt_control import append_steer_row, steer_awaits_request
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
@@ -3125,7 +3125,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
       persistence never rewrites (replayed histories then diverge from the
       live request bytes and break the provider prompt cache).
     """
-    if num_tool_msgs <= 0 or not messages:
+    if num_tool_msgs <= 0 or not messages or steer_awaits_request(agent):
         return
     steer_text = agent._drain_pending_steer()
     if not steer_text:
@@ -3138,8 +3138,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         # delivers it as a normal next-turn user message.
         _requeue_pending_steer(agent, steer_text)
         return
-    if not append_steer_row(agent, messages, steer_text):
-        return
+    append_steer_row(agent, messages, steer_text)
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

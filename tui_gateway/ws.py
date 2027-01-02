@@ -122,6 +122,8 @@ _WS_WAITING_READ_LIMIT = 8
 # frame that arrives out of order is refused as stale rather than silently mis-applied.
 _WS_CONTROL_METHODS = frozenset({"session.interrupt", "session.redirect", "session.steer",
                                  "prompt.cancel", "prompt.replace_queued", "prompt.steer_queued"})
+# A person's message to a chat, on either lane.
+_WS_SEND_METHODS = frozenset({"prompt.submit", "session.steer"})
 # Control frames buffered ahead of the control lane; past it the reader parks on
 # ``control_pending.put`` (bounded by ``_WS_READER_PARK_DEADLINE_S``), keeping strict arrival order
 # among control verbs without spilling onto the serial lane.
@@ -129,6 +131,9 @@ _WS_CONTROL_QUEUE_MAX = 8
 # How long the control lane may still be answering after the client left, before the authority
 # closes the connection out from under it.
 _WS_CONTROL_DRAIN_WAIT_S = 5.0
+# A steer waits for messages sent before it, which may still be in preparation. Past this head start the
+# control lane moves on, so a Stop behind it is never held up.
+_WS_STEER_HEAD_START_S = 0.5
 # Max seconds the WS reader (or held-frame admission) may stay parked waiting for lane capacity
 # (``pending.put``, ``read_admission.acquire``, ``held_room.acquire``) before the watchdog declares
 # the dispatch lane wedged, logs the stuck head, and closes the socket with 1011 so the client can
@@ -695,6 +700,11 @@ class _WSDispatchLanes:
         self.control_dispatcher: asyncio.Task | None = None
         self.active_serial_req: tuple[Any, Any] | None = None
         self.active_control_req: tuple[Any, Any] | None = None
+        self.steers: set[asyncio.Task] = set()
+        # A chat's sends keep the order they were read in, though a steer leaves the serial lane: each
+        # waits for the one before it. ``{id(frame): (previous, this)}``, and each chat's newest.
+        self.sends: dict[int, tuple[asyncio.Future | None, asyncio.Future]] = {}
+        self.last_send: dict[str, asyncio.Future] = {}
         self.concurrent_reads: set[asyncio.Task] = set()
         self.started_reads: set[asyncio.Task] = set()
         self.concurrent_read_slots = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT)
@@ -737,8 +747,37 @@ class _WSDispatchLanes:
     def error(code: int, message: str, req_id: Any) -> dict:
         return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
 
+    def _note_send(self, req: dict) -> None:
+        session_id = (req.get("params") or {}).get("session_id") if isinstance(req.get("params"), dict) else None
+        if isinstance(session_id, str):
+            sent = asyncio.get_running_loop().create_future()
+            self.sends[id(req)] = (self.last_send.get(session_id), sent)
+            self.last_send[session_id] = sent
+            sent.add_done_callback(
+                lambda _: self.last_send.pop(session_id) if self.last_send.get(session_id) is sent else None)
+
+    def _end_send(self, req: Any) -> None:
+        _, sent = self.sends.pop(id(req), (None, None))
+        if sent is not None and not sent.done():
+            sent.set_result(None)
+
+    def _release_unreached(self, _lane: Any = None) -> None:
+        """A lane that ended never answers the sends still queued on it: nothing waits for them."""
+        for lane, queue in ((self.dispatcher, self.pending), (self.control_dispatcher, self.control_pending)):
+            while lane is not None and lane.done() and not queue.empty():
+                self._end_send(queue.get_nowait())
+
     async def dispatch_one(self, req: Any) -> None:
-        """Dispatch one request and write its inline reply."""
+        """Dispatch one request, after the same chat's earlier sends, and write its inline reply."""
+        try:
+            previous, _ = self.sends.get(id(req), (None, None))
+            if previous is not None:
+                await asyncio.wait({previous})
+            await self._dispatch(req)
+        finally:
+            self._end_send(req)
+
+    async def _dispatch(self, req: Any) -> None:
         req_id = req.get("id") if isinstance(req, dict) else None
         req_method = req.get("method") if isinstance(req, dict) else None
         transport = self.transport
@@ -764,6 +803,8 @@ class _WSDispatchLanes:
     def start(self) -> None:
         self.dispatcher = asyncio.create_task(self._dispatch_loop())
         self.control_dispatcher = asyncio.create_task(self._dispatch_control_loop())
+        for lane in (self.dispatcher, self.control_dispatcher):
+            lane.add_done_callback(self._release_unreached)
 
     async def _dispatch_concurrent_read(self, req: Any) -> None:
         async with self.concurrent_read_slots:
@@ -799,7 +840,8 @@ class _WSDispatchLanes:
             del self.held_waiting[key]  # dispatching from here on: a later disconnect lets these frames finish
             frames = self.held[key]
             if key in self.held_dropped:
-                for _ in frames:
+                for frame in frames:
+                    self._end_send(frame)
                     self.held_room.release()
                 frames.clear()
             while frames:
@@ -875,7 +917,13 @@ class _WSDispatchLanes:
             req_method = req.get("method") if isinstance(req, dict) else None
             self.active_control_req = (req_id, req_method)
             try:
-                await self.dispatch_one(req)
+                if req_method == "session.steer":
+                    steer = asyncio.create_task(self._dispatch_steer(req))
+                    self.steers.add(steer)
+                    steer.add_done_callback(self.steers.discard)
+                    await asyncio.wait({steer}, timeout=_WS_STEER_HEAD_START_S)
+                else:
+                    await self.dispatch_one(req)
             except _SendFailed:
                 # A control reply that cannot be written ends the reader exactly as the serial
                 # lane's or a concurrent read's failure does (see ``_dispatch_concurrent_read``).
@@ -886,6 +934,12 @@ class _WSDispatchLanes:
             finally:
                 self.active_control_req = None
 
+    async def _dispatch_steer(self, req: Any) -> None:
+        try:
+            await self.dispatch_one(req)
+        except _SendFailed:
+            self._fail()
+
     async def queue_request(self, req: Any) -> None:
         """Route one frame read off the socket onto its lane (the reader parks while a lane is full)."""
         if self.voice is not None and _voice_frame(req):
@@ -895,6 +949,8 @@ class _WSDispatchLanes:
             await self.dispatch_one(req)
             return
         method = req.get("method") if isinstance(req, dict) else None
+        if method in _WS_SEND_METHODS:
+            self._note_send(req)
         if method in _WS_CONTROL_METHODS:
             # Sorted onto the control lane by the READER, before the serial queue: a frame parked
             # in ``pending`` behind the handler the serial lane is inside is exactly what the
@@ -976,6 +1032,7 @@ class _WSDispatchLanes:
         verb the client already sent still gets its answer); server shutdown cancels at once; a stalled
         lane cancels everything with bounded waits so teardown never deadlocks on the wedged handler."""
         self._client_left()
+        self._release_unreached()
         if self.voice is not None:
             await self.voice.close()
         stalled = self.lane_stalled
@@ -987,6 +1044,7 @@ class _WSDispatchLanes:
                 read.cancel()  # reads that never started are dropped: their client is gone
         await _settle(self.concurrent_reads, cancel=False, bounded=stalled)
         await _settle(self.held_lanes, cancel=shutting_down or _cancelling(), bounded=stalled)
+        await _settle(self.steers, cancel=shutting_down or _cancelling(), bounded=stalled)
 
     async def _end_dispatcher(self, stalled: bool) -> None:
         dispatcher = self.dispatcher
