@@ -12,6 +12,7 @@ from pathlib import Path
 from gateway import asks
 from gateway.agent_identity import agent_name, agent_note, assign_agent
 from gateway.ask_reading import UNWORDED, closing_ask
+from gateway.project_board_leftovers import leftovers
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
@@ -305,6 +306,15 @@ def complete_from_agent(authority, sid):
         raise ValueError(f'This task still has an open ask ({ask["id"]}): {ask["message"] or ask["text"]} '
                          'If it was answered or done, call settle with that id and what you checked, then complete. '
                          'If not, end your turn; the answer arrives as its own turn.')
+    with database(authority) as db:
+        card = db.execute("SELECT project_id FROM project_cards WHERE session_id=? AND status!='todo'",
+                          (sid,)).fetchone()
+        base_branch = board.settings(db, card['project_id'])['base_branch'] if card else None
+    if card and (left := leftovers(store, sid, base_branch)):
+        raise ValueError('This task still has work that would be left behind: ' + '; '.join(left) + '. '
+                         'Commit, push and merge it, or park it with a reason: '
+                         'git config branch.<name>.parked "<reason>" (a detached worktree needs a branch '
+                         'first). Then complete again.')
     with database(authority) as db, write_txn(db):
         row = db.execute("SELECT * FROM project_cards WHERE session_id=? AND status!='todo'", (sid,)).fetchone()
         if row is None:
