@@ -1,5 +1,5 @@
 //! The out-of-usage card, above the text box while the gateway holds the chat.
-use super::{Boot, Operation, Tile, Workspace};
+use super::{Boot, Operation, Tile, Workspace, slash::DispatchSkill};
 use crate::{
     probe,
     theme::Palette,
@@ -12,7 +12,7 @@ use hermes_desktop_gpui::{
     gateway::Reply,
     model_routing::is_subscription,
     usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining, settled},
-    wire::{ChooseUsageHold, DispatchSkill, ReadLogin, ReadUsageHold},
+    wire::{ChooseUsageHold, ReadLogin, ReadUsageHold},
 };
 
 /// Marks a file id already renumbered for the chat it moves to.
@@ -268,11 +268,7 @@ impl Workspace {
             session_id: session_id.clone(),
             input_id,
         };
-        let request = DispatchSkill {
-            name: name.to_owned(),
-            arg: arg.to_owned(),
-            session_id: Some(session_id),
-        };
+        let request = DispatchSkill::new(name, arg, Some(session_id));
         let sent = self.call(operation, request, cx);
         if let Some(tile) = self.tile_mut(key) {
             tile.usage_hold.login = sent;
