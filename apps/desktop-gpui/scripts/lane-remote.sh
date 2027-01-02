@@ -179,7 +179,7 @@ step() {
       accept "$cmd" "$@" || rc=$? ;;
     pytest)
       # The repo runner provisions its own isolated test env (cached on the host after the first run).
-      (cd "$dir/src" && scripts/run_tests.sh "$@") 2>&1 | tail -40
+      (cd "$dir/src" && PANTHEON_TESTS_HERE=1 scripts/run_tests.sh "$@") 2>&1 | tail -40
       rc="${PIPESTATUS[0]}" ;;
     *) echo "lane: unknown step '$cmd'" >&2; rc=2 ;;
   esac
