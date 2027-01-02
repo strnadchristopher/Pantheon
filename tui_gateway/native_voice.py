@@ -112,7 +112,7 @@ def _startup(home, recent):
         live_webrtc.require_native_billing(KIND_API_KEY)
         key = native_live_credentials()
         public = _public_session(path)
-        return key, native_live_config(public["agent"], recent), public
+        return key, native_live_config(public["agent"], recent, path), public
 
 
 def _provider_startup(home, recent, engine, billing=None):
@@ -121,7 +121,7 @@ def _provider_startup(home, recent, engine, billing=None):
         public = _public_session(path)
         if engine == _CHATGPT_LIVE:
             live_webrtc.require_native_billing(KIND_SUBSCRIPTION)
-            config = live_webrtc.chatgpt_session_config(native_live_config(public["agent"], recent))
+            config = live_webrtc.chatgpt_session_config(native_live_config(public["agent"], recent, path))
             return config, public
         history = [{"role": role, "text": body} for role, body in recent]
         if engine == _GEMINI_LIVE:

@@ -251,12 +251,13 @@ pub enum Corrected {
 /// The answer to a task the user corrected aloud. Only what follows the last spoken-correction
 /// row is ever voiced, so the answer they steered away from is never read out, whether the
 /// correction joined the running turn (a steer row) or landed late and became the next turn.
+/// `input` is the task's own request; None when the words joined a turn somebody else started.
 pub fn corrected_reply(
     snapshot: &Snapshot,
     messages: &[Message],
     generation: u64,
     after_row: u64,
-    input: &str,
+    input: Option<&str>,
 ) -> Corrected {
     if snapshot.running || snapshot.execution_generation < generation {
         return Corrected::Wait;
@@ -264,10 +265,11 @@ pub fn corrected_reply(
     let mut rows = messages
         .iter()
         .filter(|row| row.row_id.is_some_and(|id| id > after_row) && !row.archived);
-    if rows
-        .by_ref()
-        .find(|row| row.role == "user" && row.display_kind.is_none())
-        .is_none_or(|user| user.text_str() != input)
+    if let Some(input) = input
+        && rows
+            .by_ref()
+            .find(|row| row.role == "user" && row.display_kind.is_none())
+            .is_none_or(|user| user.text_str() != input)
     {
         return Corrected::Abandon;
     }
@@ -277,6 +279,10 @@ pub fn corrected_reply(
             corrected = true;
             reply = None;
         } else if row.role == "user" && row.display_kind.is_none() {
+            // The joined turn's own request may be stored only after the words joined it.
+            if input.is_none() && !corrected {
+                continue;
+            }
             return Corrected::Abandon;
         } else if row.role == "assistant"
             && row.display_kind.is_none()
@@ -1581,7 +1587,7 @@ mod tests {
             ]),
         );
         assert_eq!(
-            corrected_reply(&taken, &rows, 7, 10, ask),
+            corrected_reply(&taken, &rows, 7, 10, Some(ask)),
             Corrected::Reply("Rome it is. Lisbon is warmest.".into())
         );
         // The steer landed after the final answer: the old answer is never the voice's to read,
@@ -1592,7 +1598,7 @@ mod tests {
         ]);
         let (finished, rows) = snapshot(false, 7, old.clone());
         assert_eq!(
-            corrected_reply(&finished, &rows, 7, 10, ask),
+            corrected_reply(&finished, &rows, 7, 10, Some(ask)),
             Corrected::Wait
         );
         let mut late = old.as_array().unwrap().clone();
@@ -1602,13 +1608,13 @@ mod tests {
         );
         let (running, rows) = snapshot(true, 8, json!(late));
         assert_eq!(
-            corrected_reply(&running, &rows, 7, 10, ask),
+            corrected_reply(&running, &rows, 7, 10, Some(ask)),
             Corrected::Wait
         );
         late.push(json!({"role":"assistant","row_id":14,"text":"Lisbon is warmest."}));
         let (answered, rows) = snapshot(false, 8, json!(late));
         assert_eq!(
-            corrected_reply(&answered, &rows, 7, 10, ask),
+            corrected_reply(&answered, &rows, 7, 10, Some(ask)),
             Corrected::Reply("Lisbon is warmest.".into())
         );
         // A typed turn in between is not the voice's: nothing of it is read.
@@ -1623,8 +1629,25 @@ mod tests {
             ]),
         );
         assert_eq!(
-            corrected_reply(&typed, &rows, 7, 10, ask),
+            corrected_reply(&typed, &rows, 7, 10, Some(ask)),
             Corrected::Abandon
+        );
+        // Said while a typed turn ran: what follows the spoken row is the voice's to read, and
+        // the answer to the typed part before it is not.
+        let (joined, rows) = snapshot(
+            false,
+            7,
+            json!([
+                {"role":"user","row_id":11,"text":"Typed question"},
+                {"role":"assistant","row_id":12,"text":"Typed answer."},
+                {"role":"user","row_id":13,"text":"Is the heating on?","display_kind":"steer",
+                 "display_metadata":{"voice_aside":true}},
+                {"role":"assistant","row_id":14,"text":"Yes, at 21 degrees."}
+            ]),
+        );
+        assert_eq!(
+            corrected_reply(&joined, &rows, 7, 10, None),
+            Corrected::Reply("Yes, at 21 degrees.".into())
         );
     }
 

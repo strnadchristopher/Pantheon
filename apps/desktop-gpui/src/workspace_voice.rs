@@ -112,6 +112,8 @@ struct AgentTask {
     /// Submitted from a hand-off the voice promised but never opened; a delegation it opens late
     /// for those words joins this task instead of being dropped.
     recovered: bool,
+    /// The request joined a turn this call did not start.
+    joined: bool,
 }
 
 /// A corrected task whose correction never got an answer stops holding the call after this.
@@ -133,6 +135,15 @@ struct Steering {
     generation: u64,
     text: String,
     route: Option<Route>,
+}
+
+/// The chat's newest stored row.
+fn last_row(tile: &Tile) -> u64 {
+    tile.messages
+        .iter()
+        .filter_map(|row| row.row_id)
+        .max()
+        .unwrap_or(0)
 }
 
 impl Call {
@@ -1113,8 +1124,21 @@ impl Workspace {
                 && task.generation == Some(tile.generation)
                 && onset >= task.started_at
         });
+        // A turn this call did not start (a typed message, a finished job's wake) takes a spoken
+        // request too: the person never waits for the chat to be free.
+        let joins = !owned
+            && tile.running
+            && !tile.refreshing
+            && !tile.interrupting
+            && call.task.is_none()
+            && delegation.is_some();
         // One correction at a time: the next waits for the first one's receipt.
-        if owned && call.steering.is_some() && voice::steers_task(intent, &text) {
+        if call.steering.is_some()
+            && ((owned || joins)
+                && delegation.is_some()
+                && matches!(intent, Intent::Request | Intent::Steer)
+                || owned && voice::steers_task(intent, &text))
+        {
             return;
         }
         let local_reply = call
@@ -1266,11 +1290,20 @@ impl Workspace {
             return;
         }
         if !tile.prompts.is_empty() {
+            if let Some(frame) = route.as_ref().and_then(|route| {
+                call.commentary(
+                    route,
+                    "The chat is waiting for an answer on the screen first.",
+                )
+            }) {
+                self.send_voice(frame);
+            }
             return;
         }
-        // A correction, or words the voice kept to itself while the task runs (no delegation).
-        let steer = intent == Intent::Steer || route.is_none() && voice::steers_task(intent, &text);
-        if steer && owned && !tile.busy_input && call.steering.is_none() {
+        // Whatever is said while a turn runs joins that turn: a correction, one more request, or
+        // words the voice kept to itself (no delegation).
+        let steer = route.is_some() || voice::steers_task(intent, &text);
+        if steer && (owned || joins) && !tile.busy_input && call.steering.is_none() {
             // The correction shows as its own row in the chat, never as a caption too.
             if let Some((start, end)) = call.speech.range() {
                 call.captions.claim(start, end);
@@ -1290,6 +1323,24 @@ impl Workspace {
                 attachments: Vec::new(),
                 submission_id: None,
             };
+            if joins && let Some(route) = &route {
+                call.task = Some(AgentTask {
+                    route: route.clone(),
+                    input: String::new(),
+                    text: text.clone(),
+                    after_row: last_row(tile),
+                    started_at: now,
+                    admission: None,
+                    generation: Some(generation),
+                    terminal: None,
+                    progress: "The agent is working on your request.",
+                    desktop: false,
+                    prompt: None,
+                    corrected: None,
+                    recovered: false,
+                    joined: true,
+                });
+            }
             call.steering = Some(Steering {
                 generation,
                 text,
@@ -1326,15 +1377,32 @@ impl Workspace {
         if let Some((start, end)) = call.speech.range() {
             call.captions.claim(start, end);
         }
+        self.submit_voice(text, route, recovering, now, cx);
+    }
+
+    /// Start a turn of the chat with what the person said.
+    fn submit_voice(
+        &mut self,
+        text: String,
+        route: Route,
+        recovering: bool,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(call) = self.voice.call.as_mut() else {
+            return;
+        };
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == call.tile) else {
+            return;
+        };
+        let Some(snapshot) = tile.session.as_ref() else {
+            return;
+        };
+        let key = call.tile;
         let input = Uuid::new_v4().to_string();
         let call_id = call.id;
         let sequence = tile.sequence;
-        let after_row = tile
-            .messages
-            .iter()
-            .filter_map(|row| row.row_id)
-            .max()
-            .unwrap_or(0);
+        let after_row = last_row(tile);
         let turn = Submit {
             session_id: snapshot.session_id.clone(),
             input_id: input.clone(),
@@ -1377,6 +1445,7 @@ impl Workspace {
                     prompt: None,
                     corrected: None,
                     recovered: recovering,
+                    joined: false,
                 });
             }
             if let Some(frame) = dropped {
@@ -1465,6 +1534,20 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|(_, epoch, _)| *epoch == ack.authority_epoch)
         });
+        // The turn it was meant to join ended first: the request starts one of its own.
+        if !accepted && call.task.as_ref().is_some_and(|task| task.joined) {
+            call.task = None;
+            let free = self.tabs.iter().any(|tile| {
+                tile.key == key && !tile.running && tile.submission.pending().is_none()
+            });
+            if let Some(route) = steer.route.clone().filter(|_| free) {
+                self.submit_voice(steer.text, route, false, Instant::now(), cx);
+                return;
+            }
+        }
+        let Some(call) = self.voice.call.as_mut() else {
+            return;
+        };
         // A result still queued behind the voice is not read after the correction.
         let dropped = accepted.then(|| call.drop_queued()).flatten();
         let frame = if accepted {
@@ -1535,7 +1618,7 @@ impl Workspace {
                         &tile.messages,
                         task.generation?,
                         task.after_row,
-                        &task.text,
+                        (!task.joined).then_some(task.text.as_str()),
                     ))
                 })
                 .flatten();
@@ -1675,7 +1758,7 @@ impl Workspace {
             || generation
                 .zip(task.generation)
                 .is_some_and(|(actual, owned)| actual != owned)
-            || persisted_input.is_some_and(|input| input != task.input)
+            || persisted_input.is_some_and(|input| input != task.input && !task.joined)
             || !(generation.is_some() && generation == task.generation
                 || task
                     .admission
