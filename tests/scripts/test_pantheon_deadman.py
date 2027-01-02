@@ -247,8 +247,8 @@ def test_switch_reports_its_outcome(sb: Sandbox, args: list[str], heals: bool, s
     assert (body["error"] or {}).get("code") == code
 
 
-@pytest.mark.parametrize("between", [False, True])
-def test_a_busy_system_is_updated_between_two_steps(sb: Sandbox, between: bool) -> None:
+@pytest.mark.parametrize("answer", ["no", "yes", ""])  # "": a release that predates the check
+def test_a_busy_system_is_updated_between_two_steps(sb: Sandbox, answer: str) -> None:
     db = sqlite3.connect(sb.tmp / "home" / "state.db")
     db.execute("CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL)")
     db.execute("INSERT INTO session_turn_leases VALUES ('a', ?)", (time.time() + 600,))
@@ -258,7 +258,7 @@ def test_a_busy_system_is_updated_between_two_steps(sb: Sandbox, between: bool) 
     asked = sb.tmp / "asked"
     _exe(sb.rt / "releases" / GOOD / "venv" / "bin" / "python", f"""
 case "$*" in
-  *between-steps*) exit {0 if between else 1} ;;
+  *between-steps*) echo "{answer}" ;;
   *force_update_record*) echo "$*" >> {asked} ;;
   *) echo '{{"ok": true}}' ;;
 esac
@@ -267,7 +267,7 @@ esac
     out = subprocess.run(["bash", str(home / "pantheon-switch-when-idle"), GOOD], capture_output=True, text=True,
                          env=sb.env(PANTHEON_SWITCH=str(home / "pantheon-switch"), PANTHEON_IDLE_CAP_S="4",
                                     PANTHEON_IDLE_POLL_S="1", PANTHEON_IDLE_PATIENCE_S="1"), timeout=60, check=False)
-    if between:
+    if answer == "yes":
         assert out.returncode == 0 and sb.gateway_release() == GOOD and "pause switch-" in asked.read_text()
     else:
         assert out.returncode == 4 and not sb.restarted() and not asked.exists()

@@ -282,5 +282,7 @@ if __name__ == "__main__":
 
     if sys.argv[1] == "between-steps":
         from hermes_cli.web_routers.update_wait import _candidate_gateway_homes
-        sys.exit(0 if between_steps(_candidate_gateway_homes()) else 1)
-    pause(sys.argv[2], float(sys.argv[3]))
+        # Said in words: a release without this check would run the module, do nothing and exit 0.
+        print("yes" if between_steps(_candidate_gateway_homes()) else "no")
+    elif sys.argv[1] == "pause":
+        pause(sys.argv[2], float(sys.argv[3]))

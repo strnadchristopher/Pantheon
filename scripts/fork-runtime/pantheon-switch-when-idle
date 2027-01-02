@@ -34,9 +34,9 @@ print(db.execute("SELECT COUNT(DISTINCT conversation_id) FROM session_turn_lease
 EOF
 }
 
-between_steps() {
-  (cd "${TMPDIR:-/tmp}" && timeout 30 "$RT/releases/$TO/venv/bin/python" -I -m hermes_cli.force_update_record between-steps) \
-    >/dev/null 2>&1
+between_steps() {  # only a release that can also continue the chats answers yes
+  [ "$(cd "${TMPDIR:-/tmp}" && timeout 30 "$RT/releases/$TO/venv/bin/python" -I -m hermes_cli.force_update_record between-steps \
+    2>/dev/null)" = yes ]
 }
 
 # Hold the stage lock so the stage timer cannot prune this release while we wait.
