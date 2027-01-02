@@ -230,7 +230,7 @@ def activity_journey(window, out, log):
                         == ["Lifecycle review", "Verify session recovery after…"],
                         "session cards did not show the title, then the short fallback")
     bar = frame["anchors"][f"subagent-bar/{frame['state']['activeKey']}"]["text"]["label"]
-    require(bar == "2 Active Subagents", f"the bar reads {bar!r}")
+    require(bar == "2 Active Helpers", f"the bar reads {bar!r}")
     capture("subagent-bar-closed.png")
     open_subagents()
     check_session_cards(window.read(), ["reader", "tester"])

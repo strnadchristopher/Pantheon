@@ -256,10 +256,8 @@ def main_chat(j, check, pair):
 
 
 def subagent_bar(j, check, pair):
-    """The main agent hands one task off: its bar counts the task while it runs, and leaves when it ends.
-
-    An old question the gateway lists no task for sits in the chat throughout: it never counts, not even
-    while the chat is being opened or read again."""
+    """The main agent hands one task off: it is a thread on the list, so no bar counts it again, before, during
+    or after it, nor while the chat is being opened or read again."""
     b, w = j.backend, j.window
     b.set_control("model.json", [
         {"when": "A Home assignment update just arrived", "reply": "The pier is measured."},
@@ -306,21 +304,17 @@ def subagent_bar(j, check, pair):
     pair.wait(w, lambda f: f["state"]["home"] and f["state"]["session"] == home, "the main agent did not open again")
     check("no bar before a task starts", set(seen) == {None} and roster() == [], (set(seen), roster()))
     pair.send(w, "Please have the pier measured", reply=False)
-    shown = pair.soft_wait(w, lambda f: label(f) is not None, 12)
+    pair.soft_wait(w, lambda f: roster(), 12)
     listed = roster()
     check("the gateway lists the running task", listed == [("Measure the pier", "started")], listed)
-    check("the bar reads 1 Active Subagent while it runs", shown is not None and label(shown) == "1 Active Subagent",
-          (shown and label(shown), listed))
     pair.shot(w, j.out, "subagent-bar-running", settle=1)
     seen, deadline = [], time.monotonic() + 60
     while roster() and time.monotonic() < deadline:
         frame = w.read()
         if roster():  # still running after the frame was read
             seen.append(label(frame))
-    check("it stays until the task ends", bool(seen) and set(seen) == {"1 Active Subagent"}, seen)
+    check("no bar while it runs", bool(seen) and set(seen) == {None}, seen)
     check("the gateway drops the finished task", roster() == [], roster())
-    gone = pair.soft_wait(w, lambda f: label(f) is None and f["state"]["activityStack"]["allSubagents"] == 0, 20)
-    check("the bar is gone after it finishes", gone is not None, label(w.read()))
     seen = labels(lambda f: not f["state"]["running"]
                   and ["assistant", "The pier is measured."] in f["state"]["messages"], 40)
     seen += labels(lambda f: False, 3)

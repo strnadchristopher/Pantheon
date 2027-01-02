@@ -60,7 +60,7 @@ impl Workspace {
             if manager {
                 app.open_thread_note(session.clone(), card.clone(), title.clone(), window, cx);
             } else {
-                // In Oracle's view the subagent opens in its pane; elsewhere, as a chat.
+                // In Oracle's view the thread opens in its pane; elsewhere, as a chat.
                 let from = app.home_name().to_owned();
                 app.open_oracle_thread(session.clone(), title.clone(), from, window, cx);
             }
@@ -68,11 +68,7 @@ impl Workspace {
         let open_click = opens.clone();
         let open = button(
             SharedString::from(format!("task-notice-open-{msg_ix}")),
-            if manager {
-                "Open thread"
-            } else {
-                "Open subagent"
-            },
+            "Open thread",
             palette,
         )
         .h(px(26.))

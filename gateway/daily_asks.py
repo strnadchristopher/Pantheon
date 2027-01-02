@@ -34,6 +34,8 @@ class Book:
             if card['status'] != 'done' and not card['dismissed_at']:
                 held.update(open=True, session_id=sid)
         for sid, item in self.asks.loose.items():
+            if sid in self.asks.cards:
+                continue  # a thread the main agent started in a project: its card says it
             self.made[sid] = {'title': item['title'], 'asked': item['asked'], 'at': item['created_at'], 'session_id': sid,
                               'project_id': None, 'open': self._running(sid)}
         for item, _, _ in work.unstarted(self.store, self.asks, self.now):

@@ -5,7 +5,7 @@
 //! because the agent answers those to no one here; an owner that tags them sends them to Conclave.
 use crate::{
     oracle_overview::{HomeRow, NoteKind, ProjectNote, home_row},
-    transcript::{HomeTask, TaskNotice, TaskState, quiet_home},
+    transcript::{TaskNotice, TaskState, quiet_home},
     wire::{Event, Message},
 };
 use std::{
@@ -126,34 +126,9 @@ pub struct MainChat {
     /// Rows of hidden turns. A later page can start inside one, without the row that opened it.
     hidden: HashSet<u64>,
     lead: usize,
-    /// Each task's newest notice, shown or not, oldest first: the subagent bar counts from these when
-    /// the gateway sends no roster of its own.
-    tasks: Vec<Message>,
 }
 
 impl MainChat {
-    pub fn tasks(&self) -> &[Message] {
-        &self.tasks
-    }
-
-    /// Pages come in any order, so a notice gives way only to one stored after it.
-    fn track(&mut self, row: &Message) {
-        let Some(task) = HomeTask::from_notice(row) else {
-            return;
-        };
-        let held = self.tasks.iter().position(|held| {
-            HomeTask::from_notice(held).is_some_and(|held| held.session == task.session)
-        });
-        if let Some(index) = held {
-            if row.row_id < self.tasks[index].row_id {
-                return;
-            }
-            self.tasks.remove(index);
-        }
-        let at = self.tasks.partition_point(|held| held.row_id <= row.row_id);
-        self.tasks.insert(at, row.clone());
-    }
-
     /// Takes out of `rows` what the chat does not hold.
     pub fn filter(&mut self, rows: &mut Vec<Message>) -> Page {
         let first = rows.iter().position(|row| opens(row).is_some());
@@ -162,7 +137,6 @@ impl MainChat {
         let mut lead = 0;
         for (index, row) in std::mem::take(rows).into_iter().enumerate() {
             hiding = opens(&row).unwrap_or(hiding);
-            self.track(&row);
             if is_progress(&row) {
                 continue;
             }
@@ -407,37 +381,6 @@ mod tests {
             assert_eq!(row(&quiet), HomeRow::Quiet);
             assert_eq!(left(quiet), 0);
         }
-    }
-
-    #[test]
-    fn a_hidden_start_still_counts_until_its_finish_whatever_page_came_first() {
-        use crate::transcript::active_home_tasks;
-        let stored = |id, session: &str, phase: &str| {
-            let mut row = task(json!({"session": session, "phase": phase, "outcome":
-                (phase == "finished").then_some("completed")}));
-            row.row_id = Some(id);
-            row
-        };
-        let active = |chat: &MainChat| -> Vec<String> {
-            let tasks = active_home_tasks(chat.tasks());
-            tasks.iter().map(|task| task.session.to_owned()).collect()
-        };
-        let mut chat = MainChat::default();
-        let mut newest = vec![stored(8, "b", "started"), stored(9, "a", "finished")];
-        chat.filter(&mut newest);
-        assert!(newest.is_empty());
-        assert_eq!(active(&chat), ["b"]);
-        chat.filter(&mut vec![
-            stored(2, "a", "started"),
-            stored(3, "c", "started"),
-        ]);
-        assert_eq!(
-            active(&chat),
-            ["c", "b"],
-            "an older start does not undo a finish"
-        );
-        chat.filter(&mut vec![stored(10, "b", "finished")]);
-        assert_eq!(active(&chat), ["c"]);
     }
 
     #[test]

@@ -272,6 +272,11 @@ def home_request(fixture, method, p):
             row = fixture.sessions[HOME_TASK]
             row.update(model="second-model", provider="mock", revision=row.get("revision", 0) + 1)
             fixture.event(HOME_TASK, "session.info", {**fixture.snapshot_info(HOME_TASK), "revision": row["revision"]})
+    if method == "session.active_list" and fixture.home_dispatch_fixture and HOME_TASK in fixture.sessions:
+        # A thread that starts anywhere shows up here, which is how the sidebar learns of it.
+        busy = fixture.sessions[HOME_TASK]["running"]
+        return {"sessions": [{"session_key": HOME_TASK, "activity": {
+            "state": "working" if busy else "idle", "name": "", "reason": "", "last_activity_at": time.time()}}]}
     if method != "session.resume":
         return None
     if p.get("home") is True:

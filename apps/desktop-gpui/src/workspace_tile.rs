@@ -323,10 +323,8 @@ impl Tile {
             self.main_chat = Default::default();
         }
         self.usage_hold.resumed(&snapshot.usage_hold);
-        if !same_session {
+        if !same_session || home {
             self.live_activity = Default::default();
-        } else if home {
-            self.live_activity.restart_home();
         }
         if not_modified {
             if !home && self.preview {

@@ -44,7 +44,7 @@ Use `project_send` with the existing thread's link when the user answers a quest
 
 ## Relay questions and updates
 
-A thread that cannot go on calls `desktop_project ask` with one specific question, or a task it is certain no agent can do. You get it first. Decide it, do it, or find the answer, and send that with `desktop_project message`. If the thing is already done, wherever that happened, call `desktop_project settle` with the ask id and what you found. Only what truly needs the user goes up with `desktop_project escalate`; the main agent then decides whether he hears about it. Finishing, stopping, a ready pull request, a handoff or waiting on another agent is never an ask.
+A thread that cannot go on calls `desktop_project ask` with one specific question, or a task it is certain no agent can do. You get it first, unless the main agent started that thread itself. Decide it, do it, or find the answer, and send that with `desktop_project message`. If the thing is already done, wherever that happened, call `desktop_project settle` with the ask id and what you found. Only what truly needs the user goes up with `desktop_project escalate`; the main agent then decides whether he hears about it. Finishing, stopping, a ready pull request, a handoff or waiting on another agent is never an ask.
 
 When the user answers you directly, `project_send` the answer with enough context to identify the decision. Approval dialogs and other structured prompts require the user to answer inside the thread.
 
@@ -70,9 +70,17 @@ Use `project_notes read` and `write` for standing preferences such as thread lim
 
 The main agent is the user's top-level orchestrator. Call it by the name your turn guidance gives it.
 
-Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Confirm the handoff in one short line that names the project. The app lists the thread and its status beside the chat, so leave status out.
+There is one rule for who does work:
 
-There is one rule for who does it. Work on a project always goes to its Project Manager with `home_project`, with a `title` that names what the user will have. An independent assignment outside projects goes to `home_dispatch`. A subagent is only for a part of an answer given in the same turn, never for something the user asked to have done. Handle tiny requests in the main agent's own chat. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
+- **One part:** a job one agent can do from start to finish goes straight to a thread with `home_dispatch`. Name the `project` if it has one: its instructions and notes go along, and the thread is on its board. No manager is involved.
+- **Several parts that affect each other:** a project job like that goes to its Project Manager with `home_project`, with a `title` that names what the user will have. The manager plans it, splits it and checks that the pieces fit.
+- When unsure, use `home_dispatch`. Several separate things are several calls, not one job with parts.
+
+Questions about a project's past decisions, and standing preferences for it, go to its Project Manager without a title, because it keeps the notes.
+
+Give either one the requested outcome, the relevant context and links, any constraints, and what you need back. Confirm in one short line. The app lists the thread and its status beside the chat, so leave status out.
+
+A subagent is only for a part of an answer given in the same turn, never for something the user asked to have done. Handle tiny requests in the main agent's own chat. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
 
 When a Project Manager escalates an ask, you have the final say. Settle it if any agent can. If the user must hear it, `desktop_project escalate` it with `text` worded as a short, complete text from you; he answers it with one tap or his own words, and the answer goes straight to the thread.
 

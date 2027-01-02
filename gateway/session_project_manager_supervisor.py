@@ -8,13 +8,13 @@ import sqlite3
 import time
 
 from gateway import ask_flow, asks, notifications, project_board_rpc as rpc, project_board_sessions as sessions
-from gateway import project_requests, session_home_projects as home_projects
+from gateway import project_requests, session_home_projects as home_projects, work
 from gateway.owner_identity import host_owner_subject
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor
 from gateway.session_coordinator_tools import REPORT_TOOL_NOTE
 from gateway.session_cron import _admit_local_delivery
-from gateway.session_home_dispatch import recap
+from gateway.session_home_dispatch import _active, recap
 from gateway.session_home_overview import publish_change
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import (NOTE_PRODUCER, UPDATE_PRODUCER, active_projects, managers,
@@ -108,6 +108,9 @@ def _record(db, authority, pid, sid, rows, cards):
     manager = authority.sessions.get(sid)
     viewers = {actor.transport_id for actor in manager.subscribers.values()} if manager else set()
     agents = agent_names.thread_names(db, [card['session_id'] for card in cards])
+    # The main agent tells the user of the threads it started; this manager only takes note of them.
+    started_by_main = {card['id'] for card in cards if card['session_id']
+                       and work.holder(authority_persistence(authority), card['session_id']) == 'main'}
     with write_txn(db):
         for card in cards:
             thread = authority.sessions.get(card['session_id'])
@@ -121,7 +124,8 @@ def _record(db, authority, pid, sid, rows, cards):
                 facts = dict(task, structured=bool(thread and thread.controls.waiting_kinds()))
                 db.execute("""INSERT OR IGNORE INTO project_manager_notices
                               (project_id,id,facts,observed_at,noted,announce) VALUES(?,?,?,?,?,?)""",
-                           (pid, identity, json.dumps(facts), time.time(), bool(reading), announce and not reading))
+                           (pid, identity, json.dumps(facts), time.time(), bool(reading),
+                            announce and not reading and card['id'] not in started_by_main))
 
 
 def _pending_notices(db, pid):
@@ -258,6 +262,7 @@ async def _observe(authority):
                 await tracked_write(authority, partial(read, _record, authority, pid, sid, rows, started + manager_changes))
             if home is not None and changed:
                 asked = {ask['session_id'] for ask in await asyncio.to_thread(asks.listed, store)}
+                asked.update(await asyncio.to_thread(_active, store))  # Home says it itself (``_notice``)
                 record_board = partial(home_projects.record_board, home_started=home.started_at or 0,
                                        asked=asked)
                 await tracked_write(authority, partial(read, record_board, project, changed))

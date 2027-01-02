@@ -87,7 +87,7 @@ def journey(window, out, log):
     # The pill says the state alone; the count is the bar's.
     frame = window.wait(lambda f: f["anchors"].get(f"session-activity/{parent_key}", {}).get("text", {})
                         .get("label") == "Stalled · last activity just now", "stalled tracker did not paint")
-    require(frame["anchors"][bar_key]["text"]["label"] == "18 Active Subagents", "wrong count on the bar")
+    require(frame["anchors"][bar_key]["text"]["label"] == "18 Active Helpers", "wrong count on the bar")
     require(not any(k.startswith(("activity-process-", "session-card/")) for k in frame["anchors"]),
             "process commands or subagent rows appeared before anything was opened")
     attached_bar(frame, parent_key)

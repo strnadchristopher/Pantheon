@@ -596,7 +596,7 @@ impl Workspace {
     }
 
     /// A subagent session's header names its parent, quietly, before the
-    /// title: "Subagent of Release notes /". The parent's name opens (or
+    /// title: "Helper of Release notes /". The parent's name opens (or
     /// focuses) the parent session. Read from the session itself, so it shows
     /// however the tile was opened, restored or reopened.
     fn subagent_lineage(
