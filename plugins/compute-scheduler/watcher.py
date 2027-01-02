@@ -5,11 +5,13 @@ the user: a notice goes to the job's owner and climbs only while nobody deals wi
 from concurrent.futures import ThreadPoolExecutor
 import json
 
-from . import link, machines, store, windows
+from hermes_constants import get_hermes_home
+
+from . import link, machines, placement, store, windows
 from .opening import clock, is_open, why_closed
 
 IN_USE_SECONDS = 600    # the pointer moved this recently
-LOST_SECONDS = 900      # a running job's host has not answered for this long
+LOST_SECONDS = 300      # a running job's host has not answered for this long
 BLOCKED_SECONDS = 1800  # a job that may use another host stops waiting for this one
 QUIET_SECONDS = 1800    # no output for this long
 RETRY_SECONDS = 120
@@ -29,8 +31,10 @@ def _limit(row):
 
 def _look(db, now, call):
     """Probe every host with open work, at the same time. ``{host name: what was seen}``."""
-    names = {row['host'] for row in store.jobs(db, *store.OPEN)}
-    hosts = [host for host in db.execute('SELECT * FROM hosts') if host['name'] in names]
+    open_jobs = store.jobs(db, *store.OPEN)
+    names, anywhere = {row['host'] for row in open_jobs}, any(row['anywhere'] and row['state'] == 'queued' for row in open_jobs)
+    hosts = [host for host in db.execute('SELECT * FROM hosts').fetchall() if host['name'] in names or (
+        anywhere and host['name'] != store.HERE and not machines.unreachable(db, host['name'], now))]
     if not hosts:
         return {}
     with ThreadPoolExecutor(len(hosts)) as pool:
@@ -41,6 +45,8 @@ def _look(db, now, call):
         after = {**(answer or {}), 'up': answer is not None, 'at': now, 'moved': before.get('moved', 0)}
         if answer is None:
             after['cursor'] = before.get('cursor')
+        elif answer.get('idle') is not None:
+            after['moved'] = now - answer['idle']
         elif 'cursor' in before and answer.get('cursor') != before['cursor']:
             after['moved'] = now
         db.execute('UPDATE hosts SET seen=? WHERE name=?', (json.dumps(after), host['name']))
@@ -97,20 +103,25 @@ def _blocked(row, seen, now):
 
 def _requeue(db, row, now, why, **fields):
     store.change(db, row['id'], state='queued', note=why, started=None, stop_at=None, unseen_since=None, quiet_told=0,
-                 blocked_since=None, **fields)
+                 paused=0, blocked_since=None, **fields)
     store.record(db, row['id'], now, why)
 
 
 def _failed(db, row, now, why):
-    """Try again, on the other host when there is one, until the tries run out."""
+    """The computer let the job down: try again, on another one when there is one, until the tries run out."""
     failures = row['failures'] + 1
     if failures < row['tries']:
         moved = {'host': row['other_host'], 'other_host': None} if row['other_host'] else {}
         where = f' on {row["other_host"]}' if moved else ''
         return _requeue(db, row, now, f'{why}; trying again{where}', failures=failures, not_before=now + RETRY_SECONDS, **moved)
-    store.change(db, row['id'], state='failed', note=why, failures=failures, ended=now)
+    _over(db, row, now, why, failures)
+
+
+def _over(db, row, now, why, failures=1):
+    """The job itself failed. The same command would fail the same way, so its owner hears at once."""
+    store.change(db, row['id'], state='failed', note=why, failures=failures, ended=now, paused=0)
     store.record(db, row['id'], now, f'failed: {why}')
-    store.notify(db, row, now, f'It failed {failures} time(s) and will not be tried again: {why}.')
+    store.notify(db, row, now, f'It failed: {why}.')
 
 
 def _unplaced(db, row, now, why):
@@ -131,14 +142,18 @@ def _check(db, row, seen, now, call):
             db.execute('INSERT OR IGNORE INTO orphans VALUES (?,?,?)', (run, row['host'], row['from_here']))
             _failed(db, row, now, f'{row["host"]} stopped answering while it ran')
         return
-    store.change(db, row['id'], unseen_since=None, tail=answer.get('tail', ''))
+    paused = int(bool(answer.get('paused')))
+    if paused != row['paused']:
+        store.record(db, row['id'], now, 'it gave way to the user' if paused else 'it went on')
+    store.change(db, row['id'], unseen_since=None, tail=answer.get('tail', ''), paused=paused,
+                 note='paused while the user needs the computer' if paused else 'running')
     db.commit()  # stopping it can take half a minute, and the tool and the pane write too
     # Read again: a cancel may have arrived while the host was answering.
     row = store.job(db, row['id'])
     if answer['state'] == 'ended':
         return _ended(db, row, answer, now)
     if answer['state'] != 'running':
-        return _failed(db, row, now, 'it disappeared before it finished')
+        return _failed(db, row, now, answer.get('why') or 'it disappeared before it finished')
     needs, why, resume = set(json.loads(row['resources'])), None, True
     if row['cancel']:
         why = 'cancelled'
@@ -149,7 +164,7 @@ def _check(db, row, seen, now, call):
     # A desktop job moves the pointer itself, so there only a fullscreen program of his counts for the others.
     elif not row['asked'] and 'desktop' not in needs and ('gpu' in needs or row['exclusive']) and in_use(seen, now):
         why = 'the user started using the computer'
-    elif now - row['started'] > _limit(row):
+    elif not answer.get('keeps_time') and now - row['started'] > _limit(row):  # a helper leaves out the time it stood still
         why, resume = f'it ran past twice its expected {row["seconds"] // 60} minutes', False
     if why is None:
         if answer.get('quiet', 0) >= QUIET_SECONDS and not row['quiet_told']:
@@ -168,7 +183,7 @@ def _check(db, row, seen, now, call):
     elif resume:
         _requeue(db, row, now, f'stopped because {why}; it waits for its next turn')
     else:
-        _failed(db, row, now, why)
+        _over(db, row, now, why)
 
 
 def _ended(db, row, answer, now):
@@ -178,10 +193,14 @@ def _ended(db, row, answer, now):
     if answer['reason'] == 'window':
         if row['checkpoint'] and not row['asked']:
             return _requeue(db, row, now, 'stopped at the end of the free hours; it goes on in the next ones')
+        if is_open(db, store.host(db, row['host']), now):
+            return _over(db, row, now, f'it ran past twice its expected {row["seconds"] // 60} minutes')
         return _failed(db, row, now, 'it was still running when its time ended')
+    if answer['reason'] == 'limit':
+        return _over(db, row, now, answer['why'])
     if answer['code'] != 0:
-        return _failed(db, row, now, f'it exited with code {answer["code"]}')
-    store.change(db, row['id'], state='done', note='finished', ended=now)
+        return _over(db, row, now, f'it exited with code {answer["code"]}')
+    store.change(db, row['id'], state='done', note='finished', ended=now, paused=0)
     store.record(db, row['id'], now, 'finished')
     if not db.execute('SELECT 1 FROM jobs WHERE after=?', (row['id'],)).fetchone():
         store.notify(db, row, now, 'It finished.', problem=False)
@@ -190,7 +209,7 @@ def _ended(db, row, answer, now):
 def _split(db, row, now):
     previous = None
     for index, step in enumerate(json.loads(row['steps']), 1):
-        copied = {key: row[key] for key in ('host', 'from_here', 'resources', 'exclusive', 'checkpoint', 'deadline', 'owner')}
+        copied = {key: row[key] for key in ('host', 'from_here', 'resources', 'exclusive', 'checkpoint', 'deadline', 'owner', 'anywhere', 'needs')}
         previous = store.add(db, now, **copied, title=f'{row["title"]} ({index})', command=step['command'],
                              seconds=step['minutes'] * 60, fallback='wait', after=previous)
     store.change(db, row['id'], state='split', note='split into its steps', ended=now)
@@ -225,14 +244,33 @@ def _closed(db, row, now):
     return store.change(db, row['id'], note=f'waiting: {why}', blocked_since=row['blocked_since'] or now)
 
 
-def _place(db, row, seen, now, call):
+def _pick(db, row, now):
+    """The computer for a job that named none, or None with each one's reason on the job."""
+    needs = machines.Needs.model_validate_json(row['needs'])
+    host, refusals = machines.choose(db, needs, now, agent=False, alone=bool(row['exclusive']), beside=True, without=store.HERE)
+    refusals.pop(store.HERE, None)  # never offered: it answers the user
+    if host is None:
+        store.change(db, row['id'], note='waiting: every computer is taken', refusals=json.dumps(refusals),
+                     blocked_since=row['blocked_since'] or now)
+    else:
+        store.change(db, row['id'], host=host, refusals='{}')
+    return host
+
+
+def _place(db, row, all_seen, now, call):
     if row['after']:
         before = store.job(db, row['after'])
         if before['state'] in store.OPEN:
             return store.change(db, row['id'], note=f'after job {before["id"]}')
         if before['state'] != 'done':
             return _unplaced(db, row, now, f'job {before["id"]}, which comes before it, was {before["state"]}')
-    host = store.host(db, row['host'])
+    if row['anywhere'] and row['not_before'] <= now:
+        if _pick(db, row, now) is None:
+            return None
+        row = store.job(db, row['id'])
+    if row['host'] not in all_seen:  # moved here during this pass
+        return None
+    host, seen = store.host(db, row['host']), all_seen[row['host']]
     if row['asked']:
         until = now + _limit(row)
     else:
@@ -263,7 +301,8 @@ def _place(db, row, seen, now, call):
     db.commit()  # before the host hears of it: a crash here is found by the next pass, never started twice
     row = store.job(db, row['id'])
     call(_ssh(host, row), {'do': 'start', 'run': run_id(row),
-                           'spec': {'job': row['id'], 'command': row['command'], 'stop_at': until}})
+                           'spec': {'job': row['id'], 'command': row['command'], 'stop_at': until,
+                                    'yields': not row['asked'] and 'desktop' not in json.loads(row['resources'])}})
     return None
 
 
@@ -276,7 +315,10 @@ def _missed(db, row, host, now):
         store.notify(db, row, now, f'{why[0].upper()}{why[1:]} before it could start ({row["note"]}). It stays queued.')
 
 
-def tick(db, now, call=link.call):
+def tick(db, now, call=None):
+    if call is None:
+        names = {host['ssh']: host['name'] for host in db.execute('SELECT * FROM hosts') if host['ssh']}
+        call = link.Helpers(placement.fleet(), names, expected=(get_hermes_home() / 'fleet' / 'hosts.json').is_file())
     for orphan in db.execute('SELECT * FROM orphans').fetchall():
         host = store.host(db, orphan['host'])
         answer = call(None if orphan['here'] else host['ssh'] or None, {'do': 'stop', 'run': orphan['run']})
@@ -289,7 +331,5 @@ def tick(db, now, call=link.call):
         db.commit()
     for row in store.jobs(db, 'queued'):
         _missed(db, row, store.host(db, row['host']), now)
-        if row['host'] not in seen:  # moved here during this pass
-            continue
-        _place(db, row, seen[row['host']], now, call)
+        _place(db, row, seen, now, call)
         db.commit()

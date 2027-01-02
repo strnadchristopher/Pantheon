@@ -49,7 +49,7 @@ class FleetClient:
         return self._ask('hosts')
 
     def start(self, host, argv, *, job=None, stdin=b'', **options):
-        """Returns once the job is recorded. Options: cwd, env, merge, repeat_safe, timeout, max_output, nice, label."""
+        """Returns once the job is recorded. Options: cwd, env, merge, repeat_safe, timeout, max_output, nice, label, yields."""
         return self._ask('start', host=host, argv=list(argv), job=job or uuid.uuid4().hex,
                          stdin=base64.b64encode(stdin).decode(), **options)
 

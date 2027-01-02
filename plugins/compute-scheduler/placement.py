@@ -115,17 +115,8 @@ def _answer(db, row, now):
 
 def _choose(db, row, now, without=None):
     """The computer for this work, or None with each one's reason."""
-    needs, agent = machines.Needs.model_validate_json(row['needs']), row['kind'] in ('agent', 'tools')
-    refusals, able = {}, []
-    for host in db.execute('SELECT * FROM hosts').fetchall():
-        why = 'it is leaving this one' if host['name'] == without else machines.refusal(
-            db, host, needs, now, agent=agent, alone=row['exclusive_seconds'] is not None)
-        if why:
-            refusals[host['name']] = why
-        else:
-            able.append(host['name'])
-    able.sort(key=lambda name: machines.rank(db, name, needs, agent=agent))
-    return (able[0] if able else None), refusals
+    return machines.choose(db, machines.Needs.model_validate_json(row['needs']), now, agent=row['kind'] in ('agent', 'tools'),
+                           alone=row['exclusive_seconds'] is not None, beside=row['kind'] == 'lane', without=without)
 
 
 def _empty(db, host, row):
@@ -247,6 +238,9 @@ def _adopt(db, jobs, now):
 
 
 def _expire(db, jobs, now):
+    # Whoever waits asks again every few seconds. One that stopped asking would take a place nobody uses.
+    db.execute("UPDATE placements SET state='ended', note='nobody waits for it any more' WHERE state IN ('waiting','draining') "
+               'AND touched<?', (now - UNOWNED_SECONDS,))
     for row in db.execute("SELECT * FROM placements WHERE state IN ('reserved','running')").fetchall():
         if row['state'] == 'reserved' and now - max(row['placed_at'], row['touched']) >= UNSTARTED_SECONDS:
             _set(db, row, state='ended', note='nobody started it')

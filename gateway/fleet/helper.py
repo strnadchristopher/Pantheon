@@ -22,10 +22,11 @@ import time
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
-from . import metrics, supervisor, wire
+from . import metrics, room, supervisor, wire
 
 logger = logging.getLogger('fleet.helper')
 LOOK_SECONDS = 0.2           # while a job is open
+YIELD_SECONDS = 2
 KEEP_SECONDS = 7 * 86400
 REFUSED_SECONDS = 60         # the hub does not know this machine: asking faster changes nothing
 
@@ -37,11 +38,12 @@ class Refused(Exception):
 class Jobs:
     """The jobs of this machine, read from disk every time: nothing here can go stale."""
 
-    def __init__(self, home, disk_min, limit):
+    def __init__(self, home, disk_min, limit, group=room.NAME):
         self.home, self.folder = home, home / 'jobs'
         self.disk_min, self.limit = disk_min, limit
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._children, self._ended = {}, {}
+        self.room = room.Room(group)
         for half in self.folder.glob('.new-*'):  # written when the last helper stopped; never started
             shutil.rmtree(half, ignore_errors=True)
 
@@ -58,6 +60,15 @@ class Jobs:
         else:
             with contextlib.suppress(FileNotFoundError):
                 (self.home / 'draining').unlink()
+
+    def hold(self, still):
+        """Give way to the person, or go on. The supervisors stop their clocks by the file."""
+        mark = self.home / 'holding'
+        if self.room.hold(still):
+            mark.touch()
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                mark.unlink()
 
     def refusing(self):
         active = sum(self.status(job)['state'] in wire.OPEN_STATES for job in self.ids())
@@ -99,6 +110,8 @@ class Jobs:
         new.mkdir(mode=0o700)
         spec = {key: frame[key] for key in ('job', 'argv', 'cwd', 'env', 'merge', 'repeat_safe', 'timeout', 'max_output',
                                             'nice', 'label')}
+        spec['yields'] = frame.get('yields', True)
+        spec['wrap'] = self.room.wrap(spec['yields'])
         (new / 'stdin').write_bytes(b'' if refusing else base64.b64decode(frame['stdin']))
         supervisor.write(new / 'spec.json', json.dumps({**spec, 'disk_min': self.disk_min // 2, 'at': time.time()}), durable=True)
         if refusing:
@@ -304,11 +317,20 @@ async def session(config, jobs, monitor, met):
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def give_way(jobs, monitor):
+    """The person comes first at once, whether or not the hub can be reached."""
+    while jobs.room.works:
+        person = await asyncio.to_thread(monitor.person)
+        jobs.hold(bool(person and person['needed']))
+        await asyncio.sleep(YIELD_SECONDS)
+
+
 async def run(home):
     config = json.loads((home / 'helper.json').read_text(encoding='utf-8-sig'))
-    jobs = Jobs(home, config['disk_min'], config['max_jobs'])
+    jobs = Jobs(home, config['disk_min'], config['max_jobs'], config.get('group', room.NAME))
     monitor = metrics.Monitor()
     jobs.recover()
+    yielding = asyncio.create_task(give_way(jobs, monitor))  # noqa: F841 -- a task nobody holds may be collected
     delay = 1
     while True:
         met = asyncio.Event()

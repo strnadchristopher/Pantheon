@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import socket
 import subprocess
@@ -20,6 +21,7 @@ GPU_MIN_VRAM = 4 * 1024 ** 3  # a laptop's built-in graphics are not a GPU to sc
 MAC = sys.platform == 'darwin'
 _GATE = '~/.config/compute-scheduler/gpu-free'
 _GRAPHICS = '/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices'
+_GAMES = re.compile(r'gamescope|steam_app_\d+|.*\.exe', re.IGNORECASE)
 _TOOLS = ('cargo', 'gamescope', 'node', 'pnpm', 'uv', 'docker', 'podman', 'ffmpeg')
 
 
@@ -69,6 +71,16 @@ def _card():
     return max(cards, key=lambda card: _number(card / 'mem_info_vram_total'), default=None)
 
 
+def _calling():
+    """Something listens to a real microphone. A recorder of what the speakers play does not count."""
+    try:
+        listening, sources = (json.loads(_output('pactl', '-f', 'json', 'list', kind) or b'[]') for kind in ('source-outputs', 'sources'))
+    except ValueError:
+        return False
+    microphones = {source['index'] for source in sources if source['properties'].get('device.class') == 'sound'}
+    return any(stream['source'] in microphones and not stream.get('corked') for stream in listening)
+
+
 class _Hyprland:
     """The compositor's own socket: no program is started to ask it."""
 
@@ -92,14 +104,17 @@ class _Hyprland:
             pass
         return None
 
-    def _fullscreen(self):
-        """A fullscreen window on any screen, focused or not. The same rule as ``hyprland`` in the scheduler's ``remote.py``."""
+    def _on_screen(self):
+        """What can be seen on any screen, focused or not: whether a window is fullscreen (the same rule as ``hyprland`` in the
+        scheduler's ``remote.py``), and whether one is a game. A game keeps the pointer still and need not be fullscreen."""
         try:
-            monitors, workspaces = (json.loads(self._ask(question) or b'[]') for question in (b'j/monitors', b'j/workspaces'))
+            monitors, workspaces, windows = (json.loads(self._ask(question) or b'[]')
+                                             for question in (b'j/monitors', b'j/workspaces', b'j/clients'))
         except ValueError:
-            return False
+            return False, False
         shown = {monitor[kind]['name'] for monitor in monitors for kind in ('activeWorkspace', 'specialWorkspace')}
-        return any(workspace['hasfullscreen'] and workspace['name'] in shown for workspace in workspaces)
+        return (any(workspace['hasfullscreen'] and workspace['name'] in shown for workspace in workspaces),
+                any(_GAMES.fullmatch(window['class']) and window['workspace']['name'] in shown for window in windows))
 
     def look(self):
         cursor = self._ask(b'cursorpos')
@@ -109,7 +124,9 @@ class _Hyprland:
         if self.cursor is not None and cursor != self.cursor:
             self.moved = now
         self.cursor = cursor
-        return {'idle_seconds': int(now - self.moved), 'fullscreen': self._fullscreen(), 'locked': bool(_output('pgrep', '-x', 'hyprlock'))}
+        fullscreen, playing = self._on_screen()
+        return {'idle_seconds': int(now - self.moved), 'fullscreen': fullscreen, 'playing': playing,
+                'calling': _calling(), 'locked': bool(_output('pgrep', '-x', 'hyprlock'))}
 
 
 class _Mac:
@@ -126,7 +143,7 @@ class _Mac:
         here = [user for user in users if user.get('kCGSSessionUserIDKey') == os.getuid()  # windows-footgun: ok — runs on Linux and macOS only
                 and user.get('kCGSSessionOnConsoleKey')]
         locked = not here or bool(here[0].get('CGSSessionScreenIsLocked'))
-        return {'idle_seconds': int(self._idle(1, 0xFFFFFFFF)), 'fullscreen': False, 'locked': locked}
+        return {'idle_seconds': int(self._idle(1, 0xFFFFFFFF)), 'fullscreen': False, 'playing': False, 'calling': False, 'locked': locked}
 
 
 class Monitor:
@@ -140,8 +157,9 @@ class Monitor:
         seen = self._desktop.look()
         if seen is None:
             return None
-        active = not seen['locked'] and (seen['fullscreen'] or seen['idle_seconds'] < IN_USE_SECONDS)
-        return {'active': active, **seen}
+        needed = seen['calling'] or seen['playing'] and not seen['locked']
+        active = needed or not seen['locked'] and (seen['fullscreen'] or seen['idle_seconds'] < IN_USE_SECONDS)
+        return {'active': active, 'needed': needed, **seen}
 
     def _gate(self):
         """Exit 0 of the host's gate means a job may have the GPU. No gate: nobody holds it."""
