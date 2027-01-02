@@ -264,6 +264,8 @@ def journey(window, out, log):
     window.ids.key("w", "Control_L")  # 16 chats is the limit: close one to make room for this one
     window.wait(lambda f: len(f["state"]["navigationTabs"]) < 16, "no chat closed to make room")
     open_chat()
+    window.ids.key("f", "Control_L", "Alt_L")  # a sixteenth of the window is too short to show the message
+    window.wait(lambda f: f["state"]["fullscreen"] == f["state"]["activeKey"], "the chat did not fill the window")
     if left_on_paid(before):
         leaks.append("a restart")
     require(not leaks, f"a waiting /skill left on a paid login after {' and '.join(leaks)}")
