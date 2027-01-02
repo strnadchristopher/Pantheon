@@ -27,7 +27,8 @@ class UsageHoldLane:
 
     def __init__(self, fixture):
         self.logins = {}
-        self.fixture, self.holds, self.failing, self.steps, self.revision = fixture, {}, None, [], 0
+        self.fixture, self.holds, self.failing, self.steps = fixture, {}, None, []
+        self.revision = int(time.time() * 1000)  # a gateway that starts again goes on above the last one
 
     def beside(self, name):
         return self.fixture.quota_log_path.with_name(name)
