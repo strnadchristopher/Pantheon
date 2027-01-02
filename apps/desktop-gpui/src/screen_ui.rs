@@ -1054,14 +1054,17 @@ impl Workspace {
             .bg(palette.ink.opacity(0.03))
             .children(probe::region(&self.probe, "screen-empty", None))
             .child(if waiting && !crate::shell_widgets::reduced_motion() {
-                div()
-                    .child(glyph)
-                    .with_animation(
-                        "screen-waiting",
-                        Animation::new(Duration::from_millis(1400)).repeat(),
-                        |glyph, t| glyph.opacity(0.7 + 0.3 * (t * std::f32::consts::TAU).cos()),
-                    )
-                    .into_any_element()
+                crate::shell_widgets::endless(
+                    Duration::from_millis(1400),
+                    crate::shell_widgets::BREATH,
+                    |t| {
+                        div()
+                            .child(glyph)
+                            .opacity(0.7 + 0.3 * (t * std::f32::consts::TAU).cos())
+                            .into_any_element()
+                    },
+                )
+                .into_any_element()
             } else {
                 glyph.into_any_element()
             })

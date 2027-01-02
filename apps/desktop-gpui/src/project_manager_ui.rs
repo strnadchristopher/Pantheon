@@ -12,7 +12,7 @@ use super::manager::Pane;
 use crate::{
     probe::{self, Control},
     scrollbar::{EDGE_GAP, Scrolls},
-    shell_widgets::{reduced_motion, tooltip, tooltip_with},
+    shell_widgets::{BREATH, endless, reduced_motion, tooltip, tooltip_with},
     theme::Palette,
     ui::{column, keyboard_focus, muted, row},
 };
@@ -1065,7 +1065,7 @@ impl Workspace {
             LineTone::Quiet => (palette.muted, 1),
         };
         let mark: Option<AnyElement> = match line.tone {
-            LineTone::Working => Some(working_mark(id, palette)),
+            LineTone::Working => Some(working_mark(palette)),
             LineTone::Attention if labelled => None,
             LineTone::Attention => Some(
                 crate::icons::icon("bell", attention, 12.)
@@ -1369,7 +1369,7 @@ impl Workspace {
 }
 
 /// In Progress: a small accent mark that breathes while the thread works (still for reduced motion).
-pub(super) fn working_mark(id: &str, palette: Palette) -> AnyElement {
+pub(super) fn working_mark(palette: Palette) -> AnyElement {
     let mark = div()
         .flex_none()
         .mt(px(5.5))
@@ -1379,12 +1379,9 @@ pub(super) fn working_mark(id: &str, palette: Palette) -> AnyElement {
     if reduced_motion() {
         return mark.into_any_element();
     }
-    mark.with_animation(
-        SharedString::from(format!("pm-working-{id}")),
-        Animation::new(Duration::from_millis(1600))
-            .repeat()
-            .with_easing(pulsating_between(0.35, 1.)),
-        |mark, delta| mark.opacity(delta),
-    )
+    endless(Duration::from_millis(1600), BREATH, |t| {
+        mark.opacity(pulsating_between(0.35, 1.)(t))
+            .into_any_element()
+    })
     .into_any_element()
 }

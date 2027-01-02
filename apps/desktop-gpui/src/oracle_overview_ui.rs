@@ -613,7 +613,7 @@ impl Workspace {
                 row()
                     .items_start()
                     .gap(px(6.))
-                    .child(working_mark(session, palette))
+                    .child(working_mark(palette))
                     .child(
                         div()
                             .relative()
@@ -680,7 +680,7 @@ impl Workspace {
                 row()
                     .flex_none()
                     .gap(px(6.))
-                    .child(working_mark(&format!("project-{id}"), palette))
+                    .child(working_mark(palette))
                     .child(
                         div()
                             .text_size(crate::theme::scaled(12.))
@@ -986,12 +986,7 @@ impl Workspace {
                 .active(|style| style.opacity(0.8))
                 .children(record)
                 // The mark sits low by its own top margin; this centres it on the line.
-                .child(
-                    div()
-                        .flex_none()
-                        .pb(px(5.5))
-                        .child(working_mark("oracle-step", palette)),
-                )
+                .child(div().flex_none().pb(px(5.5)).child(working_mark(palette)))
                 .child(
                     div()
                         .min_w_0()

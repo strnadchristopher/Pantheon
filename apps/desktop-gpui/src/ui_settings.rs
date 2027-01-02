@@ -318,12 +318,7 @@ impl WindowLook {
         let Ok(body) = serde_json::to_vec(&self) else {
             return;
         };
-        if std::fs::create_dir_all(dir).is_ok() {
-            let temporary = dir.join(format!(".{}.tmp", Self::FILE));
-            if std::fs::write(&temporary, body).is_ok() {
-                let _ = std::fs::rename(temporary, dir.join(Self::FILE));
-            }
-        }
+        crate::saves::later(dir.join(Self::FILE), body);
     }
 }
 
@@ -653,6 +648,11 @@ mod tests {
             walglass_transparency: 4,
         };
         look.store(Some(&dir));
+        crate::saves::settle(
+            &dir.join(WindowLook::FILE),
+            std::time::Duration::from_secs(20),
+        )
+        .unwrap();
         assert_eq!(WindowLook::load(Some(&dir)), look);
         std::fs::write(dir.join(WindowLook::FILE), b"{not json").unwrap();
         assert_eq!(WindowLook::load(Some(&dir)), WindowLook::default());

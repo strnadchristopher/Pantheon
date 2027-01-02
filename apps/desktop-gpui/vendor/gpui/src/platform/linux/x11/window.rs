@@ -987,6 +987,13 @@ impl X11WindowStatePtr {
     }
 
     pub fn refresh(&self, request_frame_options: RequestFrameOptions) {
+        // The refresh timer asks again, so a frame the GPU has no time for is only late.
+        if !request_frame_options.require_presentation
+            && !request_frame_options.force_render
+            && self.state.borrow().renderer.is_busy()
+        {
+            return;
+        }
         let mut cb = self.callbacks.borrow_mut();
         if let Some(ref mut fun) = cb.request_frame {
             fun(request_frame_options);

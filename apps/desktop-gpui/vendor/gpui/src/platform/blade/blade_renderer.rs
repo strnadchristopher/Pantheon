@@ -430,6 +430,14 @@ impl BladeRenderer {
         })
     }
 
+    /// Whether the last submitted frame is still being drawn. Drawing another one now would block
+    /// this thread, and with it all input, for as long as other programs keep the GPU busy.
+    pub fn is_busy(&self) -> bool {
+        self.last_sync_point
+            .as_ref()
+            .is_some_and(|last_sp| !self.gpu.wait_for(last_sp, 0))
+    }
+
     fn wait_for_gpu(&mut self) {
         if let Some(last_sp) = self.last_sync_point.take()
             && !self.gpu.wait_for(&last_sp, MAX_FRAME_TIME_MS)
