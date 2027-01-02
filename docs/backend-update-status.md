@@ -88,7 +88,7 @@ When `state` is `idle`, only `schema`, `state` and `now` are promised.
 
 | # | `step` | `step_label` | Ends when |
 |---|---|---|---|
-| 1 | `waiting` | Waiting for chats to finish | no chat has a live turn. Can take up to an hour |
+| 1 | `waiting` | Waiting for chats to finish | no chat has a live turn, or after 5 minutes, every running chat is between two steps and can continue on the new version. Can take up to an hour |
 | 2 | `checking` | Checking the new version | the release proves it can run today's config |
 | 3 | `stopping` | Stopping the backend | the old gateway has exited |
 | 4 | `starting` | Starting the new version | both services answer their health checks |
