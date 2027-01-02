@@ -62,7 +62,7 @@ def turn_activity(window, out, log):
     from activity_edge_acceptance import check_flow, check_idle
     check_flow(window, out)
     docked = window.wait(lambda f: f["anchors"].get(f"subagent-bar/{f['state']['activeKey']}", {})
-                         .get("text", {}).get("label") == "2 Active Subagents",
+                         .get("text", {}).get("label") == "2 Active Helpers",
                          "the running subagents have no bar on the composer")["anchors"]
     require(not any(k.startswith("session-card/") for k in docked), "subagents docked one by one, not as one bar")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),

@@ -14,6 +14,7 @@ from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
 from gateway.session_restart_resume import original_id
 from hermes_cli import project_pull_request
+from session_rules.titles import TITLE_RULE
 
 #: Model calls after which an idle thread takes no more work. Measured over the 327 project threads of Jan 1, 2027:
 #: the median thread ends by 59 calls, and the 31% that pass 100 used 71% of all prompt tokens.
@@ -31,6 +32,8 @@ NEVER_WORK = frozenset({'question', 'blocker', 'result', 'fyi'})
 Kind = Literal['result', 'correction', 'question', 'handoff']
 KIND_HELP = ('result: an answer it waits for. correction: a change to work it has not finished. question: you ask about '
              'its work. handoff: new work.')
+#: Beside the kind: what a thread started for this message is called. Without one it keeps the old thread's title.
+TITLE_HELP = 'For a handoff: the title of the new thread, unless it takes over the same work. ' + TITLE_RULE
 
 
 def digest(store, row, target, text):

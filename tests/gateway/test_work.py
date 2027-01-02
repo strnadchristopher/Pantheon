@@ -1,4 +1,5 @@
 """One item for each thing the person asked for: how far along it is, and when it leaves their list."""
+import asyncio
 import json
 import sqlite3
 import time
@@ -6,16 +7,18 @@ import time
 import pytest
 
 from agent.auto_route import named_id
-from gateway import session_home_attention as attention, session_home_dispatch as home, work
+from gateway import (asks, session_home_attention as attention, session_home_dispatch as home,
+                     session_project_manager_supervisor as supervisor, work)
 from gateway.session_contract import Submission
 from gateway.session_features import FEATURES
+from gateway.session_project_manager import managers
 from hermes_cli import project_board, projects_db
 from hermes_cli.sqlite_util import write_txn
 from tests.gateway.test_home_attention import PR, _card, _chat, _owner
 from tests.gateway.test_home_dispatch import _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, synthetic_owner
-from tests.gateway.test_agent_message import finish
+from tests.gateway.test_agent_message import finish, tool, use_owner
 from tests.gateway.test_agent_thread_routing import OPUS
 from tests.gateway.thread_routing_fixtures import seed_thread_subscription
 from tests.waiting import async_wait_until
@@ -122,7 +125,6 @@ async def test_a_handoff_is_one_item_from_the_moment_it_is_asked(tmp_path, monke
         monkeypatch.setattr(type(env.authority), '_schedule', env.schedule)
 
         async def model(event):
-            import asyncio
             if event.source.chat_id == oracle:
                 seen['sent'] = await asyncio.to_thread(_tool, env.authority, env.runner, event, {
                     'project': env.pid, 'text': 'Make it fast.', 'title': 'Faster sidebar', 'model': 'Opus 5.6',
@@ -145,6 +147,54 @@ async def test_a_handoff_is_one_item_from_the_moment_it_is_asked(tmp_path, monke
         item = items['Faster sidebar']
         assert len(item['parts']) == 2 and item['asked'] == 'the sidebar is slow, fix it'
         assert all(part['row']['kind'] == 'task' for part in item['parts'])
+
+
+@pytest.mark.asyncio
+async def test_a_one_part_project_job_needs_no_manager(tmp_path, monkeypatch):
+    """The main agent starts the thread itself, with what its manager would have given it, and hears what it needs."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        use_owner(env, monkeypatch)
+        monkeypatch.setattr(home, '_start_supervisor', lambda authority: None)
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db:
+            project_board.project_notes(db, env.pid, 'Ship on Fridays.')
+        oracle = (await _resume(env.viewer))['session_id']
+        await rpc(env.viewer, 'session.resume', session_id=oracle, include_inventory=False)
+        seed_thread_subscription(env.store.scope.profile_dir, monkeypatch)
+        seen = {}
+
+        async def model(event):
+            sid = event.source.chat_id
+            if sid == oracle:
+                seen['sent'] = await asyncio.to_thread(_tool, env.authority, env.runner, event, {
+                    'project': env.pid, 'title': 'Dark icons', 'brief': 'Make the icons dark.'})
+            else:
+                seen[sid] = event.text
+                await async_wait_until(lambda: 'sent' in seen, what='its place on the board')
+                seen['ask'] = await tool(sid, action='ask', text='Which shade should the icons be?',
+                                         why='It is a matter of taste.')
+            return finish()
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=oracle, input_id='go', text='the icons are too light')
+        await async_wait_until(lambda: {'ask', 'sent'} <= set(seen), what='the thread')
+        sid = seen['sent']['session_id']
+        assert 'Ship on Fridays.' in seen[sid] and 'Make the icons dark.' in seen[sid]
+        assert seen['ask'].get('with') == 'the main agent', seen['ask']
+        assert not managers(env.store), 'no manager was opened for it'
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='its turn')
+        asks.clear(env.store, session_id=sid, reason='answered')
+        await rpc(env.viewer, 'projects.board.list', project_id=env.pid)
+        item = (await feed(env))[1]['Dark icons']
+        part, = item['parts']
+        assert (item['state'], item['asked'], item['project_id']) == ('review', 'the icons are too light', env.pid)
+        assert part['row']['agent_name']
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db:
+            cards = db.execute('SELECT * FROM project_cards').fetchall()
+            # Its manager, once there is one, notes it on the board and does not tell the person a second time.
+            supervisor._record(db, env.authority, env.pid, oracle, cards,
+                               [project_board.card(row) | {'status': 'done'} for row in cards])
+            assert [tuple(row) for row in db.execute(
+                "SELECT noted,announce FROM project_manager_notices WHERE home_kind IS NULL AND facts LIKE '%finished%'")] == [(0, 0)]
 
 
 def test_a_model_is_found_by_the_name_a_person_gives_it():

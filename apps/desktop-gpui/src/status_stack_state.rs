@@ -44,20 +44,6 @@ pub(super) enum Request {
 }
 
 impl Workspace {
-    /// Re-read Home's roster while it lists a subagent, so a task that finished
-    /// or stalled drops out even when its transcript event never reached us.
-    pub(crate) fn refresh_home_roster(&mut self, cx: &mut Context<Self>) {
-        let keys: Vec<u64> = self
-            .tabs
-            .iter()
-            .filter(|tile| !tile.refreshing && !self.home_subagents(tile).is_empty())
-            .map(|tile| tile.key)
-            .collect();
-        for key in keys {
-            self.refresh_status_stack(key, cx);
-        }
-    }
-
     pub(crate) fn refresh_status_stack(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(tile) = self.tile_ref(key) else {
             return;
@@ -364,9 +350,8 @@ impl Workspace {
                                 self.poll_child_session(key, cx);
                             }
                         }
-                        Ok(snapshot) => tile.live_activity.read_home_roster(&snapshot),
+                        Ok(_) => {}
                         Err(_) => {
-                            tile.live_activity.home_roster_read = true;
                             tile.live_activity.unsupported.insert(kind);
                         }
                     },

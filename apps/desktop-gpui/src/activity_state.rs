@@ -150,22 +150,6 @@ pub struct Activity {
     pub unsupported: BTreeSet<ReadKind>,
     /// The session's `/goal` (session control), not a worker's task.
     pub goal: crate::goal_status::GoalTrack,
-    /// Home's unfinished dispatched tasks from the gateway's dispatch ledger,
-    /// once a `subagent.list` reply carried them. `None` until then, and from
-    /// gateways that predate the field.
-    pub home_subagents: Option<Vec<HomeSubagent>>,
-    /// The gateway answered a `subagent.list` for this chat, with that field or without it. Until then
-    /// nothing says whether an old notice still stands for a running task.
-    pub home_roster_read: bool,
-}
-
-/// One task Home dispatched that has not finished
-/// (`gateway.session_home_dispatch.roster`): `started`, `stalled` or `blocked`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct HomeSubagent {
-    pub session: String,
-    pub title: String,
-    pub phase: String,
 }
 
 impl Activity {
@@ -354,35 +338,6 @@ impl Activity {
         for item in &snapshot.subagents {
             self.subagent_event("snapshot", item);
         }
-        self.read_home_roster(snapshot);
-    }
-
-    /// No activity event changes Home's tasks, so this holds for a reply an event overtook too.
-    pub fn read_home_roster(&mut self, snapshot: &SubagentSnapshot) {
-        self.home_roster_read = true;
-        if snapshot.thralls.is_some() {
-            self.home_subagents = snapshot.thralls.clone();
-        }
-    }
-
-    /// Everything starts over but Home's tasks: the last ones read stand until the next reply.
-    pub fn restart_home(&mut self) {
-        *self = Self {
-            home_subagents: self.home_subagents.take(),
-            home_roster_read: self.home_roster_read,
-            ..Self::default()
-        };
-    }
-
-    /// Home's active tasks. A gateway that sends no list of its own leaves them to the chat's `notices`.
-    pub fn home_tasks<'a>(
-        &'a self,
-        notices: &'a [crate::wire::Message],
-    ) -> Vec<crate::transcript::HomeTask<'a>> {
-        if !self.home_roster_read {
-            return Vec::new();
-        }
-        crate::transcript::home_roster(self.home_subagents.as_deref(), notices)
     }
 
     pub fn todos_event(&mut self, payload: &Value) {
@@ -403,10 +358,11 @@ impl Activity {
     }
 }
 
-/// The subagent bar's words, the same as on iPhone.
+/// The subagent bar's words, the same as on iPhone. A subagent is a helper to the person: a thread is the
+/// only other kind of work they see.
 pub fn subagent_count_label(count: usize) -> String {
     let plural = if count == 1 { "" } else { "s" };
-    format!("{count} Active Subagent{plural}")
+    format!("{count} Active Helper{plural}")
 }
 
 /// Longest fallback label on a session card, in characters.
@@ -422,7 +378,7 @@ pub fn card_title(title: Option<&str>, goal: &str) -> String {
         return title.into();
     }
     let Some(line) = first_line(goal) else {
-        return "Subagent".into();
+        return "Helper".into();
     };
     let Some((end, next)) = line.char_indices().nth(CARD_FALLBACK_CHARS) else {
         return line.into();
@@ -465,12 +421,12 @@ pub fn card_action(child: &Subagent) -> String {
 }
 
 /// The quiet label on a subagent session's header, as its lead-in and the
-/// parent's name (the click target): "Subagent of" + "Release notes", or
+/// parent's name (the click target): "Helper of" + "Release notes", or
 /// "another session" when the parent's title is unknown.
 pub fn parent_label(parent_title: Option<&str>) -> (&'static str, String) {
     let title =
         parent_title.and_then(|title| title.lines().map(str::trim).find(|line| !line.is_empty()));
-    ("Subagent of", title.unwrap_or("another session").to_owned())
+    ("Helper of", title.unwrap_or("another session").to_owned())
 }
 
 /// A session's parent, when the session is a subagent's: `source` is
@@ -550,8 +506,6 @@ pub struct ControlSnapshot {
 #[derive(Deserialize)]
 pub struct SubagentSnapshot {
     pub subagents: Vec<Value>,
-    #[serde(default)]
-    pub thralls: Option<Vec<HomeSubagent>>,
 }
 #[derive(Deserialize)]
 pub struct ProcessSnapshot {
@@ -754,15 +708,14 @@ mod tests {
 
     #[test]
     fn the_subagent_bar_counts_only_running_subagents() {
-        assert_eq!(subagent_count_label(1), "1 Active Subagent");
-        assert_eq!(subagent_count_label(3), "3 Active Subagents");
+        assert_eq!(subagent_count_label(1), "1 Active Helper");
+        assert_eq!(subagent_count_label(3), "3 Active Helpers");
         let mut activity = Activity::default();
         activity.reconcile_subagents(&SubagentSnapshot {
             subagents: vec![
                 json!({"subagent_id": "a", "status": "running"}),
                 json!({"subagent_id": "b", "status": "some-later-status"}),
             ],
-            thralls: None,
         });
         assert_eq!(activity.active_subagents().count(), 1);
         assert_eq!(activity.subagent_tree().len(), 1);
@@ -812,49 +765,8 @@ mod tests {
         );
         activity.reconcile_subagents(&SubagentSnapshot {
             subagents: Vec::new(),
-            thralls: None,
         });
         assert_eq!(activity.active_subagents().count(), 0);
-        assert_eq!(activity.home_subagents, None);
-        let question: crate::wire::Message = serde_json::from_value(json!({
-            "role": "user",
-            "content": "Which pier?",
-            "display_kind": "internal_notification",
-            "display_metadata": {"home_task": {"session": "old", "title": "Ask", "phase": "blocked"}},
-        }))
-        .unwrap();
-        let notices = [question];
-        assert_eq!(
-            Activity::default().home_tasks(&notices).len(),
-            0,
-            "no reply yet"
-        );
-        assert_eq!(
-            activity.home_tasks(&notices).len(),
-            1,
-            "a gateway without the field"
-        );
-        let home: SubagentSnapshot = serde_json::from_value(json!({
-            "subagents": [],
-            "thralls": [{"session": "stuck", "title": "Wait", "phase": "stalled"}],
-        }))
-        .unwrap();
-        activity.reconcile_subagents(&home);
-        assert_eq!(activity.home_subagents.as_ref().map(Vec::len), Some(1));
-        // A reply without the field (another session, an older gateway) keeps the ledger.
-        activity.reconcile_subagents(&SubagentSnapshot {
-            subagents: Vec::new(),
-            thralls: None,
-        });
-        assert_eq!(activity.home_subagents.as_ref().map(Vec::len), Some(1));
-        let mut again = Activity::default();
-        again.reconcile_subagents(&home);
-        again.restart_home();
-        assert_eq!(
-            again.home_tasks(&notices)[0].session,
-            "stuck",
-            "the chat is being read again"
-        );
         activity.subagent_event("subagent.start", &json!({"subagent_id": "waiting"}));
         activity.subagent_event(
             "subagent.progress",
@@ -1072,7 +984,7 @@ mod tests {
             card_title(None, "Check the session boundary, then summarize it all"),
             "Check the session boundary, then…"
         );
-        assert_eq!(card_title(None, "\n  \n"), "Subagent");
+        assert_eq!(card_title(None, "\n  \n"), "Helper");
         let unbroken = "é".repeat(80);
         assert_eq!(
             card_title(None, &unbroken).chars().count(),
@@ -1139,15 +1051,15 @@ mod tests {
     fn subagent_sessions_name_their_parent() {
         assert_eq!(
             parent_label(Some("Release notes\nmore")),
-            ("Subagent of", "Release notes".to_owned())
+            ("Helper of", "Release notes".to_owned())
         );
         assert_eq!(
             parent_label(Some("  ")),
-            ("Subagent of", "another session".to_owned())
+            ("Helper of", "another session".to_owned())
         );
         assert_eq!(
             parent_label(None),
-            ("Subagent of", "another session".to_owned())
+            ("Helper of", "another session".to_owned())
         );
         assert_eq!(subagent_parent(Some("subagent"), Some("p1")), Some("p1"));
         assert_eq!(subagent_parent(Some("subagent"), None), Some(""));

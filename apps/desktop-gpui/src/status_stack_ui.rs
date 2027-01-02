@@ -14,15 +14,12 @@ use hermes_desktop_gpui::goal_status::GoalState;
 
 struct SessionCard {
     id: String,
-    session: String,
     label: String,
     hint: String,
     action: String,
     color: Hsla,
     elapsed: Option<String>,
-    /// `Some` for a subagent worker (its stop state); `None` for an
-    /// independent session, which opens as its own conversation.
-    stopping: Option<bool>,
+    stopping: bool,
     /// Nesting under the worker that spawned it.
     level: usize,
 }
@@ -577,22 +574,10 @@ impl Workspace {
             })
     }
 
-    /// Oracle's dispatched subagents: independent sessions, each opened in its
-    /// own conversation. Empty on every other session.
-    pub(crate) fn home_subagents<'a>(
-        &self,
-        tile: &'a Tile,
-    ) -> Vec<hermes_desktop_gpui::transcript::HomeTask<'a>> {
-        if !self.is_home(tile) {
-            return Vec::new();
-        }
-        tile.live_activity.home_tasks(tile.main_chat.tasks())
-    }
-
-    /// Every active subagent on this session: Oracle's dispatched sessions
-    /// first, then subagent workers nested under the worker that spawned them.
+    /// A chat's running helpers, nested under the one that started them. What the main agent handed out is
+    /// not here: those are threads, on its list (`work`).
     pub(crate) fn subagent_count(&self, tile: &Tile) -> usize {
-        self.home_subagents(tile).len() + tile.live_activity.active_subagents().count()
+        tile.live_activity.active_subagents().count()
     }
 
     pub(crate) fn subagent_rows(
@@ -601,34 +586,10 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let sessions: Vec<SessionCard> = self
-            .home_subagents(tile)
-            .into_iter()
-            .map(|task| SessionCard {
-                id: task.session.into(),
-                session: task.session.into(),
-                label: task.title.into(),
-                hint: format!("Open {}", task.title),
-                action: hermes_desktop_gpui::transcript::subagent_status(task.phase).into(),
-                color: if matches!(task.phase, "blocked" | "stalled") {
-                    palette.brand_ink
-                } else {
-                    palette.online
-                },
-                elapsed: None,
-                stopping: None,
-                level: 0,
-            })
-            .collect();
-        let workers: Vec<SessionCard> = tile
-            .live_activity
+        tile.live_activity
             .subagent_tree()
             .into_iter()
             .map(|(child, level)| self.worker_card(child, level, palette))
-            .collect();
-        sessions
-            .into_iter()
-            .chain(workers)
             .map(|card| self.session_card(tile, card, palette, cx))
             .collect()
     }
@@ -671,7 +632,6 @@ impl Workspace {
             .unwrap_or_else(|| format!("Open {label}"));
         SessionCard {
             id: child.subagent_id.clone(),
-            session: child.child_session_id.clone(),
             label,
             hint,
             action: if child.stopping {
@@ -683,7 +643,7 @@ impl Workspace {
             elapsed: child
                 .elapsed()
                 .map(hermes_desktop_gpui::transcript::elapsed_label),
-            stopping: Some(child.stopping),
+            stopping: child.stopping,
             level,
         }
     }
@@ -699,7 +659,6 @@ impl Workspace {
         let observed = key == self.active;
         let SessionCard {
             id,
-            session,
             label,
             hint,
             action,
@@ -708,10 +667,8 @@ impl Workspace {
             stopping,
             level,
         } = card;
-        let worker = stopping.is_some();
-        let openable = worker || !session.is_empty();
         let observed_action = action.clone();
-        let worker_id = id.clone();
+        let (worker_id, stop_id) = (id.clone(), id.clone());
         let card = row()
             .id(SharedString::from(format!("session-card-{key}-{id}")))
             .relative()
@@ -726,10 +683,8 @@ impl Workspace {
             .gap(px(8.))
             .overflow_hidden()
             .rounded(px(6.))
-            .when(openable, |card| {
-                card.cursor_pointer()
-                    .hover(move |card| card.bg(palette.hover))
-            })
+            .cursor_pointer()
+            .hover(move |card| card.bg(palette.hover))
             .when(observed, |card| {
                 let probe = self.probe.clone();
                 let region = format!("session-card/{id}");
@@ -786,53 +741,45 @@ impl Workspace {
                     .text_color(palette.muted)
                     .child(label)
             }))
-            .when_some(stopping, |card, stopping| {
-                let stop_id = id.clone();
-                card.child(
-                    div()
-                        .id(SharedString::from(format!("stop-subagent-{key}-{id}")))
-                        .relative()
-                        .size(px(22.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .opacity(if stopping { 0.45 } else { 1. })
-                        .hover(move |stop| stop.bg(palette.hover))
-                        .when(observed, |stop| {
-                            stop.children(probe::region(
-                                &self.probe,
-                                format!("activity-stop-subagent-{id}"),
-                                None,
-                            ))
-                        })
-                        .child(crate::icons::icon("stop", palette.muted, 10.))
-                        .tooltip(tooltip(
-                            if stopping {
-                                "Stopping…"
-                            } else {
-                                "Stop subagent"
-                            },
-                            palette,
+            .child(
+                div()
+                    .id(SharedString::from(format!("stop-subagent-{key}-{id}")))
+                    .relative()
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .opacity(if stopping { 0.45 } else { 1. })
+                    .hover(move |stop| stop.bg(palette.hover))
+                    .when(observed, |stop| {
+                        stop.children(probe::region(
+                            &self.probe,
+                            format!("activity-stop-subagent-{id}"),
+                            None,
                         ))
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            cx.stop_propagation();
-                            app.stop_stack_work(key, stop_id.clone(), false, cx);
-                            // The row leaves with the worker; keep Escape live.
-                            app.subagents_focus.focus(window);
-                        })),
-                )
-            })
+                    })
+                    .child(crate::icons::icon("stop", palette.muted, 10.))
+                    .tooltip(tooltip(
+                        if stopping {
+                            "Stopping…"
+                        } else {
+                            "Stop helper"
+                        },
+                        palette,
+                    ))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.stop_stack_work(key, stop_id.clone(), false, cx);
+                        // The row leaves with the worker; keep Escape live.
+                        app.subagents_focus.focus(window);
+                    })),
+            )
             .tooltip(tooltip(hint, palette))
             .on_click(cx.listener(move |app, _, window, cx| {
-                if worker {
-                    app.open_child_session(key, &worker_id, label.clone(), window, cx);
-                } else if !session.is_empty() {
-                    app.open_stored(session.clone(), label.clone(), window, cx);
-                    app.focus_draft(window, cx);
-                }
+                app.open_child_session(key, &worker_id, label.clone(), window, cx);
             }));
         // Nested subagents step in under the worker that spawned them.
         div()

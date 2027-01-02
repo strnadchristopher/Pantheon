@@ -153,7 +153,7 @@ async def test_the_main_agents_message_to_a_finished_thread_starts_a_new_one(tmp
                 authority.executing[ctx.parent], ctx.env.owner.subject, ctx.sid, 'Write the summary.')
         result = await ctx.turn(steer)
         assert result['new_thread'] and result['session_id'] != ctx.sid
-        assert ctx.card(result['session_id'])['title'] == 'Write the summary.'
+        assert ctx.card(result['session_id'])['title'] == ctx.card(ctx.sid)['title'], 'it takes over the same work'
 
 
 @pytest.mark.asyncio
@@ -477,11 +477,12 @@ async def test_home_work_for_a_finished_assignment_starts_one_linked_assignment(
             await async_wait_until(lambda: received and not env.store.admissions.list(session_id=sid), what='it ends')
             if reported:
                 await async_wait_until(lambda: sid not in home._active(env.store), timeout=30, what='Home was told')
-            one, again = await tool('home_steer', dict(session_id=sid, text='Now check the other one.'), 2)
+            one, again = await tool('home_steer', dict(session_id=sid, text='Alex says: "check the other one".'), 2)
             assert one.get('new_thread') and one['session_id'] == again['session_id'] != sid, one
             await async_wait_until(lambda: len(received) == 2, what='the new assignment runs')
             assert received[1][0] == one['session_id']
-            assert 'Now check the other one.' in received[1][1] and f'@session:{sid}' in received[1][1]
+            assert 'check the other one' in received[1][1] and f'@session:{sid}' in received[1][1]
+            assert env.store.sessions.get(one['session_id']).title == 'Check it #2', 'not "Alex says"'
         finally:
             await _stop(env.authority)
 
@@ -556,8 +557,9 @@ async def test_home_follows_new_work_handed_to_its_long_running_assignment_in_a_
         target = physical_target(ctx.env.authority, SessionRef(ctx.env.authority.profile_id, ctx.sid))
         ctx.store.usage.queue_usage(target, UsageDelta(api_call_count=900))
         ctx.store.usage.flush_usage()
-        new = await ctx.tool('home_steer', session_id=ctx.sid, text='Build the other page.', kind='handoff')
+        new = await ctx.tool('home_steer', session_id=ctx.sid, text='Build the other page.', kind='handoff', title='Other page')
         assert new.get('new_thread') and new['session_id'] != ctx.sid, new
+        assert ctx.store.sessions.get(new['session_id']).title == 'Other page'
         assert (ctx.store.sessions.get(new['session_id']).project_id or '') == (ctx.env.pid if project else '')
         await async_wait_until(lambda: any('Outcome 2.' in text for text in ctx.reports), timeout=30, what='the new outcome')
         assert ctx.received[1][0] == new['session_id'] and f'@session:{ctx.sid}' in ctx.received[1][1]

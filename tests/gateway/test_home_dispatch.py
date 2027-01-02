@@ -348,9 +348,9 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
         assert task_runs == [sid]
         board = await rpc(viewer, 'projects.board.list', project_id=pid)
         assert board['cards'][0]['status'] == ('running' if fails else 'done')
-        # A task that broke is its Project Manager's to pick up before the person hears of it.
+        # A task that broke is the main agent's to pick up, who started it, before the person hears of it.
         held = asks.open_for(store, sid)
-        assert (held and (held['level'], held['worded'])) == (('manager', False) if fails else None)
+        assert (held and (held['level'], held['worded'])) == (('main', False) if fails else None)
 
         # Even the same human on a separate store cannot open the task or receive its notes.
         other_home = tmp_path / 'personal'

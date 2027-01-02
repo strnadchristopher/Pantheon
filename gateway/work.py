@@ -5,8 +5,8 @@ chat that stands alone is an item of its own. An item is as far along as its mos
 Progress, Ready for Review, Done. Nobody sets that state: it is read from the rows of the attention feed.
 
 ``work_items`` holds what the board cannot know: the person's own words for a handoff (``id`` is the Project
-Manager input that took it, which each of its cards carries as ``request``) and the main agent's assignments outside
-projects (``id`` is their chat). ``reviewed_at``, there and on a card, is the person saying they have seen the result:
+Manager input that took it, which each of its cards carries as ``request``) and the threads the main agent started
+itself, in a project or not (``id`` is their chat). ``reviewed_at``, there and on a card, is the person saying they have seen the result:
 finished work is Ready for Review until then.
 """
 from functools import partial
@@ -45,6 +45,13 @@ def record(store, *, identity, owner, title, asked, session_id, project_id=None,
                       VALUES(?,?,?,?,?,?,?,?,?)""",
                    (identity, owner, project_id, title, board.whole_line(asked, ASKED_MAX), session_id, model, effort,
                     board.now()))
+
+
+def holder(store, sid):
+    """Who first hears what the project thread *sid* needs: whoever gave it the work."""
+    with _database(store) as db:
+        mine = db.execute('SELECT 1 FROM work_items WHERE id=? AND session_id=id', (sid,)).fetchone()
+    return 'main' if mine else 'manager'
 
 
 def turn_of(store, row):
