@@ -284,7 +284,7 @@ class GatewaySessionAgentMixin:
         )
         # A turn that only words a notice has no history and other tools: it must not displace the chat's
         # agent, which the person's next message would then wait to have rebuilt.
-        parts = {**cache_keys, "model": turn_route["model"], "toolsets": sorted(ctx.enabled_toolsets or ()),
+        parts = {**dict(cache_keys), "model": turn_route["model"], "toolsets": sorted(ctx.enabled_toolsets or ()),
                  "prompt": combined_ephemeral or ""}
         cache_lock = None if wording else getattr(runner, "_agent_cache_lock", None)
         cache = None if wording else getattr(runner, "_agent_cache", None)
