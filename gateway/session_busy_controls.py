@@ -244,12 +244,12 @@ async def correct(connection, ref, params, *, verb):
 
 def _send_ahead(authority, ref, generation):
     """Whether a person's earlier send has not reached the running turn *generation* yet: it is still being prepared,
-    or waits for that turn's agent. A steer handed straight to the agent would pass it, so this one takes the same
+    waits for that turn's agent, or missed the turn it was sent to. A steer handed straight to the agent would pass it, so this one takes the same
     path behind it. One that names another turn is refused as before: without an id it may join only the turn it names."""
     if authority.executing.get(ref.session_id) != generation:
         return False
     live = authority.sessions.get(ref.session_id)
-    return (live is not None and live.join_lock.locked()
+    return (live is not None and live.join_lock.locked() or bool(authority.__dict__.get('missed_turn', {}).get(ref.session_id))
             or any(session_id == ref.session_id for session_id, _ in authority.__dict__.get('steers_awaiting_agent', ())))
 
 

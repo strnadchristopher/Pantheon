@@ -558,7 +558,8 @@ async def test_an_explicitly_queued_message_does_not_hold_back_the_next_one(tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_later_message_never_passes_one_the_ended_turn_left_unread(tmp_path, monkeypatch):
+@pytest.mark.parametrize('by_steer', [False, True])
+async def test_a_later_message_never_passes_one_the_ended_turn_left_unread(tmp_path, monkeypatch, by_steer):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
     with db:
@@ -572,7 +573,10 @@ async def test_a_later_message_never_passes_one_the_ended_turn_left_unread(tmp_p
         turn.release.set()
         turn.release = asyncio.Event()
         await async_wait_until(lambda: authority.executing.get('s') not in (None, generation), what='the next turn')
-        await _call(conn, 'prompt.submit', text='later', input_id='later')
+        if by_steer:  # the TUI's steer carries no id
+            await _call(conn, 'session.steer', text='later', execution_generation=authority.executing['s'])
+        else:
+            await _call(conn, 'prompt.submit', text='later', input_id='later')
         assert len(buffered) == 1, 'it joined the turn ahead of the unread one'
         await _finish(authority, turn)
     assert turn.ran[:3] == ['running', 'next', 'unread'], turn.ran
@@ -590,3 +594,53 @@ async def test_a_turn_never_takes_more_pictures_than_one_request_may_hold(tmp_pa
         assert turn.agent.steers == ['second'] and _row(authority, 'third')['status'] == 'queued'
         await _finish(authority, turn)
     assert turn.ran == ['first', 'third']
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_before_the_agent_exists_waits_behind_one_the_turn_has_no_room_for(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, conn = Turn(monkeypatch), _connection(authority)
+        await _call(conn, 'prompt.submit', text='first', input_id='first', attachments=[_staged(f'f{n}.png') for n in range(10)])
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        await _call(conn, 'prompt.submit', text='second', input_id='second', attachments=[_staged(f's{n}.png') for n in range(10)])
+        agent = authority.adopted.pop('s')  # the turn is building its agent again
+        await _call(conn, 'prompt.submit', text='no room', input_id='no room', attachments=[_staged('n.png')])
+        await _call(conn, 'prompt.submit', text='later', input_id='later')
+        authority.adopted['s'] = agent
+        await async_wait_until(lambda: not authority.__dict__['steers_awaiting_agent'], what='the waiting ones are decided')
+        assert turn.agent.steers == ['second']
+        await _finish(authority, turn)
+    assert turn.ran == ['first', 'no room', 'later']
+
+
+@pytest.mark.asyncio
+async def test_two_picture_messages_handed_over_at_once_never_share_the_last_room(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, conn = Turn(monkeypatch), _connection(authority)
+        await _call(conn, 'prompt.submit', text='first', input_id='first', attachments=[_staged(f'f{n}.png') for n in range(10)])
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        for name in ('a', 'b'):
+            await _call(conn, 'prompt.submit', text=name, input_id=name, queued=True,
+                        attachments=[_staged(f'{name}{n}.png') for n in range(6)])
+        await asyncio.gather(*(_call(conn, 'prompt.steer_queued', admission_id=_row(authority, name)['admission_id'])
+                               for name in ('a', 'b')))
+        assert len(turn.agent.steers) == 1, turn.agent.steers
+        await _finish(authority, turn)
+
+
+@pytest.mark.asyncio
+async def test_only_pictures_count_against_the_room_for_pictures():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from gateway import session_queued_controls as controls
+    kinds = ['image/png'] * 15 + ['audio/ogg']
+    row = {'generation': 1, 'status': 'started', 'payload': {'attachments_v1': {
+        'media': [{'path': f'/{n}'} for n in range(16)], 'media_types': kinds}}}
+    with patch.object(controls, 'pending_rows', lambda *_: [row]):
+        await controls._room_for(SimpleNamespace(), None, 1, ('p',) * 5)
+        with pytest.raises(controls.AuthorityRefusal):
+            await controls._room_for(SimpleNamespace(), None, 1, ('p',) * 6)

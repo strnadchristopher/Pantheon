@@ -86,6 +86,7 @@ class LiveSession:
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     join_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # a person's send, admitted until joined; outer to mutation_lock
+    steer_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one queued row handed to the turn; inner to join_lock
     # Held by the FIFO claim and by compress across its summarization (which runs outside
     # ``mutation_lock``, so admissions are not parked behind an LLM call): no turn is claimed
     # under a compression that is still preparing its replacement transcript.

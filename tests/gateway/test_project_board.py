@@ -600,7 +600,7 @@ def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
         snapshot = await rpc(env, 'session.resume', session_id=sid, display_projection=True)
         # The notice quotes what the person sent, never the project block their first message was saved with.
         notice, = [row for row in snapshot['display_messages'] if row.get('display_kind') == 'failed_turn']
-        assert 'Hermes restarted before it finished your message "lost"' in notice['text']
+        assert notice['text'].startswith('Hermes restarted before it finished your message,') and '"lost"' in notice['text']
         assert notice['display_metadata'] == {'admission_id': lost.admission_id, 'submission_id': 'lost', 'text': 'lost'}
     run(go(), env)
 

@@ -12,6 +12,7 @@ under the session's ``event_stream.lock`` (the lock the drain clears ``executing
 write ever waits under that lock, which loop-side receipts, attaches and publication take.
 """
 import asyncio
+import contextlib
 import re
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -200,6 +201,21 @@ def _miss(authority, session_id, admission_id):
         missed.append(admission_id)
 
 
+async def _behind_missed(authority, session_id, admission_id):
+    """Whether an earlier message no turn took is still queued; this one then waits behind it."""
+    missed = authority.__dict__.setdefault('missed_turn', {})
+    if not (waiting := tuple(missed.get(session_id, ()))):
+        return False
+    rows = await asyncio.to_thread(lambda: [authority_persistence(authority).admissions.get(admission_id=key) for key in waiting])
+    queued = {row.admission_id for row in rows if row is not None and row.status == 'queued'}
+    missed[session_id] = [key for key in missed.get(session_id, ()) if key in queued or key not in waiting]
+    if not missed[session_id]:
+        del missed[session_id]
+        return False
+    _miss(authority, session_id, admission_id)
+    return True
+
+
 async def _room_for(authority, ref, generation, images):
     """Refuse pictures that would take the running turn past what one request may hold: nothing later removes them."""
     if not images:
@@ -207,8 +223,8 @@ async def _room_for(authority, ref, generation, images):
     from agent.image_eviction_policy import OUTBOUND_IMAGE_LIMIT
     from gateway.session_ingress_media import wire_attachments
     rows = await asyncio.to_thread(pending_rows, authority, ref)
-    held = sum(len(wire_attachments(row['payload'])) for row in rows
-               if row['generation'] == generation and row['status'] != 'queued')
+    held = sum(str(item['mime']).startswith('image/') for row in rows
+               if row['generation'] == generation and row['status'] != 'queued' for item in wire_attachments(row['payload']))
     if held + len(images) > OUTBOUND_IMAGE_LIMIT:
         raise AuthorityRefusal('steer_unavailable', field='admission_id', detail='the running turn holds too many pictures')
 
@@ -243,11 +259,13 @@ def steer_when_adopted(connection, ref, admission_id, generation, *, person):
             while building():
                 await asyncio.sleep(0.1)
             while ids:
+                key, by_person = ids[0]
                 try:
-                    await steer_own(connection, ref, ids[0][0], generation, person=ids[0][1])
+                    if not (by_person and await _behind_missed(authority, session_id, key)):
+                        await steer_own(connection, ref, key, generation, person=by_person)
                 except AuthorityRefusal:
-                    if ids[0][1]:
-                        _miss(authority, session_id, ids[0][0])
+                    if by_person:
+                        _miss(authority, session_id, key)
                 ids.pop(0)
         finally:
             waiting.pop((session_id, generation), None)
@@ -277,14 +295,8 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
     One the turn cannot take stays queued and runs next, and so does every later one until it has started."""
     authority = connection.authority
     handle = authority._handle(ref) if status == 'queued' else None
-    missed = authority.__dict__.setdefault('missed_turn', {})
-    if person and handle is not None and (waiting := tuple(missed.get(ref.session_id, ()))):
-        rows = await asyncio.to_thread(lambda: [authority_persistence(authority).admissions.get(admission_id=key) for key in waiting])
-        queued = {row.admission_id for row in rows if row is not None and row.status == 'queued'}
-        missed[ref.session_id] = [key for key in missed[ref.session_id] if key in queued or key not in waiting]
-        if missed[ref.session_id]:
-            _miss(authority, ref.session_id, admission_id)
-            return False
+    if person and handle is not None and await _behind_missed(authority, ref.session_id, admission_id):
+        return False
     if handle is not None and handle.execution_state == 'running' and generation in (None, handle.execution_generation):
         running = handle.execution_generation
         if (ref.session_id, running) in authority.__dict__.get('steers_awaiting_agent', {}):
@@ -327,7 +339,14 @@ def sent_status(row):
 
 
 async def steer_queued(connection, ref, params, *, own=False, person=True, only=None):
-    """``prompt.steer_queued``: hand a queued row to the running turn (*only*: that generation, or it stays queued)."""
+    """``prompt.steer_queued``: hand a queued row to the running turn (*only*: that generation, or it stays queued).
+    One at a time per chat, so two never both take the turn's last room for pictures."""
+    live = connection.authority.sessions.get(ref.session_id)
+    async with live.steer_lock if live is not None else contextlib.nullcontext():
+        return await _steer_queued(connection, ref, params, own=own, person=person, only=only)
+
+
+async def _steer_queued(connection, ref, params, *, own, person, only):
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)

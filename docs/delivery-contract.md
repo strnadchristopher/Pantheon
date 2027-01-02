@@ -45,7 +45,11 @@ The reply keeps the existing fields (`status: "queued"`, `text`, `execution_gene
   names the joined turn; a message that went back to the queue has none until it runs.
 - `prompt.submit` joins the running turn the same way, so a client does not have to name one. Its receipt then
   reads `started`. `queued: true` still waits for its own turn.
-- Pictures join with their text. Audio and video make the whole message the next turn.
+- Pictures join with their text, up to 20 in one turn; a message that would pass that is the next turn. Audio
+  and video make the whole message the next turn.
+- A main-chat message joins a running Conclave turn too, and from there the turn belongs to the main chat. Every
+  client is told by a pending row with `audience: "main"` and `steering: true`. A Conclave message never joins a
+  main-chat turn.
 - A person's message that misses the turn runs before queued automation, in the order sent.
 - A person's message moves the turn's running terminal command to the background. The command keeps running,
   and its exit code and output are delivered when it ends.
