@@ -119,7 +119,7 @@ def _stopped_wake(live, row):
     never run. None for anything else, and for a summary worded for a coordinator's chat."""
     from gateway.session_queue_hold import automatic
     payload = row['payload']
-    if live is None or row['request_id'] not in live.held_requests or not automatic(payload):
+    if live is None or not automatic(payload) or row['request_id'] not in live.held_requests:
         return None
     descriptor = payload.get('local_automation_v1')
     if descriptor is not None:
