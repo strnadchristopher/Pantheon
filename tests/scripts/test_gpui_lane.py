@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -227,7 +229,9 @@ case " $SSH_ANSWERS " in *" $1 "*) echo "0.50 8";; *) exit 255;; esac
 """
 
 
-def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: str,
+                        scheduler: str = "", script: str = "lane",
+                        **extra: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run `lane <command>` with `ssh` and `rsync` replaced, so no machine is contacted; return
     the run and the machines it asked, in order."""
     fakes = tmp_path / "fakes"
@@ -240,9 +244,21 @@ def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: s
     asked.write_text("", encoding="utf-8")
     env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"),
                PATH=f"{fakes}{os.pathsep}{os.environ['PATH']}", SSH_ASKED=str(asked), SSH_ANSWERS=answers)
-    env.pop("LANE_HOST", None)
-    run = subprocess.run(["bash", str(SCRIPTS / "lane"), command], env=env, capture_output=True, text=True,
-                         timeout=30, check=False)
+    machines = tmp_path / "build-hosts"
+    machines.write_text("archie linux-x86_64\nideapad linux-x86_64\n", encoding="utf-8")
+    env["LANE_BUILD_HOSTS"] = str(machines)
+    for name in ("LANE_HOST", "LANE_PICKER", "LANE_WAIT"):
+        env.pop(name, None)
+    # The active release the lane asks for a place: a Python that gives the scripted answer.
+    runtime = tmp_path / "runtime"
+    python = runtime / "releases" / ("a" * 40) / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True, exist_ok=True)
+    (runtime / "active").write_text("a" * 40, encoding="utf-8")
+    python.write_text(f'#!/bin/sh\necho "$@" >>"{tmp_path}/scheduler-asked"\n{scheduler}\n', encoding="utf-8")
+    python.chmod(0o755)
+    env.update(PANTHEON_RUNTIME_ROOT=str(runtime), XDG_CONFIG_HOME=str(tmp_path / "config"))
+    run = subprocess.run(["bash", str(SCRIPTS / script), command], env={**env, **extra}, capture_output=True,
+                         text=True, timeout=30, check=False)
     return run, asked.read_text(encoding="utf-8").split()
 
 
@@ -268,3 +284,154 @@ def test_lane_hosts_asks_every_machine_whatever_the_last_run_found(checkout: Pat
     assert hosts.returncode == 0, hosts.stderr
     assert "ideapad" in asked and "ideapad" in hosts.stdout and "picked:" in hosts.stdout
 
+
+def test_the_scheduler_picks_the_machine_and_no_other_is_asked(checkout: Path, tmp_path: Path):
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie ideapad",
+                                     'echo "waiting archie: 10 of 10 agents"; echo "placed haiku ideapad"')
+    assert run.returncode == 0, run.stderr
+    assert set(asked) == {"ideapad"}
+    assert "10 of 10 agents" in run.stderr
+    assert "gamescope" not in (tmp_path / "scheduler-asked").read_text(encoding="utf-8")
+
+
+def test_a_journey_asks_for_a_machine_that_can_run_one(checkout: Path, tmp_path: Path):
+    _lane_with_machines(checkout, tmp_path, "accept", "archie", 'echo "placed archie archie"')
+    assert "--feature gamescope" in (tmp_path / "scheduler-asked").read_text(encoding="utf-8")
+
+
+def test_no_machine_now_stops_the_lane_and_says_why(checkout: Path, tmp_path: Path):
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", 'echo "none archie: The user is on this computer"')
+    assert run.returncode == 2 and "The user is on this computer" in run.stderr
+    assert asked == [], "a closed machine is not used behind the scheduler's back"
+
+
+def test_the_place_is_held_until_the_lane_ends(checkout: Path, tmp_path: Path):
+    holder = f'''echo "placed archie archie"; lane=$PPID
+while kill -0 $lane 2>/dev/null; do sleep 0.1; done; echo free >"{tmp_path}/released"'''
+    run, _ = _lane_with_machines(checkout, tmp_path, "check", "archie", holder)
+    assert run.returncode == 0, run.stderr
+    end = time.monotonic() + 10
+    while not (tmp_path / "released").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert (tmp_path / "released").exists()
+
+
+def test_the_lane_picks_for_itself_when_the_scheduler_sees_no_machine(checkout: Path, tmp_path: Path):
+    for scheduler in ("echo unseen", "exit 1"):
+        run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", scheduler)
+        assert run.returncode == 0 and "archie" in asked, run.stderr
+
+
+def _old_lane(home: Path) -> Path:
+    old = home / ".cache" / "gpui-mvp" / "lanes" / "old"
+    old.mkdir(parents=True)
+    os.utime(old, (1, 1))
+    return old
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_old_lanes_are_cleared_only_on_a_listed_machine(checkout: Path, tmp_path: Path, listed: bool):
+    """The scheduler may pick a machine where nothing may be deleted. Its half of the lane runs for real here."""
+    home, fakes, machines = tmp_path / "home", tmp_path / "bin", tmp_path / "machines"
+    old = _old_lane(home)
+    fakes.mkdir()
+    (fakes / "ssh").write_text(f'''#!/usr/bin/env bash
+while [ "$1" != bash ]; do shift; done
+case "$*" in *__prepare*) HOME="{home}" exec "$@" ;; esac
+''', encoding="utf-8")
+    (fakes / "rsync").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for fake in fakes.iterdir():
+        fake.chmod(0o755)
+    machines.write_text("haiku linux-x86_64\n" if listed else "archie linux-x86_64\n", encoding="utf-8")
+    env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"), LANE_HOST="haiku",
+               LANE_BUILD_HOSTS=str(machines), PATH=f"{fakes}{os.pathsep}{os.environ['PATH']}")
+    run = subprocess.run(["bash", str(SCRIPTS / "lane"), "check"], env=env, capture_output=True, text=True,
+                         timeout=30, check=False)
+    assert run.returncode == 0, run.stderr
+    assert (home / ".cache" / "gpui-mvp" / "lanes" / checkout.name / "src").is_dir()
+    assert old.exists() is not listed
+
+
+def test_haiku_is_not_a_listed_build_host():
+    listed = (SCRIPTS / "build-hosts").read_text(encoding="utf-8").splitlines()
+    assert not [line for line in listed if line.startswith(("haiku ", "ideapad "))]
+
+
+@pytest.fixture
+def queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The scheduler's own queue file, in a home of this test's."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.delenv("COMPUTE_JOB", raising=False)
+    store = import_module("plugins.compute-scheduler.store")
+    with store.opened() as db:
+        db.execute("UPDATE hosts SET hours='always'")
+        db.commit()
+        yield store, db
+
+
+def _say(queue, available: bool) -> None:
+    store, db = queue
+    store.set_override(db, "archie", time.time(), available=available, until=None, who="t", words="t")
+    db.commit()
+
+
+@pytest.mark.parametrize("way", [{}, {"LANE_PICKER": "load"}, {"LANE_HOST": "archie"}, {"script": "archie.sh"}])
+def test_no_way_in_contacts_a_closed_machine(checkout: Path, tmp_path: Path, queue, way: dict[str, str]):
+    _say(queue, available=False)
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", **way)
+    assert run.returncode == 2 and "archie: closed to agents" in run.stderr, run.stderr
+    assert "archie" not in asked
+
+
+@pytest.mark.parametrize("way", [{}, {"LANE_HOST": "archie"}, {"script": "archie.sh"}])
+def test_no_way_in_contacts_a_reserved_machine(checkout: Path, tmp_path: Path, queue, way: dict[str, str]):
+    _, db = queue
+    now = time.time()
+    import_module("plugins.compute-scheduler.reservations").add(
+        db, "archie", now, start=now, until=now + 3600, who="Gwen", why="a benchmark")
+    db.commit()
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie", **way)
+    assert run.returncode == 2 and "reserved by Gwen" in run.stderr, run.stderr
+    assert "archie" not in asked
+
+
+def test_an_open_machine_is_used_beside_a_closed_one(checkout: Path, tmp_path: Path, queue):
+    _say(queue, available=False)
+    run, asked = _lane_with_machines(checkout, tmp_path, "check", "archie ideapad")
+    assert run.returncode == 0, run.stderr
+    assert set(asked) == {"ideapad"}
+
+
+def _host_open(**extra: str) -> tuple[int, str]:
+    run = subprocess.run([sys.executable, str(SCRIPTS / "host-open"), "archie"], env={**os.environ, **extra},
+                         capture_output=True, text=True, timeout=30, check=False)
+    return run.returncode, run.stdout + run.stderr
+
+
+def test_the_users_word_outranks_the_weekly_hours(queue):
+    _, db = queue
+    other_day = time.strftime("%a", time.localtime(time.time() - 3 * 86400))
+    db.execute("UPDATE hosts SET hours=? WHERE name='archie'", (f"{other_day} 02:00-03:00",))
+    db.commit()
+    assert _host_open()[0] == 1
+    _say(queue, available=True)
+    assert _host_open() == (0, "")
+
+
+def test_a_queue_file_from_before_overrides_still_answers(queue):
+    _, db = queue
+    for table in ("overrides", "pauses", "placements"):
+        db.execute(f"DROP TABLE {table}")
+    db.commit()
+    assert _host_open() == (0, "")
+
+
+def test_an_exclusive_job_keeps_other_lanes_out_but_not_its_own(queue):
+    store, db = queue
+    job = store.add(db, title="benchmark", host="archie", command="true", resources="[]", exclusive=1, seconds=60,
+                    fallback="wait", state="running")
+    db.commit()
+    job = job if isinstance(job, str) else job["id"]
+    code, why = _host_open()
+    assert code == 1 and "to itself" in why
+    assert _host_open(COMPUTE_JOB=job) == (0, "")

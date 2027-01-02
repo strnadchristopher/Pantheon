@@ -323,6 +323,10 @@ impl Workspace {
                 self.open_results(cx);
                 return;
             }
+            Page::Fleet => {
+                self.open_fleet(cx);
+                return;
+            }
             Page::Library => unreachable!(),
             Page::Machines => return,
         };
@@ -646,6 +650,7 @@ impl Workspace {
             Page::Routines => self.routines_panel(width, palette, cx),
             Page::Artifacts => self.artifacts_panel(width, palette, cx),
             Page::Results => self.results_panel(width, palette, cx),
+            Page::Fleet => self.fleet_panel(width, palette, cx),
             Page::Library | Page::Machines => unreachable!(),
         };
         column()

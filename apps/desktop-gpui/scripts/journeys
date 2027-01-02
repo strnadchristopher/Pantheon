@@ -76,6 +76,8 @@ src/error_log.rs logic
 src/file_actions_ui.rs PARITY_CHAT_FILES_ONLY=1
 src/file_preview_ui.rs PARITY_CHAT_FILES_ONLY=1
 src/file_viewer.rs PARITY_CHAT_FILES_ONLY=1
+src/fleet.rs logic
+src/fleet_ui.rs PARITY_PAGES_ONLY=1
 src/frame_stats.rs logic
 src/frontend_switch.rs logic
 src/gateway.rs logic
@@ -94,6 +96,7 @@ src/local_attach.rs logic
 src/local_runtime.rs logic
 src/machines.rs logic
 src/machines_ui.rs full
+src/main_chat.rs logic
 src/main.rs full
 src/management_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/markdown.rs logic
@@ -118,7 +121,7 @@ src/native_update_tests.rs logic
 src/next_prompt.rs logic
 src/notices_ui.rs PARITY_NOTIFICATIONS_ONLY=1
 src/notifications.rs logic
-src/older_messages.rs PARITY_HOME_ONLY=1
+src/older_messages.rs PARITY_HOME_ONLY=1,PARITY_PAGED_CHATS_ONLY=1
 src/optimistic_send.rs logic
 src/oracle_attention.rs logic
 src/oracle_attention_state.rs PARITY_ORACLE_ATTENTION_ONLY=1
@@ -188,7 +191,7 @@ src/settings_projects.rs PARITY_R5_ONLY=1
 src/settings_ui.rs PARITY_ERROR_TRAY_ONLY=settings
 src/shell_state.rs logic
 src/shell_widgets.rs full
-src/sidebar_groups.rs PARITY_SIDEBAR_GROUPS_ONLY=1
+src/sidebar_groups.rs PARITY_SIDEBAR_GROUPS_ONLY=1,PARITY_SIDEBAR_GOALS_ONLY=1
 src/sidebar_motion.rs logic
 src/sidebar_search.rs PARITY_REVIVE_ONLY=1
 src/sidebar_ui.rs full
@@ -309,6 +312,7 @@ src/project_board_motion.rs PARITY_CARD_REFS_ONLY=1,PARITY_PROJECT_BOARD_ONLY=1,
 src/workspace_active_chats.rs PARITY_ACTIVE_CHATS_ONLY=1
 scripts/active_chats_* PARITY_ACTIVE_CHATS_ONLY=1
 scripts/sidebar_groups_* PARITY_SIDEBAR_GROUPS_ONLY=1
+scripts/sidebar_goals_* PARITY_SIDEBAR_GOALS_ONLY=1
 assets/icons/pantheon/split.svg PARITY_SIDEBAR_GROUPS_ONLY=1
 scripts/r5_acceptance.py PARITY_R5_ONLY=1
 src/workspace_turn_retry.rs PARITY_TURN_RETRY_ONLY=1
@@ -327,3 +331,4 @@ scripts/routines_fixture.py PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 scripts/session_ref_acceptance.py PARITY_SESSION_REF=1
 scripts/voice_fixture.py PARITY_PRAXIS_VOICE=1,PARITY_VOICEUX_ONLY=1
 scripts/scrollbar_acceptance.py PARITY_SCROLLBAR_ONLY=1
+scripts/paged_chats_acceptance.py PARITY_PAGED_CHATS_ONLY=1

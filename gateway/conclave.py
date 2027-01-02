@@ -8,7 +8,10 @@ so no row is rewritten or moved, and a row from before Conclave existed is place
 A turn has the audience of the row that opened it. When it is not clear who a row is for it stays in ``main``:
 an answer the person never sees is worse than a line too many.
 """
+import re
+
 from gateway.agent_identity import main_agent_name, stored_manager_name
+from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
 from gateway.session_display import AGENT_MESSAGE, HIDDEN
 from persistence.core.errors import AuthorityRefusal
 
@@ -16,6 +19,15 @@ CAPABILITY = 'conclave-v1'
 MAIN, CONCLAVE = 'main', 'conclave'
 INPUT = 'audience_v1'
 _AGENT_INPUT = 'agent_message_v1'
+# The gateway's own notices about agents' messages (one it holds, one it could not deliver), which wake the main
+# agent. The producer names their admission; the header opens their stored row, and clients place old rows by it.
+NOTICE_PRODUCER = 'agent-messages'
+NOTICE_HEADER = '[Agent messages. This is from the gateway, not the user.'
+# A compaction restates an unfinished request without its display fields: only its opening still names an agent,
+# as stored (``session_agent_message.submission_text``) or as the model read it (``_NOTE`` there), or the notice above.
+_AGENT_WORDS = re.compile(r'From [^\n]+, another project agent:\n\n'
+                          r'|\[Message from [^\n]+ \(@session:[^\s)]+\)\. It is not from the user:'
+                          '|' + re.escape(NOTICE_HEADER))
 
 
 def admit_audience(params):
@@ -27,9 +39,17 @@ def admit_audience(params):
     return {INPUT: CONCLAVE} if audience == CONCLAVE else {}
 
 
+def agent_notice(payload):
+    """Whether the gateway's own notice about agents' messages opened this turn."""
+    from gateway.session_completion_notes import _producer
+    descriptor = payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+    return _producer(descriptor.get('identity')) == NOTICE_PRODUCER
+
+
 def audience_of(payload):
     """The view an admitted input and its turn belong to."""
-    return CONCLAVE if payload.get(INPUT) == CONCLAVE or payload.get(_AGENT_INPUT) else MAIN
+    return (CONCLAVE if payload.get(INPUT) == CONCLAVE or payload.get(_AGENT_INPUT) or agent_notice(payload)
+            else MAIN)
 
 
 def turn_display(payload):
@@ -87,13 +107,18 @@ def opens(row):
     """The audience of the turn stored *row* opens, None when it opens none."""
     if row.get('role') != 'user':
         return None
-    from session_rules.turns import is_compaction_summary_message, is_compression_continuation_marker
-    if is_compaction_summary_message(row) or is_compression_continuation_marker(row):
-        return None
+    from session_rules.turns import is_compaction_summary_message, project_compaction_message_for_display
+    shown = project_compaction_message_for_display(row)
+    if shown is None:
+        return None  # a bare handoff or continuation marker: the turn goes on
+    if is_compaction_summary_message(row) and _AGENT_WORDS.match(str(shown.get('content') or '')):
+        return CONCLAVE
     metadata, kind = _metadata(row), row.get('display_kind')
     if metadata.get('audience') in (MAIN, CONCLAVE):
         return metadata['audience']
     if metadata.get(AGENT_MESSAGE):
+        return CONCLAVE
+    if kind == INTERNAL_NOTIFICATION_DISPLAY_KIND and str(row.get('content') or '').startswith(NOTICE_HEADER):
         return CONCLAVE
     if kind == HIDDEN and not (metadata.get('submission_id') or metadata.get('home_completion')):
         return None  # scaffolding inside a turn (a liveness check)

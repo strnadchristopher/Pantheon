@@ -24,6 +24,7 @@ from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_shared_home import _local, _resume, _viewer, synthetic_owner
+from tests.gateway.thread_routing_fixtures import seed_thread_subscription
 from tests.waiting import async_wait_until
 from tools.registry import registry
 from tools.schemas import get_tool_definitions
@@ -83,6 +84,7 @@ async def test_home_dispatch_session_link_resolves_and_opens_while_queued(tmp_pa
 
     try:
         parent = (await _resume(viewer))['session_id']
+        seed_thread_subscription(authority.persistence.scope.profile_dir, monkeypatch)
 
         def schedule_home(self, ref):
             if ref.session_id == parent:
@@ -93,6 +95,7 @@ async def test_home_dispatch_session_link_resolves_and_opens_while_queued(tmp_pa
         async def model(event):
             launch = await asyncio.to_thread(_tool, authority, runner, event,
                                              dict(title='Merge 12 PRs', brief='Process the sample queue.'))
+            assert 'session_ref' in launch, launch
             reply = f"I started a session to merge all 12 PRs: {launch['session_ref']}"
             seed_messages(authority.persistence, parent, {'role': 'assistant', 'content': reply})
             return reply
@@ -160,6 +163,7 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             pid = projects_db.create_project(db, name='Release packaging', primary_path=str(home / 'packaging'),
                                              instructions='Keep fixture artifacts local.')
         parent = (await _resume(viewer))['session_id']
+        seed_thread_subscription(authority.persistence.scope.profile_dir, monkeypatch)
         brief = 'Verify packaging using the sample only. Keep changes within the project.'
 
         async def model(event):
@@ -219,6 +223,7 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             await release.wait()
             if not fails:
                 authority.adopt_agent(sid, authority.executing[sid], task_agent)
+                await async_wait_until(lambda: getattr(task_agent, '_pending_steer', None), what='the correction reaches the agent')
                 messages = [{'role': 'tool', 'content': 'The sample is ready.'}]
                 apply_pending_steer_to_tool_results(task_agent, messages, 1)
                 assert messages[-1]['role'] == 'user' and messages[-1]['display_kind'] == 'steer'
@@ -274,8 +279,8 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             await rpc(viewer, 'prompt.submit', session_id=parent, input_id='steer', text=steer_text)
             await async_wait_until(lambda: corrections, what='Home steers the active assignment')
             assert corrections[0]['status'] == 'queued'
-            assert corrections[0]['execution_generation'] == admission.generation
-            assert len(store.admissions.list(session_id=sid, pending_only=False)) == 1
+            # Its own durable row, which the running turn takes once it has an agent.
+            assert [row.status for row in store.admissions.list(session_id=sid, pending_only=False)] == ['started', 'queued']
 
         phases = ['started', 'finished']
         if fails:

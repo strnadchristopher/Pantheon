@@ -12,10 +12,12 @@ from pathlib import Path
 from gateway import asks
 from gateway.agent_identity import agent_name, agent_note, assign_agent
 from gateway.ask_reading import UNWORDED, closing_ask
+from gateway.project_board_leftovers import leftovers
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
 from gateway.session_restart_resume import dropped, input_seq, is_waiting, marker
+from gateway.session_subscriptions import ThreadRoutingClass
 from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
@@ -39,27 +41,45 @@ def database(authority):
 
 
 async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
-                           model=None):
+                           model=None, brief=None, routing_class: ThreadRoutingClass | None = None):
     """Create a native task chat without attaching the caller as a viewer. Its agent gets a name to be reached by."""
-    from gateway.session_local import commit_local_session, stage_local_session
+    from gateway.session_assist import record_thread_route
+    from gateway.session_local import _authorize_local_create, commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
-    from gateway.session_subscriptions import task_model_params, warm_desktop_route
+    from gateway.session_subscriptions import agent_thread_creation, task_model_params, warm_desktop_route, warm_thread_route
+    from persistence.authority.bindings import local_session_id
 
     params = dict(source='gui', request_id=request_id)
+    # Recognize older agent callers too. The manual board RPC is not an agent transport.
+    delegated = brief is not None or actor.transport_id in {'project_manager', 'home-dispatch'}
     if model:
-        params.update(await asyncio.to_thread(task_model_params, authority, model))
+        params.update(await asyncio.to_thread(task_model_params, authority, model, delegated=delegated))
     if project is not None:
         params['project_id'] = project.id
         if project.primary_path:
             params.update(cwd=project.primary_path, cwd_explicit=True)
-    await asyncio.to_thread(warm_desktop_route, params)
-    staged = stage_local_session(authority, actor, params, client_local=client_local,
-                                 desktop_local=desktop_local, project_chat=True)
+    if not delegated:
+        await asyncio.to_thread(warm_desktop_route, params)
+        staged = stage_local_session(authority, actor, params, client_local=client_local,
+                                     desktop_local=desktop_local, project_chat=True)
+    else:
+        _authorize_local_create(authority, actor, params)
+        authority._require_admission_open()
+        if isinstance(request_id, str) and 0 < len(request_id) <= 256:
+            sid = local_session_id(authority.profile_id, actor.subject, request_id)
+            if authority_persistence(authority).sessions.get(sid) is None:
+                await asyncio.to_thread(warm_thread_route)
+        # No await in the scope; exact retries bypass selection in stage_local_session.
+        with agent_thread_creation(brief or '', routing_class):
+            staged = stage_local_session(authority, actor, params, client_local=client_local,
+                                         desktop_local=desktop_local, project_chat=True)
     if isinstance(staged, dict):
         await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
                                                epoch=authority.epoch, receipt=staged))
         staged = restore_local_session(authority, staged['session_id'])
+    if delegated:
+        await tracked_write(authority, partial(record_thread_route, authority, staged.session_id))
     await tracked_write(authority, partial(assign_agent, authority, staged.session_id))
     return staged
 
@@ -70,9 +90,11 @@ def named_card(authority, card, *, agent=True):
     if agent and card['session_id'] and (name := agent_name(authority, card['session_id'])):
         card = dict(card, agent_name=name)
     if card['session_id'] and card['status'] != 'todo':
-        title = authority_persistence(authority).sessions.get_title(card['session_id'])
+        store = authority_persistence(authority).sessions
+        title = store.get_title(card['session_id'])
         if title and title.strip():
-            card = dict(card, title=title)
+            source = store.get_title_source(card['session_id'])
+            card = dict(card, title=title, title_source=source.value if source else None)
     if card['session_id'] and card['status'] == 'running':
         try:
             activity = latest_action(authority, card['session_id'])
@@ -284,6 +306,15 @@ def complete_from_agent(authority, sid):
         raise ValueError(f'This task still has an open ask ({ask["id"]}): {ask["message"] or ask["text"]} '
                          'If it was answered or done, call settle with that id and what you checked, then complete. '
                          'If not, end your turn; the answer arrives as its own turn.')
+    with database(authority) as db:
+        card = db.execute("SELECT project_id FROM project_cards WHERE session_id=? AND status!='todo'",
+                          (sid,)).fetchone()
+        base_branch = board.settings(db, card['project_id'])['base_branch'] if card else None
+    if card and (left := leftovers(store, sid, base_branch)):
+        raise ValueError('This task still has work that would be left behind: ' + '; '.join(left) + '. '
+                         'Commit, push and merge it, or park it with a reason: '
+                         'git config branch.<name>.parked "<reason>" (a detached worktree needs a branch '
+                         'first). Then complete again.')
     with database(authority) as db, write_txn(db):
         row = db.execute("SELECT * FROM project_cards WHERE session_id=? AND status!='todo'", (sid,)).fetchone()
         if row is None:
@@ -527,6 +558,8 @@ def _held(store, row, sid, seq, found, why, *, old):
     """The projection of a turn that ended needing something: Needs You once its ask reached the person,
     In Progress while an agent holds it, None when it is settled. An *old* turn raises nothing new."""
     ask = asks.open_for(store, sid)
+    if ask and not asks.climbs(ask):
+        ask = None  # only that the work is not called complete (``_still_going``): a real ask takes its place
     # A turn that stated its ask through the tool is not read for a second one, even once that is settled.
     if ask is None and found and not old and not asks.raised_since(store, sid, seq):
         kind, text, said, worded = found
@@ -559,13 +592,43 @@ def _broke(store, sid, admission, summary, reply):
     return None
 
 
+_UNSAID = ('It ended a turn without calling its work complete. If its last words are the finished result, settle this '
+           'ask: that marks its card done. If not, message it to go on and leave this ask open.')
+
+
+def _instructed(store, sid, seq):
+    """The turn that last told *sid* what to do, up to *seq*: a person's or its manager's words, not a wake."""
+    return max((a.seq for a in store.admissions.list(session_id=sid, pending_only=False)
+                if a.seq <= seq and 'text' in a.payload and a.outcome != 'cancelled' and not _machinery(a)), default=seq)
+
+
+def _still_going(authority, row, link, seq, summary):
+    """The projection of work a clean turn did not end, None when it did: background work will wake it, or
+    a manager handed it out and its agent has not called it complete. The manager is told of that once per
+    instruction, however many turns end so, and it goes no higher by itself: an idle card costs nothing."""
+    sid = row['session_id']
+    if will_wake(authority, sid):
+        return dict(status='running', detail=None)
+    if link or not row['id'].startswith(board.ASSIGNED_CARD):
+        return None
+    store = authority_persistence(authority)
+    ask = asks.open_for(store, sid) or asks.create(
+        store, session_id=sid, seq=_instructed(store, sid, seq), project_id=row['project_id'], kind='task',
+        text=_UNSAID, why=f'Its last words: {summary or "none"}', worded=False, level='manager', climbs=False)
+    if ask['state'] != 'open' and ask['reason'] != asks.REPLACED:
+        return None  # its manager read the result and settled it
+    return dict(status='running', detail='Not marked complete. ' + (summary or ''))
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
     Needs You takes a parked prompt, a missed approval, or an ask that climbed to the person
     (``gateway.asks``). A turn that ended on a question, or broke, asks the thread's Project Manager
     first and stays In Progress meanwhile, as does a session that is running or that background work
-    will wake (``will_wake``). Any other finished turn is Done, unless its pull request says otherwise."""
+    will wake (``will_wake``). So does work a manager handed out whose agent has not called it complete:
+    a progress report is a finished turn too. Any other finished turn is Done, unless its pull request
+    says otherwise."""
     sid = row['session_id']
     store = authority_persistence(authority)
     if sid is None or row['status'] in {'triage', 'todo'}:
@@ -636,8 +699,8 @@ def session_projection(authority, row, link=None):
         held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
         return dict(held, **cleared)
-    if successful and not finished and will_wake(authority, sid):
-        return dict(status='running', detail=None, **cleared)
+    if successful and not finished and (going := _still_going(authority, row, link, admission.seq, summary)):
+        return dict(going, **cleared)
     return dict(status='done', detail=summary, **cleared)  # an open pull request decides (``_project_pr``)
 
 

@@ -206,9 +206,10 @@ def _message(prompt: str) -> str:
 
 
 def helper(route, model, config, messages, max_tokens):
-    """Router and enhancer answers. ``helper.json`` can force ``route``/``enhance`` answers, a ``delay`` or ``fail``."""
-    from agent import prompt_enhancer
-    kind = "enhance" if messages[0]["content"] == prompt_enhancer.SYSTEM_PROMPT else "route"
+    """Router and enhancer answers, and no guess at the next message. ``helper.json`` can force ``route``/``enhance`` answers, a ``delay`` or ``fail``."""
+    from agent import next_prompt, prompt_enhancer
+    kinds = {prompt_enhancer.SYSTEM_PROMPT: "enhance", next_prompt.SYSTEM_PROMPT: "suggest"}
+    kind = kinds.get(messages[0]["content"], "route")
     prompt = messages[-1]["content"]
     text = _message(prompt)
     record("helper-calls.jsonl", {"kind": kind, "route": route, "model": model, "message": text})
@@ -220,6 +221,8 @@ def helper(route, model, config, messages, max_tokens):
         time.sleep(delay)
     if settings.get("fail"):
         raise RuntimeError("fake helper is down")
+    if kind == "suggest":
+        return "NONE"
     if kind == "route":
         if "route" in settings:
             return json.dumps(settings["route"])
@@ -321,6 +324,52 @@ def stall_boards() -> None:
     app.add_middleware(Boards)
 
 
+def agent_notices() -> None:
+    """``agent-notice.json`` holds the words of one notice; the gateway wakes the main agent with it, once."""
+    from gateway import session_agent_message
+    start = session_agent_message.start
+
+    async def watch(authority):
+        while True:
+            await asyncio.sleep(0.2)
+            if (text := control("agent-notice.json", None)) and await session_agent_message._wake_main(
+                    authority, text, "held:synthetic"):
+                return
+
+    def started(authority):
+        start(authority)
+        authority._synthetic_notices = asyncio.create_task(watch(authority), name="synthetic-notices")
+
+    session_agent_message.start = started
+
+
+def home_notes() -> None:
+    """``home-notes.json`` holds the main chat's task and project lines, as the gateway's own senders admit them, once."""
+    from gateway import session_agent_message, session_home
+    start = session_agent_message.start
+
+    async def watch(authority):
+        while not (notes := control("home-notes.json", None)):
+            await asyncio.sleep(0.2)
+        for index, note in enumerate(notes):
+            if "kind" in note:
+                await session_home.admit_project_note(authority, f"synthetic-note-{index}", note)
+            else:
+                await session_home.admit_attention(authority, {"execution_id": f"synthetic-task-{index}"},
+                                                   f"{note['title']} — {note['recap']}", task=note)
+
+    def started(authority):
+        start(authority)
+        authority._synthetic_home_notes = asyncio.create_task(watch(authority), name="synthetic-home-notes")
+
+    session_agent_message.start = started
+
+
+def install_fleet() -> None:
+    import real_pair_fleet
+    real_pair_fleet.install(control)
+
+
 def write_home(port: int) -> None:
     import yaml
     from hermes_cli import fork_subscriptions as subscriptions
@@ -362,6 +411,9 @@ def main() -> int:
     install_fakes(port)
     hold_turn_store()
     stall_boards()
+    agent_notices()
+    home_notes()
+    install_fleet()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
     ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))

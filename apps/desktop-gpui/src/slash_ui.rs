@@ -498,12 +498,16 @@ pub(super) fn skill_invocation<'a>(
     text: &'a str,
     known: &std::collections::BTreeSet<String>,
 ) -> Option<(&'a str, &'a str)> {
-    let text = text.trim();
-    let rest = text.strip_prefix('/')?;
-    let (name, arg) = rest
-        .split_once(char::is_whitespace)
-        .map_or((rest, ""), |(name, arg)| (name, arg.trim()));
-    known.contains(&name.to_lowercase()).then_some((name, arg))
+    invocation(text).filter(|(name, _)| known.contains(&name.to_lowercase()))
+}
+
+/// `/name args`, whatever the name is.
+fn invocation(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim().strip_prefix('/')?;
+    Some(
+        rest.split_once(char::is_whitespace)
+            .map_or((rest, ""), |(name, arg)| (name, arg.trim())),
+    )
 }
 
 impl Workspace {
@@ -988,11 +992,15 @@ impl Workspace {
         typed: bool,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
-        let (name, arg) = skill_invocation(text, &self.known_skills)?;
-        let session_id = self
-            .tabs
-            .iter()
-            .find(|tile| tile.key == key)?
+        let tile = self.tabs.iter().find(|tile| tile.key == key)?;
+        // The slash list may not be loaded yet after a restart; this one was a skill when sent.
+        let waited = tile.sending_held_skill();
+        let (name, arg) = if waited {
+            invocation(text)?
+        } else {
+            skill_invocation(text, &self.known_skills)?
+        };
+        let session_id = tile
             .session
             .as_ref()
             .map(|snapshot| snapshot.session_id.clone());
@@ -1014,7 +1022,7 @@ impl Workspace {
                 send.phase = hermes_desktop_gpui::optimistic_send::Phase::Sending;
             }
             tile.draft.update(cx, |editor, cx| {
-                if editor.text == text && !editor.is_composing() {
+                if !waited && editor.text == text && !editor.is_composing() {
                     editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
@@ -1040,7 +1048,7 @@ impl Workspace {
         };
         let draft = tile.draft.clone();
         let text = draft.read(cx).text.clone();
-        if draft.read(cx).is_composing() || !tile.images.is_empty() {
+        if draft.read(cx).is_composing() || tile.own_images().next().is_some() {
             return false;
         }
         let Some((name, arg)) = command_invocation(&text, &self.known_commands, &self.known_skills)

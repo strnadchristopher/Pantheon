@@ -6890,7 +6890,7 @@
           },
           "command": {
             "default": "",
-            "maxLength": 160,
+            "maxLength": 4000,
             "title": "Command",
             "type": "string"
           },
@@ -6980,7 +6980,7 @@
             "type": "string"
           },
           "label": {
-            "maxLength": 120,
+            "maxLength": 200,
             "title": "Label",
             "type": "string"
           }
@@ -7414,7 +7414,7 @@
             "title": "Project Id"
           },
           "line": {
-            "maxLength": 240,
+            "maxLength": 4000,
             "title": "Line",
             "type": "string"
           },
@@ -7467,6 +7467,19 @@
           "dismissible": {
             "title": "Dismissible",
             "type": "boolean"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
           },
           "waiting_on": {
             "anyOf": [
@@ -37831,6 +37844,36 @@
             "title": "Title",
             "type": "string"
           },
+          "title_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "derived",
+                  "llm",
+                  "agent",
+                  "user"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title Source"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
+          },
           "agent_name": {
             "anyOf": [
               {
@@ -52245,6 +52288,68 @@
         "title": "SteerStatus",
         "type": "string"
       },
+      "StoredReasoningParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "subagent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Id"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "row_id"
+        ],
+        "title": "StoredReasoningParams",
+        "type": "object"
+      },
+      "StoredReasoningResult": {
+        "additionalProperties": false,
+        "properties": {
+          "row_id": {
+            "title": "Row Id",
+            "type": "integer"
+          },
+          "reasoning": {
+            "title": "Reasoning",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_id",
+          "reasoning"
+        ],
+        "title": "StoredReasoningResult",
+        "type": "object"
+      },
       "StoredTranscriptParams": {
         "additionalProperties": false,
         "properties": {
@@ -52322,6 +52427,19 @@
             ],
             "default": null,
             "title": "View"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "const": "omit",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning"
           }
         },
         "required": [
@@ -52642,6 +52760,18 @@
             ],
             "default": null,
             "title": "Truncated"
+          },
+          "has_reasoning": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Has Reasoning"
           }
         },
         "required": [
@@ -60584,6 +60714,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionReadResult"
+        }
+      }
+    },
+    {
+      "name": "session.reasoning",
+      "summary": "The readable reasoning of one `session.transcript` row (`row_id`), for a page read with `reasoning: 'omit'` (with that page's `subagent_id`). Never attaches the caller. Refusals: invalid_params, not_found (no such displayed row in this conversation or child), permission_denied, profile_mismatch.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/StoredReasoningParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/StoredReasoningResult"
         }
       }
     },

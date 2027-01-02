@@ -12,6 +12,9 @@ use unicode_segmentation::UnicodeSegmentation;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+/// The text of a message that is only files.
+pub const ATTACHED_ONLY: &str = "[User attached files]";
+
 /// The shortest text worth saving, in visible characters. One or two are a stray key or a
 /// started word, quicker to retype than to find again; three is the shortest real prompt ("fix").
 pub const MIN_DRAFT_CHARS: usize = 3;
@@ -66,34 +69,58 @@ impl TileDraft {
     }
 
     /// Files that were still uploading died with the window: their messages go back to the composer
-    /// instead of being sent without them. Whether there were any.
-    pub fn reclaim_unuploaded(&mut self) -> bool {
-        let (lost, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.outbox)
-            .into_iter()
-            .partition(|entry| !entry.files.is_empty());
-        self.outbox = kept;
-        let found = !lost.is_empty();
-        for (view, draft) in [
-            (crate::conclave::View::Main, &mut self.text),
-            (crate::conclave::View::Conclave, &mut self.conclave_text),
+    /// instead of being sent without them, and so does everything written after them in that view,
+    /// which would otherwise overtake. `None` when nothing was lost.
+    pub fn reclaim_unuploaded(&mut self) -> Option<Reclaimed> {
+        use crate::conclave::View;
+        if self.outbox.iter().all(|entry| entry.files.is_empty()) {
+            return None;
+        }
+        let mut reclaimed = Reclaimed::default();
+        for (view, draft, attachments) in [
+            (View::Main, &mut self.text, &mut reclaimed.main),
+            (
+                View::Conclave,
+                &mut self.conclave_text,
+                &mut reclaimed.conclave,
+            ),
         ] {
-            let mut texts: Vec<_> = lost
-                .iter()
-                .filter(|entry| entry.audience == view)
-                .map(|entry| entry.text.as_str())
-                .collect();
+            let mut lost = false;
+            let mut texts = Vec::new();
+            self.outbox.retain_mut(|entry| {
+                // A message only the person sends overtakes nothing, so it stays with its own files.
+                let stays = entry.kept.is_some() && entry.files.is_empty();
+                if entry.audience != view || stays {
+                    return true;
+                }
+                lost |= !entry.files.is_empty();
+                if lost {
+                    attachments.append(&mut entry.attachments);
+                    if entry.text != ATTACHED_ONLY {
+                        texts.push(std::mem::take(&mut entry.text));
+                    }
+                }
+                !lost
+            });
             if !draft.is_empty() {
-                texts.push(draft);
+                texts.push(std::mem::take(draft));
             }
             *draft = texts.join("\n\n");
         }
-        found
+        Some(reclaimed)
     }
 
     /// Shown under Drafts in the sidebar.
     pub fn listed(&self) -> bool {
         !self.board && self.worth_saving()
     }
+}
+
+/// Uploaded files of the messages that went back to each composer.
+#[derive(Debug, Default, PartialEq)]
+pub struct Reclaimed {
+    pub main: Vec<crate::wire::Attachment>,
+    pub conclave: Vec<crate::wire::Attachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +154,9 @@ pub struct OutboxPrompt {
     /// Only the person sends it. These stay behind the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Kept>,
+    /// A `/skill` when it was sent: expanded on delivery, whatever the slash list knows by then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skill: bool,
 }
 
 /// Add `entry` to what still sends by itself.
@@ -603,18 +633,43 @@ mod tests {
             settled: false,
             tried: false,
             kept: None,
+            skill: false,
             delivery: OutboxDelivery::Queued,
+        };
+        let image = crate::wire::Attachment {
+            path: "/uploads/later.png".into(),
+            mime: "image/png".into(),
         };
         let mut draft = TileDraft {
             text: "next".into(),
-            outbox: vec![entry("with file", vec![1]), entry("plain", Vec::new())],
+            outbox: vec![
+                entry("before", Vec::new()),
+                entry(ATTACHED_ONLY, vec![1]),
+                entry("with file", vec![2]),
+                OutboxPrompt {
+                    attachments: vec![image.clone()],
+                    ..entry("after", Vec::new())
+                },
+                OutboxPrompt {
+                    audience: crate::conclave::View::Conclave,
+                    ..entry("other view", Vec::new())
+                },
+                OutboxPrompt {
+                    kept: Some(Kept::Spent),
+                    ..entry("not sent", Vec::new())
+                },
+            ],
             ..TileDraft::default()
         };
-        assert!(draft.reclaim_unuploaded());
-        assert_eq!(draft.text, "with file\n\nnext");
-        assert_eq!(draft.outbox, [entry("plain", Vec::new())]);
-        assert!(!draft.reclaim_unuploaded());
-        assert_eq!(draft.text, "with file\n\nnext");
+        let reclaimed = draft.reclaim_unuploaded().expect("files were lost");
+        assert_eq!(reclaimed.main, [image]);
+        assert!(reclaimed.conclave.is_empty());
+        // Nothing written after the lost file goes ahead of it; what was before it still leaves.
+        assert_eq!(draft.text, "with file\n\nafter\n\nnext");
+        let left: Vec<_> = draft.outbox.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(left, ["before", "other view", "not sent"]);
+        assert_eq!(draft.reclaim_unuploaded(), None);
+        assert_eq!(draft.text, "with file\n\nafter\n\nnext");
     }
 
     #[test]
@@ -639,6 +694,7 @@ mod tests {
             settled: false,
             tried: false,
             kept: None,
+            skill: false,
             delivery: OutboxDelivery::Queued,
         };
         let ids = |outbox: &[OutboxPrompt]| -> Vec<(String, bool)> {
@@ -687,6 +743,7 @@ mod tests {
             settled: false,
             tried: false,
             kept: None,
+            skill: false,
             delivery: OutboxDelivery::Queued,
         };
         let waiting = vec![
@@ -741,6 +798,7 @@ mod tests {
             settled: false,
             tried: false,
             kept: None,
+            skill: true,
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),

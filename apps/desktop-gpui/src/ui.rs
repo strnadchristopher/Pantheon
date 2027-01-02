@@ -38,7 +38,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::oracle_attention::{GroupKey, chat_group};
-use hermes_desktop_gpui::sidebar_groups;
+use hermes_desktop_gpui::sidebar_groups::{self, GoalState};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::ui_settings::SessionGrouping;
@@ -865,13 +865,16 @@ impl Workspace {
         let open = self.open_chats();
         let board_supported = self.board_shown();
         let placed = self.chat_groups();
+        let shown_of = |session: &SessionRow| {
+            placed
+                .get(&crate::workspace::shell_state::session_id(session))
+                .or_else(|| placed.get(&session.session_id))
+        };
+        let goal_of = |session: &SessionRow| shown_of(session)?.row.goal.as_deref();
         let status_of = |session: &SessionRow| {
             let sid = crate::workspace::shell_state::session_id(session);
             chat_group(
-                placed
-                    .get(&sid)
-                    .or_else(|| placed.get(&session.session_id))
-                    .copied(),
+                shown_of(session).map(|shown| shown.group),
                 self.waiting.contains_key(&sid),
                 self.row_activity(session) != ActivityState::Idle,
             )
@@ -902,13 +905,44 @@ impl Workspace {
                     || on_screen
                         == Some(crate::workspace::shell_state::session_id(session).as_str())
             })
-            .map(|session| (session, self.row_view(session), status_of(session)))
+            .map(|session| {
+                let mut view = self.row_view(session);
+                let status = status_of(session);
+                // The feed's words count only while it agrees about where the chat is.
+                match shown_of(session).filter(|shown| shown.group == status) {
+                    Some(shown) => view.line = Some(shown.row.quiet_line().to_owned()),
+                    None if status == GroupKey::Running => view.line = Some("Working".to_owned()),
+                    None => {}
+                }
+                (session, view, status)
+            })
             .collect();
+        let line_kind = |session: &SessionRow, status: GroupKey| {
+            shown_of(session)
+                .filter(|shown| shown.group == status)
+                .map_or("", |shown| shown.row.line_kind.as_str())
+        };
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
         let section = |view: &crate::workspace::pantheon_state::RowView, status: GroupKey| {
             let project = view.project.as_ref().map(|project| project.id.as_str());
             sidebar_groups::section(status, project, by_project)
         };
+        let goal_section = |session: &SessionRow,
+                            view: &crate::workspace::pantheon_state::RowView,
+                            status: GroupKey| {
+            let project = view.project.as_ref().map(|project| project.id.as_str());
+            sidebar_groups::goal_section(status, project, goal_of(session), by_project)
+                .filter(|_| !history)
+        };
+        // Each goal heading's one state and count, both over the chats that sit under it.
+        let mut goals = std::collections::HashMap::<String, (GoalState, usize)>::new();
+        for (session, view, status) in &ordered {
+            if let Some(key) = goal_section(session, view, *status) {
+                let state = GoalState::of(line_kind(session, *status));
+                let goal = goals.entry(key).or_insert((state, 0));
+                *goal = (goal.0.max(state), goal.1 + 1);
+            }
+        }
         if !history {
             let order = {
                 let chats: Vec<_> = ordered
@@ -916,8 +950,15 @@ impl Workspace {
                     .map(|(session, view, status)| sidebar_groups::Chat {
                         status: *status,
                         project: view.project.as_ref().map(|project| project.id.as_str()),
+                        goal: goal_of(session),
                         pinned: view.pinned,
-                        last_active: session.last_active_at,
+                        // A row acted on moves before the gateway says when it did.
+                        entered: shown_of(session)
+                            .filter(|shown| {
+                                shown.group == *status && shown.row.state == status.id()
+                            })
+                            .map(|shown| shown.row.since)
+                            .or(session.last_active_at),
                     })
                     .collect();
                 sidebar_groups::order(&chats, by_project)
@@ -927,8 +968,10 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|index| unplaced[index].take())
                 .collect();
-            let shown = ordered.iter().filter(|(_, view, status)| {
+            let shown = ordered.iter().filter(|(session, view, status)| {
                 !self.ui_settings.section_collapsed(&section(view, *status))
+                    && !goal_section(session, view, *status)
+                        .is_some_and(|goal| self.ui_settings.section_collapsed(&goal))
             });
             self.observe_row_motion(shown.map(|(session, view, status)| {
                 (
@@ -937,7 +980,6 @@ impl Workspace {
                     view.title.clone(),
                 )
             }));
-            rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
             ordered.sort_by_key(|(_, view, _)| !view.pinned);
@@ -957,7 +999,9 @@ impl Workspace {
         }
         let mut group = String::new();
         let mut folded = false;
+        let mut under: Option<String> = None;
         for (session, mut view, of) in ordered {
+            let goal = goal_section(session, &view, of);
             if !history {
                 let key = section(&view, of);
                 let label = match &view.project {
@@ -989,6 +1033,21 @@ impl Workspace {
                 if folded {
                     continue;
                 }
+                if goal != under {
+                    under = goal.clone();
+                    if let (Some(key), Some(name)) = (&goal, goal_of(session)) {
+                        let (state, count) =
+                            goals.get(key).copied().unwrap_or((GoalState::Working, 1));
+                        let heading = self.goal_heading(key, name, state, count, palette, cx);
+                        rows.push(self.moving_row(key, heading));
+                    }
+                }
+                if goal
+                    .as_deref()
+                    .is_some_and(|goal| self.ui_settings.section_collapsed(goal))
+                {
+                    continue;
+                }
                 if by_project {
                     // The heading already names it.
                     view.project = None;
@@ -998,7 +1057,14 @@ impl Workspace {
                 .resolved_id
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
-            let state = self.row_activity(session);
+            // The dot says what the line under it says.
+            let state = match (of, line_kind(session, of), self.row_activity(session)) {
+                (GroupKey::Running, "stalled", _) => ActivityState::Stalled,
+                (GroupKey::Running, "status", ActivityState::Working) => {
+                    ActivityState::WaitingOnBackground
+                }
+                (_, _, state) => state,
+            };
             let waiting = self
                 .waiting
                 .get(&sid)
@@ -1079,6 +1145,15 @@ impl Workspace {
             rows.push(if history {
                 item
             } else {
+                let item = match goal {
+                    Some(_) => div()
+                        .w_full()
+                        .flex_none()
+                        .pl(px(14.))
+                        .child(item)
+                        .into_any_element(),
+                    None => item,
+                };
                 self.moving_row(&id, item)
             });
         }
@@ -1691,6 +1766,7 @@ impl Workspace {
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
                 Some(Overlay::Page(Page::Artifacts)) => self.artifacts_loaded(),
                 Some(Overlay::Page(Page::Results)) => self.results_loaded(),
+                Some(Overlay::Page(Page::Fleet)) => self.fleet_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
@@ -2773,21 +2849,114 @@ fn render_stream_message(
     let last_text = blocks
         .iter()
         .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule));
+    let parts = blocks.iter().enumerate().map(|(ix, block)| {
+        let board = native.remove(&ix);
+        let part = ReplyPart::of(block, board.is_some());
+        let block = board.unwrap_or_else(|| {
+            render_md_block(
+                block,
+                palette,
+                probe,
+                highlighting,
+                if last_text == Some(ix) { fade } else { &[] },
+                text_binding(selection, ix, palette),
+            )
+        });
+        (part, block)
+    });
+    match palette.reply {
+        Some(fill) => reply_bubbles(parts.collect(), fill, probe),
+        None => column()
+            .w_full()
+            .gap(px(10.))
+            .children(parts.map(|(_, block)| block)),
+    }
+}
+
+/// The agent's words in bubbles: short text is hugged, code, tables and lists take the whole width.
+/// Boards, pictures and files are surfaces of their own, so they stand between bubbles at full width.
+fn reply_bubbles(parts: Vec<(ReplyPart, Div)>, fill: Hsla, probe: Option<&probe::Probe>) -> Div {
+    let mut segments: Vec<(ReplyPart, Vec<Div>)> = Vec::new();
+    for (part, block) in parts {
+        match segments.last_mut() {
+            Some((held, blocks)) if part != ReplyPart::Bare && *held != ReplyPart::Bare => {
+                if part == ReplyPart::Wide {
+                    *held = part;
+                }
+                blocks.push(block);
+            }
+            _ => segments.push((part, vec![block])),
+        }
+    }
     column()
         .w_full()
-        .gap(px(10.))
-        .children(blocks.iter().enumerate().map(|(ix, block)| {
-            native.remove(&ix).unwrap_or_else(|| {
-                render_md_block(
-                    block,
-                    palette,
-                    probe,
-                    highlighting,
-                    if last_text == Some(ix) { fade } else { &[] },
-                    text_binding(selection, ix, palette),
-                )
-            })
+        .gap(px(8.))
+        .children(segments.into_iter().map(|(part, blocks)| {
+            let body = column().min_w_0().max_w_full().gap(px(10.));
+            if part == ReplyPart::Bare {
+                return row().w_full().child(body.w_full().children(blocks));
+            }
+            row().w_full().justify_start().child(
+                body.when(part == ReplyPart::Wide, |body| body.w_full())
+                    .relative()
+                    .px(px(BUBBLE_PAD_X))
+                    .py(px(BUBBLE_PAD_Y))
+                    .child(transcript_edge::surface(
+                        fill,
+                        gpui::transparent_black(),
+                        bubble_corners(false),
+                    ))
+                    .children(probe.map(|p| p.region("chat-reply-bubble", None)))
+                    .children(blocks),
+            )
         }))
+}
+
+/// The two lines under a finished reply: how long it took, and its actions.
+pub(crate) const DURATION_ROW: f32 = 26.;
+pub(crate) const ACTIONS_ROW: f32 = 28.;
+
+const BUBBLE_RADIUS: f32 = 18.;
+/// The bottom corner on the sender's side.
+const BUBBLE_TAIL: f32 = 6.;
+const BUBBLE_PAD_X: f32 = 14.;
+const BUBBLE_PAD_Y: f32 = 10.;
+/// The least room left of one of the person's messages, and the widest one gets: a readable line.
+const BUBBLE_GUTTER: f32 = 48.;
+const BUBBLE_MAX: f32 = 680.;
+
+fn bubble_corners(mine: bool) -> gpui::Corners<gpui::Pixels> {
+    let mut corners = gpui::Corners::all(px(BUBBLE_RADIUS));
+    if mine {
+        corners.bottom_right = px(BUBBLE_TAIL);
+    } else {
+        corners.bottom_left = px(BUBBLE_TAIL);
+    }
+    corners
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplyPart {
+    Text,
+    Wide,
+    Bare,
+}
+
+impl ReplyPart {
+    /// `mounted`: the block is a plugin's board, not its text.
+    fn of(block: &crate::markdown::MdBlock, mounted: bool) -> Self {
+        use crate::markdown::MdBlock;
+        match block {
+            _ if mounted => Self::Bare,
+            MdBlock::Image { .. } | MdBlock::Media { .. } => Self::Bare,
+            MdBlock::Code { .. }
+            | MdBlock::TableRow { .. }
+            | MdBlock::Item { .. }
+            | MdBlock::Quote(_)
+            | MdBlock::Rule => Self::Wide,
+            _ => Self::Text,
+        }
+    }
 }
 
 pub(crate) fn render_message(
@@ -2797,7 +2966,7 @@ pub(crate) fn render_message(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
-    mut native: std::collections::BTreeMap<usize, Div>,
+    native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
     let text = if cached_blocks.is_some() {
         String::new()
@@ -2821,8 +2990,15 @@ pub(crate) fn render_message(
                 return div();
             }
             let reactions = reaction_chips(message, palette, probe);
+            let chat = palette.reply.is_some();
+            let corners = if chat {
+                bubble_corners(true)
+            } else {
+                gpui::Corners::all(px(6.))
+            };
             let bubble = row()
                 .justify_end()
+                .when(chat, |line| line.pl(px(BUBBLE_GUTTER)))
                 // The same whether or not a turn is running: a turn starting must not move the transcript.
                 .pt(px(if palette.classic {
                     1.
@@ -2843,16 +3019,18 @@ pub(crate) fn render_message(
                                 .border_1()
                                 .border_color(palette.line)
                         })
-                        .px(px(10.))
-                        .py(px(6.))
+                        .when(chat, |bubble| {
+                            bubble.max_w(crate::theme::scaled(BUBBLE_MAX))
+                        })
+                        .px(px(if chat { BUBBLE_PAD_X } else { 10. }))
+                        .py(px(if chat { BUBBLE_PAD_Y } else { 6. }))
                         .gap(px(10.))
                         .relative()
                         .child(transcript_edge::surface(
                             palette.bubble,
                             gpui::transparent_black(),
-                            6.,
+                            corners,
                         ))
-                        .rounded(px(6.))
                         .text_size(crate::theme::scaled(landing::CHAT_TEXT))
                         .line_height(crate::theme::scaled(landing::CHAT_LINE))
                         .when_some(
@@ -2906,21 +3084,8 @@ pub(crate) fn render_message(
             if blocks.is_empty() {
                 return div();
             }
-            let body = column()
-                .w_full()
-                .gap(px(10.))
-                .children(blocks.iter().enumerate().map(|(ix, block)| {
-                    native.remove(&ix).unwrap_or_else(|| {
-                        render_md_block(
-                            block,
-                            palette,
-                            probe,
-                            highlighting,
-                            &[],
-                            text_binding(selection, ix, palette),
-                        )
-                    })
-                }));
+            let body =
+                render_stream_message(blocks, &[], palette, probe, highlighting, selection, native);
             column()
                 .w_full()
                 .child(body)
@@ -2934,7 +3099,7 @@ pub(crate) fn render_message(
                             .relative()
                             .children(probe.map(|probe| probe.region("turn-duration", None)))
                             // The footer centers the timer next to 14 px action icons with 6 px block padding.
-                            .h(px(26.))
+                            .h(px(DURATION_ROW))
                             .px(px(2.))
                             .text_size(crate::theme::scaled(12.))
                             .line_height(crate::theme::scaled(20.))

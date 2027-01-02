@@ -6,6 +6,7 @@ Only processes without an ``env_ref`` (local and host-recovered ones) fall back 
 ``task_id``. ``owner_task_id`` is the raw spawning id, not an environment identity.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -23,6 +24,20 @@ class ProcessEnvScopeMixin:
         """Whether a still-running process lives in the environment cached under ``key`` as
         ``env``. Tearing that environment down would kill or orphan it."""
         return self._any_running(lambda s: _in_env(s, key, env))
+
+    def running_where_env(self, matches: Callable[[Any], bool]) -> list:
+        """Running processes whose spawning environment satisfies *matches*."""
+        with self._lock:
+            return [s for s in self._running.values() if s.env_ref is not None and not s.exited and matches(s.env_ref)]
+
+    def settle_left_behind(self, session: Any, note: str) -> None:
+        """Its environment works somewhere else from now on: *note* ends its output, and nobody polls or signals
+        its pid there, where the number belongs to another process."""
+        with session._lock:
+            if session.exited:
+                return
+            session._append_locked(note)
+        self._finish_exited(session, -1, reason="lost", source="machine_left")
 
     def settle_env_closed(self, env: Any) -> int:
         """Settle every running process polled through ``env`` as lost, once ``env`` is closed.

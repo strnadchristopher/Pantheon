@@ -237,7 +237,9 @@ impl Tile {
         let generation = self.generation;
         if let Some(state) = self.conclave.as_mut().filter(|s| s.enabled) {
             state.turn.start(&event.payload);
-            state.turn_generation = Some(generation);
+            // A turn nobody announced waits for its stored rows, which say whether it shows here.
+            state.turn_generation =
+                (!hermes_desktop_gpui::main_chat::unannounced(event)).then_some(generation);
         }
     }
 
@@ -253,7 +255,11 @@ impl Tile {
         }
     }
 
-    pub(super) fn project_home_messages(&self, rows: &mut Vec<Message>) {
+    /// Leaves in `rows` what the shown view holds; the main chat's answer says what the page left out.
+    pub(super) fn project_home_messages(
+        &mut self,
+        rows: &mut Vec<Message>,
+    ) -> Option<hermes_desktop_gpui::main_chat::Page> {
         if let Some(state) = self.conclave.as_ref().filter(|s| s.enabled) {
             for row in rows.iter_mut() {
                 if row.role == "assistant"
@@ -273,18 +279,21 @@ impl Tile {
             }
         }
         match self.transcript_view() {
-            Some(View::Conclave) => rows.retain_mut(|row| {
-                row.audience = View::of(row);
-                View::of(row) == View::Conclave
-                    && (row.role != "tool"
-                        || conclave::has_sent(&row.display_metadata)
-                        || !row.recipients.is_empty())
-            }),
+            Some(View::Conclave) => {
+                rows.retain_mut(|row| {
+                    row.audience = View::of(row);
+                    View::of(row) == View::Conclave
+                        && (row.role != "tool"
+                            || conclave::has_sent(&row.display_metadata)
+                            || !row.recipients.is_empty())
+                });
+                None
+            }
             view => {
                 if let Some(view) = view {
                     rows.retain(|row| View::of(row) == view);
                 }
-                hermes_desktop_gpui::transcript::quiet_home(rows);
+                Some(self.main_chat.filter(rows))
             }
         }
     }
@@ -358,6 +367,9 @@ impl Tile {
 
     /// Without the files of held messages, which are not part of the one being sent.
     pub(super) fn composer_images(&self, view: View) -> Vec<&PastedImage> {
+        if self.sending_held_skill() {
+            return Vec::new();
+        }
         let images = match &self.conclave {
             Some(state) if state.enabled && state.view != view => &state.images,
             _ => &self.images,
@@ -366,6 +378,19 @@ impl Tile {
             .iter()
             .filter(|image| !self.held_files().any(|id| id == image.id))
             .collect()
+    }
+
+    /// The files just restored belong to the Conclave composer, which is not the one on screen.
+    pub(super) fn park_conclave_images(&mut self, cx: &mut Context<Workspace>) {
+        let images = std::mem::take(&mut self.images);
+        self.home_views(cx).images = images;
+    }
+
+    /// The message being sent waited in the outbox, so nothing on the composer is part of it.
+    pub(super) fn sending_held_skill(&self) -> bool {
+        self.optimistic
+            .as_ref()
+            .is_some_and(|send| send.held_skill && send.visible())
     }
 
     pub(super) fn submit_view(&self) -> View {
@@ -393,6 +418,30 @@ impl Tile {
     pub(super) fn push_turn_message(&mut self, mut row: Message) {
         self.tag_turn_row(&mut row);
         self.push_view_message(row.audience, row);
+    }
+
+    /// The notice that started this turn, unless it is one the main agent's chat leaves out.
+    pub(super) fn push_turn_notice(&mut self, event: &Event, home: bool) {
+        let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") else {
+            return;
+        };
+        let mut notice = Message::plain(
+            "system",
+            event
+                .text("text")
+                .or_else(|| event.text("display_text"))
+                .unwrap_or("")
+                .to_owned(),
+        );
+        notice.display_kind = Some(kind.into());
+        notice.display_metadata = serde_json::json!({"display_text": event.text("display_text")});
+        if hermes_desktop_gpui::transcript::is_machine_notice(&notice)
+            && !(home
+                && self.turn_view().is_main()
+                && hermes_desktop_gpui::main_chat::is_notice(&notice))
+        {
+            self.push_turn_message(notice);
+        }
     }
 
     pub(super) fn shows_submission(&self) -> bool {

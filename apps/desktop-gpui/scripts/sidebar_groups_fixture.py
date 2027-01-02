@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import time
 from pathlib import Path
 
 # Newest first: title, project, agent, latest line.
@@ -61,4 +62,66 @@ class SidebarGroupsLane:
 
 
 def sidebar_groups_enabled():
-    return os.environ.get("PARITY_SIDEBAR_GROUPS_ONLY") == "1"
+    return os.environ.get("PARITY_SIDEBAR_GROUPS_ONLY") == "1" or sidebar_goals_enabled()
+
+
+def sidebar_goals_enabled():
+    return os.environ.get("PARITY_SIDEBAR_GOALS_ONLY") == "1"
+
+
+# The goals lane (`PARITY_SIDEBAR_GOALS_ONLY=1`): id, title, project, agent, state, goal, line, its kind,
+# seconds in that state, and the tool command a chat's newest line shows.
+GOAL_ROWS = (
+    ("goal-tiles", "Offline map tiles", "p_trail", "Juniper", "running", "Coast walk release",
+     "Running scripts/tiles --region north", "action", 5400, "terminal: scripts/tiles --region north --zoom 14"),
+    ("goal-photos", "Summit photos", "p_trail", "Wren", "running", "Coast walk release",
+     "Waiting on background work", "status", 3000, "terminal: python3 resize.py photos/*.jpg"),
+    ("goal-store", "Store listing", "p_trail", "Finch", "needs_you", "Coast walk release",
+     "Which cover photo should lead, the cliffs or the lighthouse?", "ask", 600, "read_file: store/listing.md"),
+    ("goal-seeds", "Seed order", "p_garden", "Moss", "running", "Spring planting",
+     "Thinking", "thinking", 4200, "web_search: heirloom tomato seed stock"),
+    ("goal-beds", "Raised bed plan", "p_garden", "Fern", "running", "Spring planting",
+     "Editing beds.svg", "action", 1200, "patch: plans/beds.svg"),
+    ("goal-bread", "Bread timing", None, None, "running", None,
+     "No progress for a while", "stalled", 2400, "execute_code: proof_time(18.5)"),
+    ("goal-hut", "Hut packing list", "p_trail", "Lark", "done", "Coast walk release",
+     "The list is ready: 31 items, 9.4 kg.", "summary", 900, "write_file: hut/packing.md"),
+    ("goal-compost", "Compost ratios", "p_garden", "Moss", "done", None,
+     "Three parts brown to one part green.", "summary", 7200, "read_file: compost.md"),
+)
+
+
+def seed_goals(attention):
+    """The staged rows in both the attention feed and the chat list. The list has them in another order, as if
+    the last ones had just been busy."""
+    lane = attention.fixture.sidebar_groups
+    lane.hidden |= set(attention.fixture.sessions)
+    lane.staged.clear()
+    now = time.time()
+    for index, (sid, title, project, agent, state, goal, line, kind, ago, latest) in enumerate(GOAL_ROWS):
+        attention.add({"key": sid, "session_id": sid, "title": title, "kind": "task", "state": state,
+                       "project_id": project, "line": line, "line_kind": kind, "since": now - ago, "ask": None,
+                       "review": None, "card": None, "agent_name": agent, "goal": goal})
+        attention.fixture.sessions[sid].update(project_id=project, unread=sid == "goal-hut", pinned=False)
+        lane.staged[sid] = {"agent_name": agent, "latest": latest, "last_active_at": now - 60 * (9 - index)}
+
+
+def reload_list(attention):
+    """`active_chats.changed`, which has the client read its chat list again."""
+    attention.write({"jsonrpc": "2.0", "method": "event", "params": {
+        "type": "active_chats.changed", "session_id": "",
+        "payload": {"revision": 1, "sessions": [], "closed": [], "profile_id": "synthetic-profile"}}})
+
+
+def tick_goals(attention):
+    """What the journey asks for: an agent at work, or a thread that finished."""
+    if attention.flag("goals-activity"):
+        attention.rows["goal-beds"]["line"] = "Running tests"
+        attention.fixture.sidebar_groups.staged["goal-beds"]["last_active_at"] = time.time()
+        attention.changed()
+        reload_list(attention)
+    if attention.flag("goals-finish"):
+        attention.rows["goal-tiles"].update(state="done", line="Tiles are saved.", line_kind="summary", since=time.time())
+        attention.fixture.sessions["goal-tiles"]["running"] = False
+        attention.changed()
+        reload_list(attention)

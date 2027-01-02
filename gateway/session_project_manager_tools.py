@@ -9,7 +9,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests
+from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests, thread_reuse
 from gateway.agent_identity import MESSAGING_NOTE, agent_name, main_agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
@@ -20,11 +20,13 @@ from gateway.session_coordinator_tools import (AGENT_TOOL, RECAP_INSTRUCTION, as
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import board_snapshot, get_project, is_project_manager, short_line
 from gateway.session_runtime_workers import tracked_write
+from gateway.session_subscriptions import THREAD_ROUTING_CLASS_DESCRIPTION, ThreadRoutingClass
 from hermes_cli import project_board as board
 from hermes_cli.sqlite_util import write_txn
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
+from session_rules.titles import GOAL_RULE, TITLE_RULE, short_title
 from tui_gateway.contracts.project_board import BoardActParams
 
 _TOOLSET = 'project_manager'
@@ -36,10 +38,10 @@ SEND_REQUEST_PREFIX = 'project-send:'
 _input = ContextVar('project_manager_input', default=None)
 _update = ContextVar('project_manager_update', default=False)
 
-_GUIDANCE = """You coordinate this one project. Answer quick questions in place. Start a thread for each
-independent piece of substantive work. Route follow-ups to the thread already working in that area and
-say which thread received them. Include the exact @session: link for each new or reused thread. Do not
-do the substantive work yourself or poll for progress. Board changes arrive automatically.
+_GUIDANCE = """You coordinate this one project. Answer quick questions in place. Start a new thread for each
+new piece of substantive work, even on a topic an old thread covered. Use project_send only for answers, corrections
+and follow-ups to work still in progress, set its kind, and say which thread received them. Include the exact @session: link for
+each new or reused thread. Do not do the substantive work yourself or poll for progress. Board changes arrive automatically.
 When the user answers a waiting thread's question, use project_send to forward the answer and its context.
 Confirm in a few words or just react. If project_send says the thread has a structured prompt, link the
 thread and ask the user to answer there.
@@ -65,20 +67,24 @@ class ToolInput(BaseModel):
 
 
 class Thread(ToolInput):
-    title: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=80, description=TITLE_RULE)
     brief: str = Field(min_length=1, max_length=24000)
+    goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE)
     model: str | None = Field(default=None, max_length=200, description='Optional model ID or provider:model.')
+    routing_class: ThreadRoutingClass | None = Field(default=None, description=THREAD_ROUTING_CLASS_DESCRIPTION)
 
 
 class Send(ToolInput):
     session_id: str = Field(min_length=1, max_length=160)
     text: str = Field(min_length=1, max_length=24000)
+    kind: thread_reuse.Kind | None = Field(default=None, description=thread_reuse.KIND_HELP)
 
 
 class Board(ToolInput):
-    action: Literal['list', 'add', 'start', 'done', 'reopen', 'shelve', 'dismiss']
+    action: Literal['list', 'add', 'start', 'done', 'reopen', 'shelve', 'dismiss', 'goal', 'rename_goal']
     card: str = Field(default='', max_length=160)
-    title: str = Field(default='', max_length=80)
+    title: str = Field(default='', max_length=80, description=TITLE_RULE)
+    goal: str = Field(default='', max_length=board.GOAL_MAX, description=GOAL_RULE + ' For add and goal; rename_goal renames it on every card that shares it.')
     body: str = Field(default='', max_length=24000)
 
 
@@ -223,7 +229,8 @@ def tool_scope(ctx, owner, policy):
         return
     tools = [
         _tool('project_thread', 'Start independent work in this project and return its session link.', Thread, thread),
-        _tool('project_send', 'Deliver a user answer or follow-up to a thread in this project.', Send, send),
+        _tool('project_send', 'Deliver an answer, correction or follow-up to work in progress in a thread. A finished or '
+              'very long thread is not reused: the text starts a new thread, whose link is returned.', Send, send),
         _tool('project_board', 'Read or update the kanban for this project.', Board, manage_board),
         _tool('project_notes', 'Read or replace this project’s standing notes and preferences.', Notes, manage_notes),
     ]
@@ -247,10 +254,10 @@ async def _authorize(authority, parent, row, generation):
 def _stage_card(authority, actor, pid, cid, sid, request_id, task, turn):
     with sessions.database(authority) as db, write_txn(db):
         db.execute("""INSERT INTO project_cards
-                      (project_id,id,owner,session_id,title,body,status,attempt,created_at,moved_at,request)
-                      VALUES(?,?,?,?,?,?,'triage',?,?,?,?) ON CONFLICT(project_id,id) DO NOTHING""",
-                   (pid, cid, actor.subject, sid, ' '.join(task.title.split()), task.brief,
-                    request_id, board.now(), board.now(), turn))
+                      (project_id,id,owner,session_id,title,body,status,attempt,created_at,moved_at,request,goal)
+                      VALUES(?,?,?,?,?,?,'triage',?,?,?,?,?) ON CONFLICT(project_id,id) DO NOTHING""",
+                   (pid, cid, actor.subject, sid, short_title(task.title), task.brief,
+                    request_id, board.now(), board.now(), turn, board.goal(task.goal)))
         row = board.get(db, pid, cid)
         if row['session_id'] != sid or row['attempt'] != request_id or not rpc._own(actor, row):
             raise AuthorityRefusal('admission_conflict')
@@ -263,26 +270,34 @@ def _started(sid, cid, admission, agent):
 
 
 async def thread(authority, parent, row, generation, task):
+    async with async_owner_scope(authority):
+        pid, actor = await _authorize(authority, parent, row, generation)
+        digest = assignment_digest(row['admission_id'], pid, task.brief)
+        return await start_thread(authority, parent, row, generation, actor, pid, task, digest)
+
+
+async def start_thread(authority, parent, row, generation, actor, pid, task, digest):
+    """Start *task* in its own thread, once per *digest*, for a coordinator's turn the caller has authorized."""
     from gateway.session_assist import _frozen_route, project_block
     from gateway.session_local_title import title_new_session, validate_title
     store = authority_persistence(authority)
     async with async_owner_scope(authority):
-        pid, actor = await _authorize(authority, parent, row, generation)
-        digest = assignment_digest(row['admission_id'], pid, task.brief)
         request_id = THREAD_REQUEST_PREFIX + digest
         sid = local_session_id(authority.profile_id, actor.subject, request_id)
-        cid = 'thread-' + digest
-        title = validate_title(' '.join(task.title.split()))
+        cid = board.ASSIGNED_CARD + digest
+        title = validate_title(short_title(task.title))
         async with rpc._lock(authority, (pid, cid)):
             existing = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                                session_id=sid, request_id=request_id)
             if existing is not None:
                 return _started(sid, cid, existing, await asyncio.to_thread(agent_name, authority, sid))
             project = await asyncio.to_thread(get_project, authority, pid)
-            child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model)
+            child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model,
+                                                    brief=task.brief, routing_class=task.routing_class)
             if not (await asyncio.to_thread(store.sessions.get, sid)).title:
                 available_title = await asyncio.to_thread(store.sessions.next_title_in_lineage, title)
-                await tracked_write(authority, partial(title_new_session, authority, child, available_title))
+                await tracked_write(authority, partial(title_new_session, authority, child, available_title,
+                                                       by_agent=True))
             notes = await asyncio.to_thread(rpc._read, authority, board.project_notes, pid)
             project_data = project.to_dict()
             project_data['instructions'] = project_data['instructions'][:16000]
@@ -326,14 +341,20 @@ async def send(authority, parent, row, generation, request):
     async with async_owner_scope(authority):
         pid, actor = await _authorize(authority, parent, row, generation)
         sid = request.session_id.removeprefix('@session:')
-        request_id = SEND_REQUEST_PREFIX + assignment_digest(row['admission_id'], sid, request.text)
-        return await send_to_thread(authority, parent, row, generation, actor, pid, sid, request.text, request_id)
+        request_id = SEND_REQUEST_PREFIX + await asyncio.to_thread(
+            thread_reuse.digest, authority_persistence(authority), row, sid, request.text)
+        return await send_to_thread(authority, parent, row, generation, actor, pid, sid, request.text, request_id,
+                                    request.kind or '')
 
 
-async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id):
+async def send_to_thread(authority, parent, row, generation, actor, pid, sid, text, request_id, kind='', *, track=None,
+                         start_new=None):
     """Hand a project thread the user's words from a coordinator's own viewer turn, which the caller has
-    authorized: into the running turn, or as the next one."""
-    from gateway.session_busy_controls import correct_running
+    authorized: into the running turn, or as the next one. A thread that is finished or very long
+    (``thread_reuse``) takes no new work: that starts a new thread. For an assignment the caller follows itself,
+    *track* records the words before they are sent (told whether a turn is running) and *start_new* starts the new
+    thread for a card."""
+    from gateway.session_queued_controls import send_or_steer, sent_status
     async with async_owner_scope(authority):
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
         if not card or not rpc._own(actor, card) or sid == parent.session_id:
@@ -348,31 +369,54 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
             existing = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                                session_id=sid, request_id=request_id)
             if existing:
-                return {'session_id': sid, 'status': existing.status}
+                return {'session_id': sid, 'status': sent_status(existing)}
             check_claim(authority, parent, row, generation)
-            join = partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id'])
-            target_generation = authority.executing.get(sid)
-            if target_generation is not None:
-                if authority.sessions[sid].controls.first_waiting(target_generation):
-                    raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
-                try:
-                    result = await correct_running(authority, ref, target_generation, text)
-                except AuthorityRefusal as exc:
-                    if exc.reason != 'stale_generation':
-                        raise
-                else:
-                    if result.get('delivered') is not False:
-                        await tracked_write(authority, join)
-                        return result
-            if current['status'] in {'todo', 'triage'}:
+            to = await asyncio.to_thread(thread_reuse.destination, store, request_id)
+            saved = to is not None
+            if not saved:
+                to = await asyncio.to_thread(thread_reuse.settle, authority, current, kind)
+            running = None if to == thread_reuse.NEW else authority.executing.get(sid)
+            if running is not None and authority.sessions[sid].controls.first_waiting(running):
+                raise AuthorityRefusal('session_busy', detail='Ask the user to answer the prompt inside the thread.')
+            if running is None and to != thread_reuse.NEW and current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
-            await tracked_write(authority, join)  # before the turn: a finished request must not swallow it
-            receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
-                                             resumes_hold=True)
-            if receipt.status in {'queued', 'started'}:
-                await asyncio.to_thread(rpc._read, authority, rpc._change, current,
-                                        dict(status='running', detail=None, completed_by=None, completed_seq=None))
-            return {'session_id': sid, 'status': receipt.status}
+            if not saved:
+                to = await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
+            if to == thread_reuse.OLD:
+                # Before the words: a finished request must not swallow them.
+                await tracked_write(authority, partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id']))
+                if track:
+                    await track(running is not None)
+                status = await send_or_steer(authority, actor, Submission(request_id, ref, {'text': text}, 'queue'), running)
+                if running is None and status in {'queued', 'started'}:
+                    await asyncio.to_thread(rpc._read, authority, rpc._change, current,
+                                            dict(status='running', detail=None, completed_by=None, completed_seq=None))
+                return {'session_id': sid, 'status': status}
+        if start_new:
+            return await start_new(current)
+        return await _follow_up(authority, parent, row, generation, actor, pid, current, text,
+                                request_id.rpartition(':')[2])
+
+
+async def _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, title=''):
+    """Start *text* as new work that links to *card*'s thread, which is left as it is."""
+    # Not validated again: the pointer may carry a brief at the length limit past it.
+    task = Thread.model_construct(title=title or board.title(text.rpartition("on the user's behalf:")[2]),
+                                  goal=card['goal'] or '', brief=f'{text}\n\n{thread_reuse.earlier(card)}', model=None)
+    started = await start_thread(authority, parent, row, generation, actor, pid, task, digest)
+    return {**started, **thread_reuse.moved(card)}
+
+
+async def _reopen_to(authority, card, request_id):
+    """Where a reopened card's next pass runs, decided once; None when the card is not finished."""
+    store = authority_persistence(authority)
+    decided = await asyncio.to_thread(thread_reuse.destination, store, request_id)
+    if decided:
+        return decided
+    if card['status'] != 'done':
+        return None
+    to = await asyncio.to_thread(thread_reuse.verdict, authority, card, 'handoff')
+    return await tracked_write(authority, partial(thread_reuse.decide, store, request_id, to))
 
 
 async def manage_board(authority, parent, row, generation, request):
@@ -383,13 +427,32 @@ async def manage_board(authority, parent, row, generation, request):
             return {'cards': board_snapshot(await rpc._list(caller, pid))}
         if request.action == 'add':
             body = request.body or request.title
-            card = await asyncio.to_thread(rpc._read, authority, partial(board.save, name=request.title),
+            card = await asyncio.to_thread(rpc._read, authority, partial(board.save, name=short_title(request.title),
+                                                                       goal=board.goal(request.goal)),
                                            actor, pid, request.card or uuid.uuid4().hex, None, body)
             return {'card': card}
         card = await asyncio.to_thread(rpc._read, authority, board.get, pid, request.card)
+        if request.action == 'goal':
+            check_claim(authority, parent, row, generation)
+            return {'card': board.card(await tracked_write(authority, partial(
+                rpc._read, authority, rpc._change, card, dict(goal=board.goal(request.goal)))))}
+        if request.action == 'rename_goal':
+            check_claim(authority, parent, row, generation)
+            return {'card': board.card(await tracked_write(authority, partial(
+                rpc._read, authority, board.rename_goal, card, board.goal(request.goal))))}
         action = {'start': 'retry' if card['status'] == 'needs_you' else 'triage',
                   'done': 'complete'}.get(request.action, request.action)
         check_claim(authority, parent, row, generation)
+        # Start and retry resume a card's own unfinished work. Reopening a finished one is new work.
+        if action == 'reopen' and card['session_id'] and rpc._own(actor, card):
+            text = (f'Finished work needs another pass.\n\n{request.body}\n\nThe original task, for reference:\n\n'
+                    f'{card["body"]}')
+            digest = await asyncio.to_thread(thread_reuse.digest, authority_persistence(authority), row, request.card, text)
+            async with rpc._lock(authority, (pid, card['id'])):
+                card = await asyncio.to_thread(rpc._read, authority, board.get, pid, request.card)
+                to = await _reopen_to(authority, card, f'board-reopen:{digest}')
+            if to == thread_reuse.NEW:
+                return await _follow_up(authority, parent, row, generation, actor, pid, card, text, digest, card['title'])
         return await rpc._locked_act(caller, BoardActParams(project_id=pid, id=request.card,
                                                            revision=card['revision'], action=action))
 

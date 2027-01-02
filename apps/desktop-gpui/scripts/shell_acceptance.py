@@ -148,11 +148,11 @@ def set_appearance(window, appearance="Dark", glass=False):
     """Use the shell-owned controls for all lanes' look checks."""
     window.click("sidebar-settings")
     window.state(overlay="appearance")
-    window.click("appearance-" + appearance.lower())
+    click_setting(window, "appearance-" + appearance.lower())
     window.wait(lambda f: f["state"]["shell"]["appearance"] == appearance, "appearance did not update")
     time.sleep(.15)  # A warning row can disappear and move the transparency control.
     if window.read()["state"]["shell"]["transparent"] != glass:
-        window.click("setting-transparent")
+        click_setting(window, "setting-transparent")
     shell_look(window, appearance=appearance, transparent=glass)
     window.ids.key("Escape")
     window.ready()
@@ -405,13 +405,17 @@ def reset_journey_chat(window):
             window.click(button)
         else:
             window.ids.key("w", "Control_L", "Alt_L")
+        return button
 
     window.ready()
     while window.read()["state"]["tabs"] > 1:
         count = window.read()["state"]["tabs"]
         close()
         window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
-    close()
+    closed = close()
+    # A blank chat already reads as reset: wait for its replacement, or the next step
+    # takes the closed tile's button from the old frame.
+    window.wait(lambda frame: closed not in frame["anchors"], "the last journey tile was not replaced")
     window.state(session=None, draft="", fullscreen=None)
 
 
@@ -1030,6 +1034,7 @@ FRESH_CHAT_LANES = {
     "PARITY_CLICK_TO_SOURCE": "click_to_source_acceptance",
     "PARITY_ACTIVE_CHATS_ONLY": "active_chats_acceptance",
     "PARITY_SIDEBAR_GROUPS_ONLY": "sidebar_groups_acceptance",
+    "PARITY_SIDEBAR_GOALS_ONLY": "sidebar_goals_acceptance",
     "PARITY_NOTIFICATIONS_ONLY": "notifications_acceptance",
     "PARITY_TURN_RETRY_ONLY": "turn_retry_acceptance",
     "PARITY_USAGE_HOLD_ONLY": "usage_hold_acceptance",
@@ -1154,6 +1159,7 @@ def turn_activity_focus(window, out, log, mode):
 # Each value is the journey's module and whether the chat is reset first.
 PROJECT_JOURNEYS = {
     "PARITY_SCROLLBAR_ONLY": ("scrollbar_acceptance", True),
+    "PARITY_PAGED_CHATS_ONLY": ("paged_chats_acceptance", True),
     "PARITY_PROJECT_BOARD_ONLY": ("project_board_acceptance", True),
     "PARITY_CARD_REFS_ONLY": ("project_board_acceptance", True),
     "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
@@ -1570,7 +1576,7 @@ def main():
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
                  "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_GENUI_GALLERY_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
-                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_SIDEBAR_GROUPS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_PAGES_ONLY", "PARITY_PAGES_BEFORE", "PARITY_PAGES_PART", "PARITY_TURN_RETRY_ONLY", "PARITY_USAGE_HOLD_ONLY", "PARITY_MEDIA_ONLY", "PARITY_SCROLLBAR_ONLY"):
+                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_SIDEBAR_GROUPS_ONLY", "PARITY_SIDEBAR_GOALS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_PAGES_ONLY", "PARITY_PAGES_BEFORE", "PARITY_PAGES_PART", "PARITY_TURN_RETRY_ONLY", "PARITY_USAGE_HOLD_ONLY", "PARITY_MEDIA_ONLY", "PARITY_SCROLLBAR_ONLY", "PARITY_PAGED_CHATS_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):

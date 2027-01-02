@@ -58,15 +58,15 @@ def _row(result, key):
     return None, None
 
 
-def _clarify(env, sid, generation, prompt_id, choices, *, multi=False):
-    prompt = SimpleNamespace(clarify_id=prompt_id, question='Which icon set should ship?', choices=choices,
+def _clarify(env, sid, generation, prompt_id, choices, *, multi=False, question='Which icon set should ship?'):
+    prompt = SimpleNamespace(clarify_id=prompt_id, question=question, choices=choices,
                              multi_select=multi, event=threading.Event())
     env.authority.sessions[sid].controls.register_clarify(sid, generation, prompt)
     return prompt
 
 
-def _approval(env, sid, generation, route, request_id):
-    entry = _ApprovalEntry({'command': 'rm -rf build', 'description': 'Delete the build folder before packaging',
+def _approval(env, sid, generation, route, request_id, command='rm -rf build'):
+    entry = _ApprovalEntry({'command': command, 'description': 'Delete the build folder before packaging',
                             'request_id': request_id})
     gate._gateway_queues.setdefault(route, []).append(entry)
     env.authority.sessions[sid].controls.register(sid, route, generation, entry.data)
@@ -137,6 +137,111 @@ async def test_attention_groups_every_kind_of_session_by_state_then_project(tmp_
         assert [c['id'] for c in task['ask']['choices']] == ['once', 'deny', 'session', 'always']
         assert [c['label'] for c in task['ask']['choices']][:2] == ['Approve', 'Deny']
         assert task['card']['id'] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_every_group_lists_its_rows_newest_first(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        now = project_board.now()
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db:
+            second = projects_db.create_project(db, name='Atlas')
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+            for status in ('needs_you', 'running', 'done'):
+                for pid, name in ((env.pid, 'sample'), (second, 'atlas')):
+                    # Written out of order; the two ties go by key.
+                    for age, card in ((30, 'tie-b'), (90, 'old'), (30, 'tie-a'), (10, 'new')):
+                        _card(db, env, pid, f'{status}:{name}:{card}', status, detail='Report ready.', at=now - age)
+
+        result = await rpc(env.viewer, 'home.attention')
+        for group in result['groups']:
+            shown = [(project['name'], [row['card']['id'].rsplit(':', 1)[-1] for row in project['rows']])
+                     for project in group['projects']]
+            newest_first = ['new', 'tie-a', 'tie-b', 'old']
+            assert shown == [('Atlas', newest_first), ('Sample project', newest_first)], group['key']
+
+        # Over the cap, an old ask still outlives newer work.
+        monkeypatch.setattr(attention, 'ROWS_MAX', 9)
+        counts = {group['key']: group['count'] for group in (await rpc(env.viewer, 'home.attention'))['groups']}
+        assert counts == {'needs_you': 8, 'running': 1, 'done': 0}
+
+
+@pytest.mark.asyncio
+async def test_a_long_ask_reaches_the_person_whole_beside_every_other_row(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        asking, approving, busy = (_chat(env, name) for name in ('long-ask', 'long-command', 'busy'))
+        for sid in (asking, approving, busy):
+            env.authority.executing[sid] = 1
+        question = 'word ' * 119 + 'ship?'
+        choice = 'c' * 180
+        command = 'echo ' + 'x' * 595
+        assert len(question) == len(command) == 600
+        _clarify(env, asking, 1, 'q-long', [choice, 'No'], question=question)
+        _approval(env, approving, 1, 'route-long', 'a-long', command=command)
+        try:
+            result = await rpc(env.viewer, 'home.attention')
+        finally:
+            gate._gateway_queues.pop('route-long', None)
+        group, row = _row(result, asking)
+        assert group == 'needs_you' and row['line'] == question
+        assert row['ask']['choices'][0]['label'] == choice
+        assert _row(result, approving)[1]['ask']['command'] == command
+        assert _row(result, busy)[0] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_first_seen_times_survive_a_restart_and_are_pruned(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        busy, asking, gone = (_chat(env, name) for name in ('busy', 'asking', 'gone'))
+        clock = SimpleNamespace(now=1_800_000_000.0)
+        monkeypatch.setattr(attention, 'time', SimpleNamespace(time=lambda: clock.now))
+
+        def stored():
+            saved = env.store.state_meta.get('home_attention.since.v1')
+            return {sid for sid, _, _ in json.loads(saved or '[]')}
+
+        async def restart():
+            # A stopping gateway joins its tracked writes.
+            if saving := getattr(env.authority.__dict__.get('_attention_since'), 'saving', None):
+                await saving
+            for name in [name for name in env.authority.__dict__ if name.startswith('_attention_since')]:
+                del env.authority.__dict__[name]
+            env.authority.executing.clear()
+
+        def resume():
+            env.authority.executing.update({busy: 1, asking: 1})
+
+        async def since(*sids):
+            result = await rpc(env.viewer, 'home.attention')
+            return [_row(result, sid)[1]['since'] for sid in sids]
+
+        resume()
+        env.authority.executing[gone] = 1
+        _clarify(env, asking, 1, 'q-1', ['Yes', 'No'])
+        first = clock.now
+        assert await since(busy, asking, gone) == [first] * 3
+        await restart()
+        clock.now += 30
+        # The first read after a restart can come before any turn is back.
+        assert _row(await rpc(env.viewer, 'home.attention'), busy) == (None, None)
+        resume()
+        clock.now += 30
+        assert await since(busy, asking) == [first, first]
+        assert stored() == {busy, asking, gone}
+        # A turn that never came back is forgotten, and starts over if it runs again.
+        clock.now += attention.SINCE_GRACE
+        assert await since(busy, asking) == [first, first]
+        await async_wait_until(lambda: stored() == {busy, asking})
+        env.authority.executing[gone] = 2
+        assert await since(busy, gone) == [first, clock.now]
+        # Once seen, a row that ends is pruned at once, as before.
+        del env.authority.executing[busy]
+        await rpc(env.viewer, 'home.attention')
+        env.authority.executing[busy] = 2
+        clock.now += 1
+        assert await since(busy) == [clock.now]
 
 
 @pytest.mark.asyncio

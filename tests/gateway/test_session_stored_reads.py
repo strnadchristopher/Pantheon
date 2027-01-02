@@ -316,3 +316,31 @@ async def test_an_old_row_is_judged_at_its_tip_whichever_lineage_id_is_asked(tmp
     finally:
         await bob.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_transcript_rows_carry_what_the_user_typed_when_the_prompt_was_rewritten(tmp_path, monkeypatch):
+    from gateway.session_assist import _home
+    from gateway.session_local_recovery import transcript_target
+    from hermes_cli import session_assist_db as assist
+
+    async def handle(event):
+        return 'ok'
+    store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
+    try:
+        target = transcript_target(authority, ref)
+        _append(db, target, 'user', 'Fix the crash, and add a test')
+        _append(db, target, 'assistant', 'done')
+        _append(db, target, 'user', 'sent as typed')
+        assist.record_submission(_home(authority), ref.session_id, 'i1', 'fix the crash',
+                                 'Fix the crash, and add a test', enhanced=True)
+        for order in ('oldest', 'latest'):
+            for extra in ({}, {'reasoning': 'omit'}):
+                reply = await _call(owner, 'session.transcript', session_id=ref.session_id, order=order, **extra)
+                rows = reply['result']['rows']
+                assert [(row['text'], row.get('original_text'), row.get('enhanced')) for row in rows] == [
+                    ('Fix the crash, and add a test', 'fix the crash', True),
+                    ('done', None, None), ('sent as typed', None, None)]
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

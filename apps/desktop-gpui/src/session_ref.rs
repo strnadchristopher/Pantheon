@@ -2,6 +2,8 @@
 //! inserts for a dragged session and `session_search` resolves
 //! (`tools/session_search_tool.py`, `_session_link`). The text is sent as is.
 
+use crate::wire::SessionPage;
+
 pub const PREFIX: &str = "@session:";
 
 fn plain(value: &str) -> bool {
@@ -131,6 +133,35 @@ pub enum Shown {
     Unavailable(String),
 }
 
+pub const UNAVAILABLE: &str = "Session unavailable";
+
+/// What one `session.list` reply says about the chat it was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Settled(Shown),
+    /// Not on this page: the listing goes on from this cursor.
+    More(String),
+    /// No answer: an error, a timeout or an unreadable reply.
+    Failed,
+}
+
+pub fn looked_up(id: &str, reply: Result<SessionPage, String>) -> Lookup {
+    let Ok(page) = reply else {
+        return Lookup::Failed;
+    };
+    match page
+        .sessions
+        .iter()
+        .find(|row| row.session_id == id || row.resolved_id.as_deref() == Some(id))
+    {
+        Some(row) => Lookup::Settled(Shown::Open(row.display_title())),
+        None => page.next_cursor.map_or_else(
+            || Lookup::Settled(Shown::Unavailable(UNAVAILABLE.into())),
+            Lookup::More,
+        ),
+    }
+}
+
 /// Link target of a resolved reference. Kept off [`PREFIX`] so a resolved
 /// line is never resolved again.
 pub const OPEN: &str = "hermes-session:";
@@ -251,6 +282,40 @@ pub fn present<S: Copy + Default + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_listing_without_the_chat_makes_it_unavailable() {
+        let page = |value| Ok(serde_json::from_value::<SessionPage>(value).unwrap());
+        for reason in ["storage unavailable", "Gateway did not answer session.list"] {
+            assert_eq!(looked_up("s1", Err(reason.into())), Lookup::Failed);
+        }
+        let other =
+            serde_json::json!({"session_id": "s2", "title": "Mentions s1", "running": false});
+        assert_eq!(
+            looked_up(
+                "s1",
+                page(serde_json::json!({"sessions": [other], "next_cursor": "c"}))
+            ),
+            Lookup::More("c".into())
+        );
+        assert_eq!(
+            looked_up(
+                "s1",
+                page(serde_json::json!({"sessions": [other], "next_cursor": null}))
+            ),
+            Lookup::Settled(Shown::Unavailable(UNAVAILABLE.into()))
+        );
+        assert_eq!(
+            looked_up(
+                "s1",
+                page(
+                    serde_json::json!({"sessions": [other, {"session_id": "s1", "title": "Found", "running": false}],
+                                        "next_cursor": "c"})
+                )
+            ),
+            Lookup::Settled(Shown::Open("Found".into()))
+        );
+    }
 
     #[test]
     fn find_covers_prose_references_only() {

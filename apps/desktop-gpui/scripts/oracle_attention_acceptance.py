@@ -380,11 +380,17 @@ def check_arrivals(window, out, log):
 
 
 def check_states(window, out, log):
-    flag(log, "attention-fail")
-    flag(log, "attention-change")
+    failing = log.with_name("attention-fail")
+    failing.touch()
     window.wait(lambda f: feed(f)["error"] and feed(f)["loaded"] and "attention-stale" in f["anchors"],
                 "a failed refresh did not keep the list and say so")
     shot(window, out, "attention-stale")
+    # A change is pushed every second and every read fails: the reads wait 1, 2, 4, then 8 seconds.
+    time.sleep(12)
+    reads = json.loads(log.with_name("attention-failed-reads.json").read_text(encoding="utf-8"))
+    print("oracle-attention: failed reads at", [round(at - reads[0], 1) for at in reads], flush=True)
+    require(3 <= len(reads) <= 5, f"{len(reads)} failed reads in 12 s: the panel did not back off")
+    failing.unlink()
     tap(window, "attention-refresh")
     window.wait(lambda f: not feed(f)["error"] and "attention-stale" not in f["anchors"], "Try again did not read")
     empty = log.with_name("attention-empty")

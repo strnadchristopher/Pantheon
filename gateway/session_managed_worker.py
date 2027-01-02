@@ -60,7 +60,7 @@ def policy_if_managed(policy):
     return policy
 
 
-def _bootstrap(authority, ref, row, policy, scope, text=None):
+def _bootstrap(authority, ref, row, policy, scope, text=None, notes=()):
     from gateway.session_ingress import row_turn_author
     from gateway.session_policy import route_launch_key
     from gateway.conclave import turn_display
@@ -83,6 +83,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': display} if (display := turn_display(row['payload'])) else {})})
+    if notes:
+        request['turn_notes_v1'] = notes  # ride its user message, as the in-process runner's notes do
     from gateway.session_worker_construct import construct_inputs
     request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
@@ -745,7 +747,9 @@ async def execute_managed(authority, ref, row, policy):
                     worker_subject=owner_worker_subject()))
         worker.worker = (scope['pid'], scope['birth'])
         # The child reads nothing else until the exact reservation has committed.
-        frame = await asyncio.to_thread(_bootstrap, authority, ref, row, policy, scope, text)
+        from gateway.session_agent_message import turn_notes
+        notes = await asyncio.to_thread(turn_notes, authority, ref.session_id)
+        frame = await asyncio.to_thread(_bootstrap, authority, ref, row, policy, scope, text, notes)
         worker.secrets.extend(v for v in (frame['api_key'], scope['secret']) if isinstance(v, str) and v)
         await asyncio.to_thread(worker.send, frame)
         worker.writer.start()

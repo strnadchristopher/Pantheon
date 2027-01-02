@@ -128,7 +128,7 @@ impl Workspace {
     }
 
     pub(super) fn restore_tile(mut saved: TileDraft, cx: &mut Context<Self>) -> Tile {
-        let files_lost = saved.reclaim_unuploaded();
+        let reclaimed = saved.reclaim_unuploaded();
         let mut tile = Tile::new(saved.key, cx);
         tile.title = saved.title;
         tile.stored = saved.stored;
@@ -136,8 +136,13 @@ impl Workspace {
         tile.draft_model = saved.model;
         tile.subscription_pinned = saved.subscription_pinned;
         tile.outbox = saved.outbox;
-        if files_lost {
+        if let Some(reclaimed) = reclaimed {
             tile.notice = Some("Attachments did not finish uploading · attach them again".into());
+            if !reclaimed.conclave.is_empty() {
+                super::outbox::restore_images(&mut tile, &reclaimed.conclave);
+                tile.park_conclave_images(cx);
+            }
+            super::outbox::restore_images(&mut tile, &reclaimed.main);
         }
         tile.optimistic = saved.optimistic.map(|mut send| {
             send.restore();

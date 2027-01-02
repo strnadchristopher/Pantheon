@@ -154,6 +154,9 @@ pub struct Activity {
     /// once a `subagent.list` reply carried them. `None` until then, and from
     /// gateways that predate the field.
     pub home_subagents: Option<Vec<HomeSubagent>>,
+    /// The gateway answered a `subagent.list` for this chat, with that field or without it. Until then
+    /// nothing says whether an old notice still stands for a running task.
+    pub home_roster_read: bool,
 }
 
 /// One task Home dispatched that has not finished
@@ -351,9 +354,35 @@ impl Activity {
         for item in &snapshot.subagents {
             self.subagent_event("snapshot", item);
         }
+        self.read_home_roster(snapshot);
+    }
+
+    /// No activity event changes Home's tasks, so this holds for a reply an event overtook too.
+    pub fn read_home_roster(&mut self, snapshot: &SubagentSnapshot) {
+        self.home_roster_read = true;
         if snapshot.thralls.is_some() {
             self.home_subagents = snapshot.thralls.clone();
         }
+    }
+
+    /// Everything starts over but Home's tasks: the last ones read stand until the next reply.
+    pub fn restart_home(&mut self) {
+        *self = Self {
+            home_subagents: self.home_subagents.take(),
+            home_roster_read: self.home_roster_read,
+            ..Self::default()
+        };
+    }
+
+    /// Home's active tasks. A gateway that sends no list of its own leaves them to the chat's `notices`.
+    pub fn home_tasks<'a>(
+        &'a self,
+        notices: &'a [crate::wire::Message],
+    ) -> Vec<crate::transcript::HomeTask<'a>> {
+        if !self.home_roster_read {
+            return Vec::new();
+        }
+        crate::transcript::home_roster(self.home_subagents.as_deref(), notices)
     }
 
     pub fn todos_event(&mut self, payload: &Value) {
@@ -674,7 +703,7 @@ pub fn scaffolding(message: &Message) -> bool {
     if message.display_metadata["home_task"]["phase"] == "started" {
         return true;
     }
-    message.reasoning_text().trim().is_empty()
+    !message.has_reasoning()
         && (message.display_kind.as_deref() == Some("hidden")
             || message.role == "assistant"
                 && message.text().trim().is_empty()
@@ -787,6 +816,24 @@ mod tests {
         });
         assert_eq!(activity.active_subagents().count(), 0);
         assert_eq!(activity.home_subagents, None);
+        let question: crate::wire::Message = serde_json::from_value(json!({
+            "role": "user",
+            "content": "Which pier?",
+            "display_kind": "internal_notification",
+            "display_metadata": {"home_task": {"session": "old", "title": "Ask", "phase": "blocked"}},
+        }))
+        .unwrap();
+        let notices = [question];
+        assert_eq!(
+            Activity::default().home_tasks(&notices).len(),
+            0,
+            "no reply yet"
+        );
+        assert_eq!(
+            activity.home_tasks(&notices).len(),
+            1,
+            "a gateway without the field"
+        );
         let home: SubagentSnapshot = serde_json::from_value(json!({
             "subagents": [],
             "thralls": [{"session": "stuck", "title": "Wait", "phase": "stalled"}],
@@ -800,6 +847,14 @@ mod tests {
             thralls: None,
         });
         assert_eq!(activity.home_subagents.as_ref().map(Vec::len), Some(1));
+        let mut again = Activity::default();
+        again.reconcile_subagents(&home);
+        again.restart_home();
+        assert_eq!(
+            again.home_tasks(&notices)[0].session,
+            "stuck",
+            "the chat is being read again"
+        );
         activity.subagent_event("subagent.start", &json!({"subagent_id": "waiting"}));
         activity.subagent_event(
             "subagent.progress",

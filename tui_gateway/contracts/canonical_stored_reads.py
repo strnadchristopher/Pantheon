@@ -24,6 +24,9 @@ class StoredTranscriptParams(CanonicalSessionParams):
     inline_images: bool = False
     # Home only (``conclave-v1``): the rows of one view. Each view has its own cursors. Omitted: every row.
     view: Literal['main', 'conclave'] | None = None
+    # ``omit`` (``session-transcript-lazy-reasoning-v1``): no reasoning fields; a row that has readable reasoning
+    # carries ``has_reasoning`` and ``session.reasoning`` reads it.
+    reasoning: Literal['omit'] | None = None
 
 
 class StoredTranscriptRow(TranscriptMessage):
@@ -36,6 +39,8 @@ class StoredTranscriptRow(TranscriptMessage):
     compacted_messages: int | None = None
     # A row too large for a page alone keeps only its role, kind, time, ids and the head of its text.
     truncated: bool | None = None
+    # Only under ``reasoning: 'omit'``: ``session.reasoning`` has text for this row.
+    has_reasoning: bool | None = None
 
 
 class StoredTranscriptResult(Result):
@@ -81,3 +86,21 @@ canonical_method('session.transcript', params=StoredTranscriptParams, result=Sto
                      "unknown child is `available: false`. Refusals: invalid_params (a cursor issued for "
                      "another session, child or order, or not by this read), not_found, permission_denied, "
                      "profile_mismatch.")
+
+
+class StoredReasoningParams(CanonicalSessionParams):
+    # The ``subagent_id`` the row's page was read with.
+    subagent_id: str | None = None
+    row_id: int
+
+
+class StoredReasoningResult(Result):
+    row_id: int
+    # The text a reader sees; empty when the row has none (encrypted or signature-only reasoning).
+    reasoning: str
+
+
+canonical_method('session.reasoning', params=StoredReasoningParams, result=StoredReasoningResult,
+                 doc="The readable reasoning of one `session.transcript` row (`row_id`), for a page read with "
+                     "`reasoning: 'omit'` (with that page's `subagent_id`). Never attaches the caller. Refusals: "
+                     "invalid_params, not_found (no such displayed row in this conversation or child), permission_denied, profile_mismatch.")

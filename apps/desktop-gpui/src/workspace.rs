@@ -55,6 +55,8 @@ pub(crate) mod credentials_ui;
 mod dictation;
 #[path = "file_viewer.rs"]
 mod file_viewer;
+#[path = "fleet_ui.rs"]
+mod fleet_ui;
 #[path = "workspace_history.rs"]
 pub(crate) mod history;
 #[path = "home.rs"]
@@ -178,6 +180,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::chat_files::ReadImage;
+use hermes_desktop_gpui::drafts::ATTACHED_ONLY;
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
@@ -245,9 +248,6 @@ pub enum Theme {
     Light,
     Dark,
 }
-
-/// The text of a message that is only attachments.
-const ATTACHED_ONLY: &str = "[User attached files]";
 
 /// A clipboard image attached to the composer; uploaded with the prompt.
 pub struct PastedImage {
@@ -327,7 +327,7 @@ struct ClosedTranscript {
     todo_state: serde_json::Value,
 }
 
-const CLOSED_TRANSCRIPTS: usize = 8;
+const CLOSED_TRANSCRIPTS: usize = 24;
 /// Shown when the eight-tile layout is full instead of silently ignoring the request.
 pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats open. Close one to start another.";
 
@@ -372,6 +372,8 @@ pub struct Tile {
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     pub(crate) older: older_messages::Older,
+    pub(crate) main_chat: hermes_desktop_gpui::main_chat::MainChat,
+    pub(crate) arrivals: hermes_desktop_gpui::main_chat::Arrivals,
     list_tail: ThreadTail,
     list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
@@ -487,6 +489,10 @@ fn invalidate_stream_row(list: &ListState, index: usize) {
 enum Operation {
     /// The newest page of a Home that resumed without its transcript.
     NewestMessages(u64),
+    /// A stored chat's last rows, read ahead of its resume.
+    Peek(String),
+    /// The thinking of a tile's row.
+    ReadThinking(u64, u64),
     /// The page of older messages at this cursor.
     OlderMessages(u64, String, Option<hermes_desktop_gpui::conclave::View>),
     StatusStack(status_stack_state::Request),
@@ -508,6 +514,9 @@ enum Operation {
     Workflow(u64, WorkflowRead),
     Routines(routine_hub::Request),
     Results,
+    Fleet,
+    /// A pause or resume of this computer.
+    FleetControl(String),
     Artifacts(u64),
     /// The picture on this artifact's card.
     ArtifactPicture(String),
@@ -753,6 +762,7 @@ pub struct Workspace {
     routines: routine_hub::Hub,
     job_chat: routine_chat::Chat,
     results: results_ui::ResultsPage,
+    fleet: fleet_ui::FleetPage,
     artifacts: artifacts_ui::ArtifactsPage,
     pub(crate) avatars: avatar_picker_ui::AvatarPicker,
     home: home::Home,
@@ -812,6 +822,7 @@ pub struct Workspace {
     pub route_back: Vec<u64>,
     pub route_forward: Vec<u64>,
     closed_transcripts: VecDeque<ClosedTranscript>,
+    openings: older_messages::Openings,
     image_viewer: image_viewer::Viewer,
 }
 
@@ -928,6 +939,7 @@ impl Workspace {
             routines: routine_hub::Hub::new(cx),
             job_chat: routine_chat::Chat::default(),
             results: Default::default(),
+            fleet: Default::default(),
             artifacts: artifacts_ui::ArtifactsPage::new(cx),
             avatars: avatar_picker_ui::AvatarPicker::new(cx),
             home: home::Home::default(),
@@ -983,6 +995,7 @@ impl Workspace {
             route_back: Vec::new(),
             route_forward: Vec::new(),
             closed_transcripts: VecDeque::new(),
+            openings: Default::default(),
             image_viewer: image_viewer::Viewer::new(cx),
         };
         app.adopt_cached_look();
@@ -1410,26 +1423,7 @@ The quick brown fox jumps over the lazy dog.
                 if let Some(message) = echoed {
                     tile.push_turn_message(message);
                 }
-                if let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") {
-                    let mut notice = Message::plain(
-                        "system",
-                        event
-                            .text("text")
-                            .or_else(|| event.text("display_text"))
-                            .unwrap_or("")
-                            .to_owned(),
-                    );
-                    notice.display_kind = Some(kind.into());
-                    notice.display_metadata =
-                        serde_json::json!({"display_text": event.text("display_text")});
-                    if hermes_desktop_gpui::transcript::is_machine_notice(&notice)
-                        && !(home
-                            && (kind == "auto_continue"
-                                || event.text("notification_category") == Some("diagnostic")))
-                    {
-                        tile.push_turn_message(notice);
-                    }
-                }
+                tile.push_turn_notice(&event, home);
                 tile.running = true;
                 tile.sync_activity_projection();
                 tile.turn_clock.start(observation);
@@ -1452,6 +1446,9 @@ The quick brown fox jumps over the lazy dog.
             "message.delta" if tile.knows_turn_view() => {
                 tile.finish_reasoning();
                 if let Some(text) = event.text("text") {
+                    if tile.stream.is_empty() && !text.is_empty() && tile.turn_view().is_main() {
+                        tile.arrivals.reply(Instant::now());
+                    }
                     if push_stream_delta(
                         &mut tile.stream,
                         &mut tile.stream_utf16,
@@ -2439,10 +2436,7 @@ The quick brown fox jumps over the lazy dog.
             )
         });
         if let Some(closed) = tile.closed_transcript() {
-            self.closed_transcripts
-                .retain(|other| other.stored != closed.stored);
-            self.closed_transcripts.push_front(closed);
-            self.closed_transcripts.truncate(CLOSED_TRANSCRIPTS);
+            self.keep_closed(closed);
         }
         if let Some((session_id, subscription_id)) = detach {
             self.call(
@@ -2485,8 +2479,6 @@ The quick brown fox jumps over the lazy dog.
             self.resolve_home(key, false, cx);
             return;
         }
-        let compact = self.compact_wire_supported();
-        let compact_v2 = self.compact_wire_v2_supported();
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
@@ -2498,33 +2490,9 @@ The quick brown fox jumps over the lazy dog.
         };
         tile.turn_clock = TurnClock::default();
         hermes_desktop_gpui::kpi::mark("resume_sent", &session_id);
-        let (if_none_match, after_message_count, after_display_count, prefix_etag) =
-            if compact_v2 && tile.transcript_etag.is_some() {
-                (
-                    tile.transcript_etag.clone(),
-                    Some(tile.stored_message_count),
-                    Some(tile.stored_display_count),
-                    tile.prefix_etag.clone(),
-                )
-            } else {
-                (None, None, None, None)
-            };
-        let accepted = self.call_hydrated(
-            Operation::Resume(key),
-            Resume {
-                session_id,
-                display_projection: true,
-                omit_messages: false,
-                display_only: compact,
-                include_inventory: compact.then_some(false),
-                if_none_match,
-                after_message_count,
-                after_display_count,
-                prefix_etag,
-                compact_artifacts: compact_v2,
-            },
-            cx,
-        );
+        self.peek(&session_id, cx);
+        let paged = self.transcript_pages_supported();
+        let accepted = self.attach(key, session_id, Operation::Resume(key), paged, cx);
         if let Some(tile) = self.tile_mut(key) {
             tile.refreshing = accepted;
         }
@@ -2789,10 +2757,13 @@ The quick brown fox jumps over the lazy dog.
             .collect::<Vec<_>>();
         let shown_text = hermes_desktop_gpui::session_ref::append(&text, &references);
         // A retried message is back on the composer as its words and chips.
-        let on_composer = hermes_desktop_gpui::session_ref::append(
-            &tile.composer_draft(audience).read(cx).text,
-            &references,
-        ) == shown_text;
+        let waited = tile.sending_held_skill();
+        let running = tile.running;
+        let on_composer = !waited
+            && hermes_desktop_gpui::session_ref::append(
+                &tile.composer_draft(audience).read(cx).text,
+                &references,
+            ) == shown_text;
         let submitted_text = hermes_desktop_gpui::session_ref::append(
             expanded.as_deref().unwrap_or(&text),
             &references,
@@ -2835,7 +2806,8 @@ The quick brown fox jumps over the lazy dog.
                     typed_style: (typed && self.has_capability(WRITING_STYLE_CAPABILITY))
                         .then_some(true),
                     attachments,
-                    queued: None,
+                    // Behind a running turn a held message waits its turn; it never interrupts.
+                    queued: (waited && running).then_some(true),
                     enhance: self.enhance_flag(),
                     voice: None,
                 },
@@ -2844,7 +2816,9 @@ The quick brown fox jumps over the lazy dog.
         ) && let Some(tile) = self.tile_mut(key)
         {
             tile.in_home_view(audience, |tile| {
-                tile.clear_sent_images();
+                if !waited {
+                    tile.clear_sent_images();
+                }
                 tile.draft.update(cx, |editor, cx| {
                     if on_composer && !editor.is_composing() {
                         editor.last_sent = editor.text.clone();

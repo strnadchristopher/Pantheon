@@ -12,6 +12,8 @@ pub(crate) fn in_transcript(cx: &App) -> bool {
 pub(super) struct Scope {
     pub content: AnyElement,
     pub list: ListState,
+    /// How many older rows have joined above so far.
+    pub joined: Box<dyn Fn(&App) -> usize>,
 }
 impl IntoElement for Scope {
     type Element = Self;
@@ -21,7 +23,7 @@ impl IntoElement for Scope {
 }
 impl Element for Scope {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Hitbox;
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -41,12 +43,14 @@ impl Element for Scope {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Hitbox {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.content.prepaint(window, cx);
+        hitbox
     }
     fn paint(
         &mut self,
@@ -54,10 +58,11 @@ impl Element for Scope {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        hitbox: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.keep_place(hitbox.id, window, cx);
         let offset = self.list.logical_scroll_top();
         let scrolled = offset.item_ix > 0 || offset.offset_in_item > px(0.);
         let previous = cx.try_global::<Edge>().copied();
@@ -68,6 +73,28 @@ impl Element for Scope {
         } else {
             cx.remove_global::<Edge>();
         }
+    }
+}
+
+impl Scope {
+    /// GPUI's list scrolls from the place it last painted. Rows that joined above since then have no
+    /// height yet, so that place now names one of them and the reader would land at the top of what
+    /// is measured. Until the next paint, scroll from where the list is instead.
+    fn keep_place(&mut self, hitbox: HitboxId, window: &mut Window, cx: &App) {
+        let list = self.list.clone();
+        let joined = std::mem::replace(&mut self.joined, Box::new(|_| 0));
+        let painted = joined(cx);
+        let view = window.current_view();
+        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && joined(cx) != painted
+                && hitbox.should_handle_scroll(window)
+            {
+                list.scroll_by(-event.delta.pixel_delta(px(20.)).y);
+                cx.stop_propagation();
+                cx.notify(view);
+            }
+        });
     }
 }
 
@@ -116,14 +143,19 @@ pub(crate) fn paint_ink(
 
 /// Code/bubble surfaces dissolve with their contents instead of leaving a slab
 /// behind. The canvas has no hitbox and cannot intercept links or selection.
-pub(crate) fn surface(background: Hsla, border: Hsla, radius: f32) -> impl IntoElement {
+pub(crate) fn surface(
+    background: Hsla,
+    border: Hsla,
+    radius: impl Into<Corners<Pixels>>,
+) -> impl IntoElement {
+    let radius = radius.into();
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
             paint_ink(bounds, window, cx, |window, _| {
                 window.paint_quad(quad(
                     bounds,
-                    px(radius),
+                    radius,
                     background,
                     px(1.),
                     border,

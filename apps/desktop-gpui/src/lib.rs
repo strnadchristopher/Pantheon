@@ -8,6 +8,7 @@ pub mod gateway;
 mod local_attach;
 pub mod local_runtime;
 pub mod machines;
+pub mod main_chat;
 pub mod native_update;
 pub mod notifications;
 #[cfg(feature = "desktop")]
@@ -82,5 +83,6 @@ pub mod avatar_choice;
 pub mod context_usage;
 pub mod credentials;
 pub mod daily_results;
+pub mod fleet;
 pub mod next_prompt;
 pub mod recovery;

@@ -143,6 +143,7 @@ impl Workspace {
                     settled: false,
                     tried: false,
                     kept: None,
+                    skill: false,
                 };
                 hermes_desktop_gpui::drafts::queue_outbox(&mut tile.outbox, entry);
             }

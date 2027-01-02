@@ -4,12 +4,13 @@ recently finished, in one owner-scoped read.
 The feed is built from state the gateway already holds: board cards and their pull requests
 (``projects.db``), the prompts parked on live sessions (``PendingControls``), the running turns
 (``authority.executing``) and their newest action (``session_latest``), the Project Manager bindings,
-Oracle's dispatch ledger, and the recent chat rows. Nothing here is a second copy of that state; only the
-person's choices about the feed itself (folded groups, dismissed Done rows) are stored, in ``state_meta``
-under ``home_attention.v1``, so they hold across restarts and clients.
+Oracle's dispatch ledger, and the recent chat rows. Nothing here is a second copy of that state. Two
+things are stored, in ``state_meta``, so they hold across restarts and clients: the person's choices about
+the feed itself (folded groups, dismissed Done rows; ``home_attention.v1``), and when each live row was
+first seen (``home_attention.since.v1``), which nothing else records and clients sort by.
 
 ``home.attention`` returns three groups in order (Needs You, In Progress, Done), each split by project,
-rows within a group in a stable order. ``home.attention.changed`` is pushed to every client of the
+rows newest first by ``since`` (ties by key). Clients show that order and never sort rows again. ``home.attention.changed`` is pushed to every client of the
 profile when the feed may have changed (at most once a second, from an in-memory signature), so no
 client polls; a running row's live line rides the existing ``session.latest`` push.
 
@@ -36,12 +37,16 @@ from gateway.session_persistence import authority_persistence
 from gateway.session_waiting import missed, missed_rpc, subject
 from hermes_cli import project_board as board
 from persistence.core.errors import AuthorityRefusal
+from tui_gateway.contracts.home_attention import ASK_MAX, CHOICE_MAX, LINE_MAX
 from tui_gateway.transport import send_to_all
 
 logger = logging.getLogger(__name__)
 
 EVENT = 'home.attention.changed'
 PREFS_KEY = 'home_attention.v1'
+SINCE_KEY = 'home_attention.since.v1'
+#: After a restart the turns come back one by one: a stored time waits this long for its row.
+SINCE_GRACE = 120
 GROUPS = (('needs_you', 'Needs You'), ('running', 'In Progress'), ('done', 'Done'))
 NO_PROJECT = 'No project'
 #: A finished session stays in Done this long unless dismissed.
@@ -49,9 +54,6 @@ DONE_WINDOW = 24 * 3600
 ROWS_MAX = 200
 DONE_MAX = 60
 TITLE_MAX = 120
-LINE_MAX = 240
-ASK_MAX = 4000
-CHOICE_MAX = 200
 CHOICES_MAX = 8
 _WATCH_EVERY = 1.0
 _SOURCES = ('cli', 'tui', 'gui', 'desktop', 'local')
@@ -185,6 +187,55 @@ def _waiting(authority, sid):
         return None, False
 
 
+# --- when each live row was first seen ---------------------------------------------------------------
+
+class _Since:
+    """``{(session id, state): epoch seconds}`` for this profile, read back from the store once."""
+
+    def __init__(self, store):
+        self.times, self.saved, self.saving = {}, [], None
+        try:
+            self.saved = json.loads(store.state_meta.get(SINCE_KEY) or '[]')
+            self.times = {(sid, state): float(at) for sid, state, at in self.saved}
+        except (ValueError, TypeError):
+            logger.warning('stored attention times are unreadable; starting over')
+        self.restored, self.until = set(self.times), time.time() + SINCE_GRACE
+
+    def prune(self, seen, now):
+        self.restored = self.restored - seen if now < self.until else set()
+        for key in set(self.times) - seen - self.restored:
+            self.times.pop(key, None)
+
+    def dump(self):
+        return sorted([sid, state, at] for (sid, state), at in list(self.times.items()))
+
+
+def _since(authority):
+    held = authority.__dict__.get('_attention_since')
+    if held is None:
+        held = authority.__dict__.setdefault('_attention_since', _Since(authority_persistence(authority)))
+    return held
+
+
+async def _save_since(authority, held):
+    from functools import partial
+    from gateway.session_runtime_workers import tracked_write
+    try:
+        while (times := held.dump()) != held.saved:
+            await tracked_write(authority, partial(authority_persistence(authority).state_meta.set, SINCE_KEY,
+                                                   json.dumps(times, separators=(',', ':'))))
+            held.saved = times
+    except Exception:  # health: allow BLE001 -- the next read tries again; the feed never waits for this
+        logger.warning('attention times were not saved', exc_info=True)
+
+
+def _keep_since(authority):
+    """Save the times if a read changed them, without holding up the read."""
+    held = _since(authority)
+    if (held.saving is None or held.saving.done()) and held.dump() != held.saved:
+        held.saving = asyncio.create_task(_save_since(authority, held))
+
+
 # --- reading the sources ----------------------------------------------------------------------------
 
 class _Reader:
@@ -207,15 +258,12 @@ class _Reader:
         except (ValueError, TypeError):
             self.ledger = {}
         self.asks = {ask['session_id']: ask for ask in asks.listed(self.store, 'person')}
-        since = authority.__dict__.setdefault('_attention_since', {})
-        self.since, self.seen = since, set()
+        self.since, self.seen = _since(authority), set()
 
     def first_seen(self, sid, state, fallback=None):
         key = (sid, state)
         self.seen.add(key)
-        if key not in self.since:
-            self.since[key] = fallback or self.now
-        return self.since[key]
+        return self.since.times.setdefault(key, fallback or self.now)
 
     def title(self, sid, fallback=''):
         row = self.store.sessions.get(sid)
@@ -231,7 +279,7 @@ def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
             'project_id': project, 'line': _line(line, ASK_MAX if state == 'needs_you' else LINE_MAX),
             'line_kind': line_kind, 'since': float(since or 0),
-            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None}
+            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None, 'goal': None}
 
 
 def _written_file(reader, sid):
@@ -279,6 +327,7 @@ def _card_rows(reader):
             continue
         row = _card_row(reader, card)
         if row is not None:
+            row['goal'] = card['goal']
             reader.add(row)
 
 
@@ -491,9 +540,10 @@ def _grouped(reader, prefs):
     dismissed = prefs['dismissed']
     rows = [row for row in reader.rows.values()
             if not (row['state'] == 'done' and dismissed.get(row['key'], -1) >= row['since'])]
-    done = sorted((row for row in rows if row['state'] == 'done'), key=lambda row: -row['since'])[:DONE_MAX]
-    live = sorted((row for row in rows if row['state'] != 'done'), key=lambda row: (row['since'], row['key']))
-    rows = (live + done)[:ROWS_MAX]
+    rows.sort(key=lambda row: (-row['since'], row['key']))
+    # Needs You first, so the cap never drops an old ask for newer work.
+    by_state = {state: [row for row in rows if row['state'] == state] for state in ('needs_you', 'running', 'done')}
+    rows = (by_state['needs_you'] + by_state['running'] + by_state['done'][:DONE_MAX])[:ROWS_MAX]
     groups = []
     for state, label in GROUPS:
         members = [row for row in rows if row['state'] == state]
@@ -517,8 +567,7 @@ def snapshot(authority, principal):
     _ask_rows(reader)
     _live_rows(reader)
     _recent_rows(reader)
-    for key in set(reader.since) - reader.seen:
-        reader.since.pop(key, None)
+    reader.since.prune(reader.seen, reader.now)
     agents = agents_for(authority, [row['session_id'] for row in reader.rows.values()])
     for row in reader.rows.values():
         row['agent_name'] = agents.get(row['session_id'])
@@ -582,6 +631,7 @@ async def attention_rpc(connection, ref, params):
     authority, actor = _authorize(connection)
     watch(authority)
     result = await _next_snapshot(authority, actor.subject)
+    _keep_since(authority)
     if params.get('if_none_match') and params['if_none_match'] == result['revision']:
         return {'revision': result['revision'], 'groups': [], 'not_modified': True}
     return result

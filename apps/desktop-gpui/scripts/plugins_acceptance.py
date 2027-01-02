@@ -27,9 +27,10 @@ def loaded(window, surface):
     return frame
 
 
-def quiet_board(window, log, surface, seconds=12):
+def quiet_board(window, log, surface, boards=1, seconds=12):
     """An unchanged board stays as drawn through its background polls (every 5 s): the Plan
-    board on a project page reloaded on screen with a "Refreshing…" row on each one."""
+    board on a project page reloaded on screen with a "Refreshing…" row on each one.
+    Each of the `boards` on screen polls for itself, and the log does not say which one read."""
     reads = log.with_name("plugins-reads")
 
     def fetched():
@@ -47,7 +48,7 @@ def quiet_board(window, log, surface, seconds=12):
         require(now == settled, "an unchanged board redrew during a quiet period")
         time.sleep(.05)
     polls = fetched() - before
-    require(1 <= polls <= seconds // 5 + 1, f"{polls} board reads in {seconds}s of quiet")
+    require(boards <= polls <= boards * (seconds // 5 + 1), f"{polls} reads of {boards} boards in {seconds}s of quiet")
     print(f"quiet board ({surface}): unchanged for {seconds}s through {polls} polls")
 
 
@@ -71,7 +72,7 @@ def plugins_journey(window, out, log):
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
     quiet_board(window, log, "blocks")
-    # Keep the 320px tile floor while exercising three side-by-side tiles.
+    # Keep the 320px tile floor while exercising side-by-side tiles.
     window.runner.contract["viewports"]["plugins-three"] = [1600, 900]
     window.resize("plugins-three")
     window.ids.key("Return", "Control_L", "Alt_L")
@@ -83,9 +84,7 @@ def plugins_journey(window, out, log):
     window.wait(lambda f: f["state"]["session"] == "fixture-seed", "fixture tile did not regain focus")
     window.click("layout-grid")
     window.wait(lambda f: f["state"]["layout"] == "grid", "grid layout did not restore")
-    window.ids.key("Tab", "Control_L", "Shift_L")
-    window.state(session=None)
-    window.ids.key("w", "Control_L", "Alt_L")
+    # Opening the stored chat replaced the lone empty tile, so it is the only one left.
     window.state(session="fixture-seed", tabs=1)
     window.resize("wide")
 
@@ -103,7 +102,7 @@ def plugins_journey(window, out, log):
         require(apply_rect(frame["anchors"]["chat"])[2] <= apply_rect(frame["anchors"]["native-pane/hermes-genui/board"])[0] + 1,
                 "native pane overlaps the chat")
     window.png(out / "plugins-genui-board.png")
-    quiet_board(window, log, "board")
+    quiet_board(window, log, "board", boards=2)  # the chat still shows its own board beside the pane
     stage.write_text("fail")
     window.click("plugin-control/refresh-board")
     window.wait(lambda f: any(v["surface"] == "board" and v["error"] for v in f["state"]["nativePlugins"]), "failure missing")

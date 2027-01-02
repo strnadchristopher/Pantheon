@@ -23,6 +23,7 @@ TEXT_MAX = 600
 CHOICES_MAX = 4
 HOLD = 20 * 60
 NEW_INPUT = 'the thread was given new input'  # the one reason a Stop takes back (``reopen``)
+REPLACED = 'replaced'
 KEEP = 7 * 24 * 3600  # settled asks stay this long, so a late answer reads as already answered
 YES_NO = ({'id': 'yes', 'label': 'Yes'}, {'id': 'no', 'label': 'No'})
 _OPEN = re.compile(r'\b(?:which|what|when|where|who|whom|whose|why|how|or)\b', re.IGNORECASE)
@@ -91,11 +92,12 @@ def raised_since(store, session_id, seq):
 
 
 def create(store, *, session_id, seq, kind, text, why, level, project_id=None, choices=None, worded=True, replace=True,
-           now=None):
+           climbs=True, now=None):
     """Record what *session_id* needs, replacing its previous open ask. Repeating the same ask keeps the
     first record and the level it reached. *seq* is the turn that asked. An ask that is not *worded* only says
     that something is missing: it stays with the agents until one of them states it (:func:`climb`).
-    Without *replace*, another open ask of that chat stands and this one is refused."""
+    Without *replace*, another open ask of that chat stands and this one is refused. One that does not
+    *climb* is told to its first holder once and then waits there, until an agent hands it up in words."""
     text, why = _line(text), _line(why)
     if kind not in KINDS or level not in LEVELS:
         _refuse('An ask is a question or a task.')
@@ -124,10 +126,11 @@ def create(store, *, session_id, seq, kind, text, why, level, project_id=None, c
                 if not replace:
                     _refuse(f'This chat already has an open ask, {ask["id"]}: "{ask["message"] or ask["text"]}" '
                             'Settle it if it is done, or leave it open. Yours was not recorded.')
-                _settle(ask, 'cleared', now, reason='replaced')
+                _settle(ask, 'cleared', now, reason=REPLACED)
         asks[ask_id] = {
             'id': ask_id, 'session_id': session_id, 'project_id': project_id, 'seq': seq, 'kind': kind,
             'text': text, 'why': why, 'worded': worded, 'message': '', 'level': level, 'level_at': now, 'created_at': now,
+            'climbs': climbs,
             'choices': options or _offered(kind, text),
             'state': 'open', 'settled_at': 0, 'answer': '', 'reason': ''}
         return dict(asks[ask_id])
@@ -150,7 +153,7 @@ def climb(store, ask_id, level, message='', now=None):
         if ask is None or ask['state'] != 'open':
             return None
         if message:
-            ask['message'] = message
+            ask.update(message=message, climbs=True)
             if not ask['choices'] or ask['choices'] == list(YES_NO):  # the asker named none: fit the new words
                 ask['choices'] = _offered(ask['kind'], message)
         if LEVELS.index(level) > LEVELS.index(ask['level']) and (
@@ -164,7 +167,12 @@ def climb(store, ask_id, level, message='', now=None):
 def overdue(store, now=None):
     """Open asks a coordinator has held too long, for the supervisor to hand up."""
     now = time.time() if now is None else now
-    return [ask for ask in listed(store) if ask['level'] != 'person' and now - ask['level_at'] >= HOLD]
+    return [ask for ask in listed(store)
+            if ask['level'] != 'person' and climbs(ask) and now - ask['level_at'] >= HOLD]
+
+
+def climbs(ask):
+    return ask.get('climbs', True)
 
 
 def above(level):
@@ -196,8 +204,9 @@ def answer(store, ask_id, *, choice='', text='', now=None):
     return _change(store, edit)
 
 
-def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, now=None):
-    """End matching open asks without an answer. *before_seq* spares an ask raised in that turn or later."""
+def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, up_to=None, now=None):
+    """End matching open asks without an answer. *before_seq* spares an ask raised in that turn or later, *up_to* one
+    that climbed above that level."""
     if (ask_id is None) == (session_id is None):
         raise ValueError('clear one ask or one session')
     now = time.time() if now is None else now
@@ -206,7 +215,8 @@ def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, no
         ended = []
         for ask in asks.values():
             if ask['state'] == 'open' and (ask['id'] == ask_id or ask['session_id'] == session_id) and (
-                    before_seq is None or ask['seq'] < before_seq):
+                    before_seq is None or ask['seq'] < before_seq) and (
+                    up_to is None or LEVELS.index(ask['level']) <= LEVELS.index(up_to)):
                 _settle(ask, 'cleared', now, reason=reason)
                 ask['cleared_for'] = before_seq if reason == NEW_INPUT else None
                 ended.append(dict(ask))

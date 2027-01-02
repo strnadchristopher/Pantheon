@@ -83,6 +83,31 @@ def always_send(j, check, pair):
         pair.open_chat(w, sid)
     arrived(w, sid, texts, "app quit with a queue")
 
+    # A `/skill` that waited is still expanded, though the reopened app has not listed any skills.
+    texts = ["skill chat message 1", "/real-pair-demo held skill", "skill chat message 3"]
+    pair.type_into_draft(w, "/real-pair-d")
+    pair.wait(w, lambda f: "real-pair-demo" in f["state"]["slashSkills"], "the skills were not listed", 15)
+    for _ in "/real-pair-d":  # simulated Ctrl is lost on this display, so no Ctrl+A
+        w.ids.key("BackSpace")
+    w.state(draft="")
+    b.signal(signal.SIGSTOP)
+    write_all(w, texts)
+    time.sleep(1)
+    w.proc.kill()
+    w.proc.wait(timeout=10)
+    b.signal(signal.SIGCONT)
+    w = j.restart()
+    if w.read()["state"]["session"] != sid:
+        pair.open_chat(w, sid)
+    pair.wait(w, lambda f: not f["state"]["running"] and not waiting(w) and b.chat_to(texts[2]),
+              "the held skill's queue did not empty", 120)
+    chat = b.chat_to("held skill")
+    check("a held skill reaches the model expanded", chat and "REAL_PAIR_SKILL_BODY" in chat["last_user"],
+          chat and chat["last_user"][:300])
+    order = [next((i for i, c in enumerate(b.model_calls()) if text in c["last_user"]), None)
+             for text in (texts[0], "held skill", texts[2])]
+    check("a held skill keeps its place", None not in order and order == sorted(order), order)
+
     w.click("noah-home")
     home = pair.wait(w, lambda f: f["state"]["home"] and f["state"]["session"] not in (None, sid)
                 and f["state"]["oracle"]["paneProgress"] == 1, "Home did not open", 40)["state"]["session"]

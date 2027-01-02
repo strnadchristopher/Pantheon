@@ -1130,6 +1130,7 @@ hosted_rooms:
 #   min_interval_hours: 24
 #   orphan_end_grace_s: 300
 #   coordinator_history_tokens: 24000  # Project Manager replay budget. 0 disables size-based rollover.
+#   project_manager_handoff: true  # A refreshed Project Manager starts with its open asks and recent messages. false uses the plain digest.
 
 # Optional direct endpoint for autonomous Bot Mode rooms spanning gateways.
 # Leave unset for the safe default: Desktop coordinates cross-gateway rooms and

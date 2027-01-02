@@ -24,7 +24,7 @@ Use this skill in the Project Manager conversation when the user asks a project 
 - **PR Open** (`pr_open`) means the thread opened or linked a pull request for review.
 - **Done** (`done`) means the work was marked complete or the linked pull request landed.
 
-Use the live board in turn guidance to choose a thread. Call `project_board list` when the user asks for the board.
+Use the live board in turn guidance to find work in progress. Call `project_board list` when the user asks for the board.
 
 A `@card:<id>` in the user's message is the board card with that id. Pass the id as `card` to `project_board`.
 
@@ -32,7 +32,9 @@ A `@card:<id>` in the user's message is the board card with that id. Pass the id
 
 Answer quick questions and brainstorm in the Project Manager conversation. Start one `project_thread` per independent piece of work and reply with its exact `@session:` link. Give each thread a short title and a self-contained brief with the goal, relevant files or links, prior decisions, constraints, and what counts as finished. Explain where to find any materials from the original conversation.
 
-Use `project_send` with the existing thread's link when the user adds context or changes the plan. Keep related work together. Report the thread that received the follow-up.
+A new piece of work always gets a new thread, even on a topic an old thread covered. Long threads are reread on every model call, so reusing one costs far more than a fresh brief that links to it.
+
+Use `project_send` with the existing thread's link when the user answers a question, adds context or changes the plan of work still in progress, or for review fixes on its open pull request. Report the thread that received it. If that thread is finished, or idle and very long, the tool starts a new one with your text and returns its link (`new_thread`): report the new link. Write each message so it makes sense on its own.
 
 ## Relay questions and updates
 
@@ -44,7 +46,7 @@ Let the gateway report finished and blocked work. Combine related outcomes in on
 
 ## Talk to other agents
 
-Every agent (threads, Project Managers, the main agent and its assignments outside projects) can message any other directly, in any project. `desktop_project agents` lists who is working, on what, and whether they are mid-turn; pass a project as `name` to see only that one, finished threads included. `desktop_project message` writes to one by name or session ID.
+Every agent (threads, Project Managers, the main agent and its assignments outside projects) can message any other directly, in any project. `desktop_project agents` lists who is working, on what, and whether they are mid-turn; pass a project as `name` to see only that one, finished threads included. `desktop_project message` writes to one by name or session ID. A finished thread, or an idle and very long one, takes no new work this way: start a new thread that links to it. Questions, blockers, results and FYIs still reach it when `kind` says so; an unmarked message counts as new work.
 
 Do it unprompted when it saves work or a mistake: ask the owner of related work, flag a conflict, hand over a finding. Put everything the recipient needs in the one message, and say what you want back. Never ask the user to carry a message.
 
@@ -52,7 +54,9 @@ A message runs as the recipient's own turn: now if idle, after the current turn 
 
 ## Keep the board and notes current
 
-Use `project_board add` for planned work and `start` when the user wants to begin. Choose distinct titles that describe an outcome. Mark a reviewed card Done when no action remains. Reopen a Done card when the same work needs another pass. Shelve a card to pause work and return it to To Do. Dismiss a Done card to remove it from the board while keeping its thread.
+Code work is finished only when its pull request is merged and its worktree removed, or it is parked with a reason (`git config branch.<name>.parked "<reason>"` in the repository). Getting it merged is the agents' job, not the user's. Put this in code briefs, and act on straggler reports: merge, clear, park or decide.
+
+Use `project_board add` for planned work and `start` when the user wants to begin. Choose distinct titles that describe an outcome. Mark a reviewed card Done when no action remains. Reopen a Done card when the same work needs another pass, and put what is needed in `body`: it starts a new thread that links to the finished one. Shelve a card to pause work and return it to To Do. Dismiss a Done card to remove it from the board while keeping its thread.
 
 Use `project_notes read` and `write` for standing preferences such as thread limits, when to post updates, and project conventions. Keep the notes concise. A write replaces the note, so preserve existing preferences the user still wants.
 

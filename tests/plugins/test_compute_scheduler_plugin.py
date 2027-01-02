@@ -2,14 +2,15 @@
 from datetime import datetime
 from importlib import import_module
 import json
+import sys
 import time
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 
-link, opening, store, tool, ui, watcher, windows = (
-    import_module(f'plugins.compute-scheduler.{name}') for name in ('link', 'opening', 'store', 'tool', 'ui', 'watcher', 'windows'))
+link, opening, reservations, store, tool, ui, watcher, windows = (import_module(f'plugins.compute-scheduler.{name}') for name in (
+    'link', 'opening', 'reservations', 'store', 'tool', 'ui', 'watcher', 'windows'))
 TZ = 'America/Chicago'
 HOURS = 'Sun-Fri 02:00-16:00'
 
@@ -319,6 +320,35 @@ def test_closed_until_a_time_reopens_by_itself(db, far):
     assert state(db, job)[0] == 'running'
 
 
+def reserve(db, now, start, until):
+    return reservations.add(db, 'archie', now, start=start, until=until, who='Gwen', why='a benchmark')
+
+
+def test_a_reservation_stops_and_holds_queued_work_then_ends_by_itself(db, far):
+    now, until = at(28, 9), at(28, 11)
+    running, his = add(db, now), add(db, now, asked='run it on archie now')
+    watcher.tick(db, now, far)
+    reserve(db, now + 60, now + 60, until)
+    waiting = add(db, now + 60)
+    watcher.tick(db, now + 61, far)
+    assert [state(db, job)[0] for job in (running, waiting, his)] == ['queued', 'queued', 'running']
+    assert any('reserved by Gwen' in row['what'] for row in db.execute('SELECT what FROM events WHERE job=?', (running,)))
+    assert opening.availability(db, store.host(db, 'archie'), now + 61).startswith('Reserved by Gwen until Mon Dec 28')
+    watcher.tick(db, until, far)
+    assert state(db, running)[0] == state(db, waiting)[0] == 'running'
+
+
+def test_a_job_that_would_run_into_a_reservation_waits_for_its_end(db, far):
+    now = at(28, 9)
+    say(db, now, True)
+    reserve(db, now + 1, at(28, 10), at(28, 11))
+    short, long = add(db, now + 2, seconds=1800), add(db, now + 2, seconds=2 * 3600)
+    watcher.tick(db, now + 2, far)
+    assert [state(db, job)[0] for job in (short, long)] == ['running', 'queued']
+    assert '11:00 AM' in store.job(db, long)['note']
+    assert opening.availability(db, store.host(db, 'archie'), now + 2) == 'Open to agents until Mon Dec 28, 10:00 AM'
+
+
 def test_only_a_lead_with_his_words_overrides_the_hours(db, monkeypatch):
     from gateway import compute_watch, local_desktop_ui
     leads = [False]
@@ -383,3 +413,15 @@ def test_the_real_supervisor_runs_stops_and_keeps_to_its_time(tmp_path, monkeypa
     assert start('stopped', 'sleep 60')['state'] == 'running'  # a repeated start is the same run
     assert link.call(None, {'do': 'stop', 'run': 'stopped'})['reason'] == 'stopped'
     assert link.call(None, {'do': 'status', 'run': 'never'}) == {'state': 'none'}
+
+
+def test_a_job_started_here_gets_a_scrubbed_environment(tmp_path, monkeypatch):
+    kept = {'HOME': str(tmp_path), 'SSH_AUTH_SOCK': '/run/agent', 'GH_CONFIG_DIR': '/gh', 'LANE_TARGET': 'x', 'PARITY_FOCUS': '1'}
+    for name, value in {**kept, 'OPENROUTER_API_KEY': 'a-secret'}.items():
+        monkeypatch.setenv(name, value)
+    show = f"{sys.executable} -c 'import json,os; print(json.dumps(dict(os.environ)))' > {tmp_path}/env"
+    link.call(None, {'do': 'start', 'run': 'env', 'spec': {'job': 'env', 'command': show, 'stop_at': time.time() + 60}})
+    assert _until('env', 'ended')['code'] == 0
+    env = json.loads((tmp_path / 'env').read_text(encoding='utf-8'))
+    assert 'OPENROUTER_API_KEY' not in env
+    assert {name: env.get(name) for name in kept} == kept and env['PATH'] and env['COMPUTE_JOB'] == 'env'

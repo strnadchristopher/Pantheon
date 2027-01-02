@@ -510,7 +510,7 @@ impl Host {
             return;
         };
         s.loading.remove(slot);
-        s.background.remove(slot);
+        let background = s.background.remove(slot);
         match result {
             Err(e) => {
                 // A failed Python action owes the user an answer; a failed read does not.
@@ -529,7 +529,9 @@ impl Host {
                         .insert("state-unavailable".into(), Value::Bool(true));
                 }
                 let reason = e.replace(' ', "_");
-                if matches!(slot, "data" | "saved")
+                // A check nobody asked for stays quiet over a loaded board, and so does its saved
+                // state, which the next check asks for again. A refresh someone pressed says so.
+                if (background || slot == "saved")
                     && !acted
                     && !s.view.data.is_null()
                     && !retry_cannot_fix(&reason)

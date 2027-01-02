@@ -30,9 +30,11 @@ sys.path.insert(0, str(SCRIPTS))
 import real_pair_always_send
 import real_pair_boards
 import real_pair_conclave
+import real_pair_main_chat
+import real_pair_fleet
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
-VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
+VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720], "broad": [1600, 1200]}
 RESULTS = []
 # The client's own sidebar request (workspace.rs ``refresh_list``).
 LIST = {"scope": "stored", "picker": True, "chats_only": True, "limit": 80}
@@ -1849,6 +1851,16 @@ def conclave(j, check):
 
 
 @step
+def main_chat(j, check):
+    real_pair_main_chat.main_chat(j, check, sys.modules[__name__])
+
+
+@step
+def subagent_bar(j, check):
+    real_pair_main_chat.subagent_bar(j, check, sys.modules[__name__])
+
+
+@step
 def artifacts(j, check):
     """What several threads made is on one page, and a report asked for in a thread opens from both places."""
     w, b = j.window, j.backend
@@ -1913,6 +1925,12 @@ def artifacts(j, check):
                                                   and "page" not in f["anchors"]) is not None,
           [w.read()["state"]["session"], threads])
     b.set_control("model.json", {})
+
+
+@step
+def fleet(j, check):
+    """The Fleet page: every state, pause and resume, what waits, and no page on a gateway without it."""
+    real_pair_fleet.fleet(j, check, sys.modules[__name__])
 
 
 def main(binary, out):

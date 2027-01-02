@@ -1,4 +1,5 @@
 """Chats that link to other chats, by id or by an agent's name (`PARITY_SESSION_REF=1`)."""
+import os
 import base64
 import json
 import struct
@@ -33,15 +34,32 @@ def pet_request(method, p):
     return {"ok": True, "slug": slug, "dataUri": "data:image/png;base64," + base64.b64encode(png).decode()}
 
 
+LOOKUPS = []
+
+
+def link_lookup(p):
+    """The first lookup of synthetic-005 fails, and the next page holds only a chat that mentions it."""
+    if os.environ.get("PARITY_SESSION_REF") != "1" or p.get("query") != "synthetic-005" or p.get("picker"):
+        return None
+    LOOKUPS.append(p.get("cursor"))
+    if len(LOOKUPS) == 1:
+        raise ValueError("storage unavailable")
+    if p.get("cursor") is None:
+        return {"sessions": [{"session_id": SESSION_LINKS, "title": "Session links", "running": False}], "scope": "stored",
+                "next_cursor": "0"}
+    return None
+
+
 def seed_session_links(sessions):
     """A reply citing stored chats: one past the first sidebar page (titled by the stored
     listing), one in it, a missing one, another profile's, and one in code. Then a reply naming
     agents: two with a thread and one without."""
     if "synthetic-005" not in sessions:
         return
+    sessions["synthetic-004"].update(title="Archived cutover notes", archived=True)
     sessions["synthetic-005"]["title"] = "Root-cause the Dec 15 gateway outage and harden rollback and cutover"
     reply = ("Earlier work: @session:default/synthetic-005, then @session:default/synthetic-090. "
-             "Again (@session:synthetic-005).\n\n"
+             "Again (@session:synthetic-005). Archived: @session:default/synthetic-004.\n\n"
              "Gone: @session:default/missing-404; elsewhere: @session:work/synthetic-006.\n\n"
              "Literal: `@session:default/synthetic-007`")
     sessions[SESSION_LINKS] = {"title": "Session links", "messages": [

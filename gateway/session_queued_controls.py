@@ -13,7 +13,7 @@ write ever waits under that lock, which loop-side receipts, attaches and publica
 """
 import asyncio
 import contextlib
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from functools import partial
 
 from gateway.session_contract import SessionRef
@@ -227,6 +227,42 @@ def steer_when_adopted(connection, ref, admission_id, generation):
 
     ids = [admission_id]
     waiting[session_id, generation] = (ids, asyncio.create_task(deliver(ids)))
+
+
+async def join_running(connection, ref, admission_id, status, generation):
+    """Hand a row just admitted to the running turn *generation*; whether that turn has it. One the turn cannot take
+    stays queued and runs next."""
+    authority = connection.authority
+    if status == 'queued' and authority._handle(ref).execution_generation == generation:
+        try:
+            await steer_own(connection, ref, admission_id)
+        except AuthorityRefusal:
+            steer_when_adopted(connection, ref, admission_id, generation)
+    row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=admission_id)
+    return row is not None and steer_replayed(row)
+
+
+@dataclass(frozen=True)
+class _Coordinator:
+    """What the steer verbs read of a connection."""
+    authority: object
+    actor: object
+
+
+async def send_or_steer(authority, actor, request, generation):
+    """Admit *request* and hand it to the running turn *generation* (None: it is the next turn). The admission is the
+    only record of it, so an exact repeat, also after a restart, finds what became of the words: read by that turn, or
+    still queued. Returns ``sent_status``."""
+    receipt = await authority.submit(actor, request, resumes_hold=True)
+    if generation is None:
+        return receipt.status
+    steered = await join_running(_Coordinator(authority, actor), request.ref, receipt.admission_id, receipt.status, generation)
+    return 'queued' if steered else receipt.status
+
+
+def sent_status(row):
+    """What the sender of an admission is told: one a running turn took reads as accepted, never as that turn's end."""
+    return 'queued' if steer_replayed(row) else row.status
 
 
 async def steer_queued(connection, ref, params, *, own=False):

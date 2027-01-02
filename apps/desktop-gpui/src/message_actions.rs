@@ -275,21 +275,11 @@ impl Workspace {
                     else {
                         return;
                     };
-                    let compact = self.compact_wire_supported();
-                    let sent = self.call(
+                    let sent = self.attach(
+                        key,
+                        session_id,
                         Operation::MessageRewound(key, text, typed),
-                        Resume {
-                            session_id,
-                            display_projection: true,
-                            omit_messages: false,
-                            display_only: compact,
-                            include_inventory: compact.then_some(false),
-                            if_none_match: None,
-                            after_message_count: None,
-                            after_display_count: None,
-                            prefix_etag: None,
-                            compact_artifacts: false,
-                        },
+                        self.transcript_pages_supported(),
                         cx,
                     );
                     if let Some(tile) = self.tile_mut(key) {
@@ -350,10 +340,9 @@ impl Workspace {
         key: u64,
         text: String,
         typed: bool,
-        reply: Reply,
+        result: Result<HydratedSnapshot, String>,
         cx: &mut Context<Self>,
     ) {
-        let result = reply.into_hydrated_snapshot("session.resume");
         let ok = result.is_ok();
         self.snapshot(key, result, false, cx);
         let submitted = ok && self.submit_text(key, text.clone(), typed, cx);

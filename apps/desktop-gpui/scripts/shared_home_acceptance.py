@@ -4,9 +4,9 @@ import os
 import time
 
 from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_OPENING_PROMPT, HOME_OPENING_REPLY,
-                                HOME_QUESTION, HOME_TASK,
+                                HOME_QUESTION, HOME_STOPPED_RESULT, HOME_TASK,
                                 LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
-from parity_driver import apply_rect, require
+from parity_driver import Unavailable, apply_rect, require
 
 
 def check_home_history(frame):
@@ -140,12 +140,19 @@ def long_history(window, out, log):
 
     left, top, right, bottom = apply_rect(opened['anchors']['transcript-viewport'])
 
+    def notch(button):
+        for pressed in (True, False):
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, pressed, 0)
+        window.ids.lib.XFlush(window.ids.display)
+
     def wheel():
         window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-        for pressed in (True, False):
-            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 4, pressed, 0)
-        window.ids.lib.XFlush(window.ids.display)
-        time.sleep(0.05)
+        notch(4)
+        # Sideways notches move nothing, and one of them lands between a page joining and its first paint.
+        settle = time.monotonic() + 0.05
+        while time.monotonic() < settle:
+            notch(6)
+            time.sleep(0.001)
 
     def rows(frame):
         """Where each drawn message sits, by its place counted from the newest."""
@@ -344,8 +351,15 @@ def subagent_bar(window, out, log, canonical_key):
     require(bar['text']['label'] == '1 Active Subagent', f"wrong subagent count: {bar['text']}")
     composer = apply_rect(active['anchors']['composer-input-surface'])
     require(abs(apply_rect(bar)[3] - composer[1]) <= 1.5, f'the bar is not on the text box: {bar} vs {composer}')
-    pill = active['anchors'][f'session-activity/{canonical_key}']['text']['label']
-    require(pill.startswith('Waiting on background') and 'subagent' not in pill, f'the activity pill reads {pill!r}')
+    # The pill shows the activity feed's last sample, read every few seconds, so it may still name the turn
+    # that just ended: wait for the sample taken after it.
+    def pill(frame):
+        return frame['anchors'].get(f'session-activity/{canonical_key}', {}).get('text', {}).get('label', '')
+    try:
+        waiting = pill(window.wait(lambda f: pill(f).startswith('Waiting on background'), 'the activity pill'))
+    except Unavailable:
+        raise Unavailable(f'the activity pill reads {pill(window.read() or active)!r}') from None
+    require('subagent' not in waiting, f'the activity pill reads {waiting!r}')
     window.png(out / 'shared-home-active-task.png')
     return text_box(active)
 
@@ -373,7 +387,8 @@ def subagent_list(window, out, log, canonical_key, docked):
     require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
     log.with_name('home-task.release').touch()
     window.click('noah-home')
-    finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
+    # A task that never confirmed its outcome is told in Home; one that finished well is not.
+    finished = window.wait(lambda f: ['assistant', HOME_STOPPED_RESULT] in f['state']['messages']
                            and f['state']['activityStack']['allSubagents'] == 0
                            and f'subagent-bar/{canonical_key}' not in f['anchors'],
                            'the subagent bar did not leave after the outcome')
@@ -381,6 +396,7 @@ def subagent_list(window, out, log, canonical_key, docked):
     # Opening the task can add a tile, so the text box is measured within Oracle's own.
     settled = text_box(finished)
     require(settled == docked, f'the composer moved when the subagent finished: {docked} then {settled}')
-    require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
+    require(finished['state']['messages'].count(['assistant', HOME_STOPPED_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
+    require(['assistant', HOME_TASK_RESULT] not in finished['state']['messages'], 'Home shows a finish report')
     window.png(out / 'shared-home-task-outcome.png')

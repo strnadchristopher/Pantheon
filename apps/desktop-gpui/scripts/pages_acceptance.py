@@ -1,4 +1,4 @@
-"""Jobs, Artifacts and the Daily recap over the session area: populated, empty, loading and failed, in each look."""
+"""Jobs, Artifacts, the Daily recap and the Fleet over the session area: populated, empty, loading and failed, in each look."""
 import base64
 import json
 import os
@@ -125,6 +125,7 @@ def journey(window, out, log):
     sample = artifacts_sample(Path(log).with_name("made"))
     jobs = Path(log).with_name("routines.json")
     results = Path(log).with_name("results.json")
+    fleet_word = Path(log).with_name("fleet.txt")
     window.runner.contract["viewports"].update({"pages": [1440, 900], "pages-large": [1600, 1000]})
 
     def shot(name):
@@ -137,6 +138,7 @@ def journey(window, out, log):
         jobs.write_text(json.dumps(jobs_sample() if full else {"routines": [], "items": []}), encoding="utf-8")
         results.write_text(json.dumps(results_sample() if full else [{"next": None, "days": []}]), encoding="utf-8")
         made.write_text(json.dumps(sample if full else []), encoding="utf-8")
+        fleet_word.write_text("" if full else "empty", encoding="utf-8")
 
     def show(page, anchor=None):
         window.click("sidebar-artifacts" if page == "results" else f"sidebar-{page}")
@@ -183,8 +185,12 @@ def journey(window, out, log):
                         window.wait(lambda f: "result-row-0" in f["anchors"], "no results")
                     shot(f"results-{state}-{size}-{name}")
                     leave()
+                    show("fleet", "fleet-archie-open")
+                    shot(f"fleet-{state}-{size}-{name}")
+                    leave()
         if part != "looks" and os.environ.get("PARITY_PAGES_BEFORE") != "1":
             artifacts(window, made, sample, seed, show, leave, look, shot)
+            fleet(window, fleet_word, seed, show, leave, look, shot)
             states(window, jobs, results, seed, show, leave, look, shot)
     except Exception:
         shot("failure")
@@ -238,6 +244,36 @@ def artifacts(window, made, sample, seed, show, leave, look, shot):
     window.click("artifact-thread-0")
     window.wait(lambda f: "page" not in f["anchors"] and f["state"].get("session") == "synthetic-096",
                 "an artifact did not open its thread")
+
+
+def fleet(window, word, seed, show, leave, look, shot):
+    """Pause a computer and let it go, be refused, recover from a failed read, and open the chat work belongs to."""
+    window.resize("pages")
+    look("dark")
+    seed(True)
+    show("fleet", "fleet-archie-open")
+    require({"fleet-sonnet-in-use", "fleet-haiku-down", "fleet-noah-open", "fleet-waiting-0"} <= set(window.read()["anchors"]),
+            "a computer or the waiting work is missing")
+    window.click("fleet-archie-pause")
+    window.wait(lambda f: {"fleet-archie-paused", "fleet-archie-resume"} <= set(f["anchors"]), "Pause did not show")
+    shot("fleet-paused")
+    window.click("fleet-archie-resume")
+    window.wait(lambda f: "fleet-archie-open" in f["anchors"], "Resume did not show")
+    word.write_text("refuse", encoding="utf-8")
+    window.click("fleet-archie-pause")
+    window.wait(lambda f: {"fleet-archie-refused", "fleet-archie-open"} <= set(f["anchors"]),
+                "a refused pause did not go back and say so")
+    shot("fleet-refused")
+    word.write_text("fail", encoding="utf-8")
+    window.wait(lambda f: "fleet-retry" in f["anchors"], "a failed read did not say so")
+    require("fleet-archie-open" in window.read()["anchors"], "a failed read dropped the computers it had")
+    shot("fleet-failed")
+    word.write_text("", encoding="utf-8")
+    window.click("fleet-retry")
+    window.wait(lambda f: "fleet-retry" not in f["anchors"], "Try again did not recover")
+    window.click("fleet-work-chart")
+    window.wait(lambda f: "page" not in f["anchors"] and f["state"].get("session") == "synthetic-096",
+                "the work did not open its chat")
 
 
 def states(window, jobs, results, seed, show, leave, look, shot):

@@ -94,6 +94,59 @@ class RouteChoice:
     reason: str
 
 
+_THREAD_BRIEF_LIMIT = 8192
+_THREAD_DESIGN = re.compile(
+    r'\b(?:ui/ux|ui design|ux design|visual (?:design|polish|hierarchy)|wireframes?|mockups?|'
+    r'(?:design|redesign|polish)\b[^\n.!?]{0,60}\b(?:ui|ux|layout|screen|interface|dashboard|app)|'
+    r'(?:animation|responsive layout|design system))\b', re.IGNORECASE)
+_THREAD_HARD = re.compile(
+    r'\b(?:race condition|deadlock|concurrency|state machine|cross[- ](?:cutting|platform|service)|'
+    r'architecture|migration|security boundary|root[- ]cause|redesign|multi[- ](?:file|service)|'
+    r'diagnose|investigate|(?:find|figure out|determine|explain) why|(?:test|benchmark) harness|'
+    r'new (?:backend|engine|protocol|pipeline|integration|feature))\b', re.IGNORECASE)
+_THREAD_GOAL = re.compile(
+    r'^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:goal|task|objective)\b(?:\*\*)?(?:[ \t]*:[ \t]*|[ \t]*\n+)[ \t]*'
+    r'\n*[ \t]*(\S[^\n]*)', re.IGNORECASE | re.MULTILINE)
+_THREAD_ROUTINE = re.compile(
+    r'^[ \t]*(?:[-*][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:'
+    r'(?:check|verify|confirm|look up|look at|find|list|count|report|measure|fetch|show|summarize)\s+\S.{7,}|'
+    r'(?:run|rerun|re-run)\s+(?:the\s+)?(?:\S+\s+){0,3}(?:check|test|build|lint|benchmark|script)s?\b|'
+    r'(?:fix|change|update|remove|rename|correct|replace|add)\b[^\n.!?]{0,72}\b'
+    r'(?:typo|spelling|label|copy|wording|comment|link|version number|one[- ]line)\b|'
+    r'(?:in\s+`[^`\n]{1,80}`\s*,\s*)?(?:fix|patch|change|update)\b[^\n]{0,100}\b'
+    r'(?:off[- ]by[- ]one|wrong default|missing import|wrong field name|single[- ]file)\b)', re.IGNORECASE | re.MULTILINE)
+_THREAD_WORK = re.compile(r'^[ \t]*(?:[-*][ \t]+|\d+[.)][ \t]+)?(?:implement|build|ship|investigate|'
+                          r'refactor|rewrite|deploy|migrate|design|redesign)\b[ \t]+\S', re.IGNORECASE | re.MULTILINE)
+_THREAD_FOLLOWUP_WORK = re.compile(
+    r'(?:^|[.!?;:]\s*|\b(?:and|then|also|next|finally)\s+)'
+    r'(?=[ \t]*(?:[-*][ \t]+|\d+[.)][ \t]+)?(?:then\s+|also\s+)?'
+    r'((?:add|implement|build|ship|change|update|fix|patch|rewrite|refactor|remove|replace|deploy|migrate|design|'
+    r'create|introduce|modify|extend|wire|enable|disable|integrate|write|delete|rename|correct)\s+[^\n.!?;]+))',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def assess_thread(brief: str) -> tuple[str, str]:
+    """Classify the bounded, already-written brief locally; no inference, I/O or quota cost.
+
+    Routine is an explicit lookup/check, known command, or mechanical edit, not an open-ended
+    implementation. Unclear, empty or oversized briefs go to Opus rather than waiting for a helper.
+    """
+    if not isinstance(brief, str) or not brief or len(brief) > _THREAD_BRIEF_LIMIT:
+        return 'hard', 'No bounded brief; defaulted to Opus'
+    if _THREAD_DESIGN.search(brief):
+        return 'design', 'UI design or visual polish'
+    if _THREAD_HARD.search(brief) or _THREAD_WORK.search(brief):
+        return 'hard', 'Complex work or implementation'
+    # A QA bullet near the end of a large assignment isn't its main task.
+    goal = _THREAD_GOAL.search(brief)
+    if any(not _THREAD_ROUTINE.match(action[1]) for action in _THREAD_FOLLOWUP_WORK.finditer(brief)):
+        return 'hard', 'Complex work or implementation'
+    if _THREAD_ROUTINE.match(goal[1] if goal else brief.lstrip()):
+        return 'quick', 'Scoped check, lookup or mechanical edit'
+    return 'hard', 'Scope unclear; defaulted to Opus'
+
+
 def base_id(model: str) -> str:
     """``claude-sonnet-5-5[1m]`` -> ``claude-sonnet-5-5``: a bracketed suffix names a variant
     (context window) of the same model."""

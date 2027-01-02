@@ -60,7 +60,7 @@ fn hidden(message: &Message) -> bool {
 /// thinking phase the provider timed without returning any text.
 pub fn has_thinking(message: &Message) -> bool {
     message.role == "assistant"
-        && (!message.reasoning_text().trim().is_empty()
+        && (message.has_reasoning()
             || message.thinking_started_at.is_some()
             || message.thinking_duration_s.is_some())
 }

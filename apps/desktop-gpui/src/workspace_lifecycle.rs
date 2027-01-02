@@ -180,6 +180,7 @@ mod tests {
             settled: false,
             tried: false,
             kept: None,
+            skill: false,
             delivery: OutboxDelivery::Queued,
         };
         assert!(!app_restart_blocked(true, true, false, &[]));

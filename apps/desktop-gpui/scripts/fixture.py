@@ -20,7 +20,7 @@ if "seed_transcript_details" not in globals():
     from transcript_fixture import (
         seed_transcript_details, seed_long_chat, seed_transcript_paragraphs, stream_transcript_thinking, release_transcript_thinking,
         seed_home, home_request, home_page_request, submit_home_task,
-        HOME, FORMER_HOME, HOME_ATTENTION,
+        HOME, FORMER_HOME, HOME_ATTENTION, paged_capabilities, paged_request,
     )
 if "activity_tick" not in globals():
     from activity_fixture import ACTIVITY_METHODS, activity_request, activity_tick, guard_child_resume, submit_activity
@@ -35,7 +35,7 @@ if "ProjectManagerLane" not in globals():
 if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
 if "SidebarGroupsLane" not in globals():
-    from sidebar_groups_fixture import SidebarGroupsLane, sidebar_groups_enabled
+    from sidebar_groups_fixture import SidebarGroupsLane, seed_goals, sidebar_goals_enabled, sidebar_groups_enabled, tick_goals
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "OracleAttentionLane" not in globals():
@@ -71,7 +71,7 @@ if "GenUiAppLane" not in globals():
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
 if "seed_session_links" not in globals():
-    from session_links_fixture import pet_request, seed_session_links
+    from session_links_fixture import link_lookup, pet_request, seed_session_links
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -235,7 +235,7 @@ class Fixture:
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
-            if os.environ.get("PARITY_SCROLLBAR_ONLY") == "1":
+            if paged_capabilities() or os.environ.get("PARITY_SCROLLBAR_ONLY") == "1":
                 seed_long_chat(self)
             if os.environ.get("PARITY_PARAGRAPHS_ONLY") == "1":
                 seed_transcript_paragraphs(self)
@@ -301,6 +301,8 @@ class Fixture:
         self.sidebar_groups = SidebarGroupsLane(self) if sidebar_groups_enabled() else None
         self.oracle = OracleOverviewLane(self)
         self.attention = OracleAttentionLane(self, write)
+        if sidebar_goals_enabled():
+            seed_goals(self.attention)
         self.notices = NotificationsLane(self, write)
         self.approvals = ApprovalsLane(self)
         self.credentials = CredentialsLane(self.quota_log_path)
@@ -1225,7 +1227,7 @@ class Fixture:
         ]}
 
     def home_request(self, method, p):
-        return home_request(self, method, p)
+        return paged_request(self, method, p) or home_request(self, method, p)
 
     def hold_navigation_resume(self, sid):
         """Empty-tab journey: keep one chat's resume pending while its gate file exists."""
@@ -1280,6 +1282,7 @@ class Fixture:
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
                     + (self.pm.capabilities() if self.board_on else [])
                     + (["session-transcript-v1"] if self.home_dispatch_fixture else [])
+                    + paged_capabilities()
                     + self.oracle.capabilities()
                     + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
@@ -1347,6 +1350,8 @@ class Fixture:
 
     def stored_list(self, p):
         """``session.list {scope: "stored"}``: chats with messages, newest first, one page."""
+        if page := link_lookup(p):
+            return page
         query = p.get("query", "").casefold()
         now = time.time()
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
@@ -1357,7 +1362,7 @@ class Fixture:
                  **({"project_manager": row["project_manager"]}
                     if row.get("project_manager") and os.environ.get("PARITY_PROJECT_MANAGER_ONLY") != "1" else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if (row["messages"] or row.get("navigation_fixture")) and not row.get("job_chat") and not row.get("archived") and not row.get("board_shelved")
+                if (row["messages"] or row.get("navigation_fixture")) and not row.get("job_chat") and (not row.get("archived") or p.get("archived") == "include") and not row.get("board_shelved")
                 and not (p.get("chats_only") and row.get("source") == "subagent")
                 and (query in key.casefold() or query in row["title"].casefold()
                      or any(msg.get("role") in ("user", "assistant") and not msg.get("display_kind")
@@ -1922,6 +1927,8 @@ def main():
             elif routines_enabled():
                 fixture.routine_lane.push_needs(write)
             fixture.attention.tick()
+            if sidebar_goals_enabled():
+                tick_goals(fixture.attention)
             fixture.notices.tick()
             fixture.approvals.tick()
             fixture.usage_hold.tick()
