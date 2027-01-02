@@ -204,3 +204,44 @@ def test_a_picture_sent_mid_turn_leaves_the_rows_already_sent_unchanged(tmp_path
     assert sum(isinstance(row["content"], list) for row in before) == 5
     history.append(turns[5])
     assert request()[:len(before)] == before
+
+
+def _replay_rows(tmp_path, count):
+    """*count* retained picture rows as a rebuilt conversation holds them."""
+    return [{"role": "user", "content": _durable_content(
+        _live_turn(tmp_path, f"r{n}.png", f"photo {n}", data=_PNG + bytes([n]))[0]["content"])} for n in range(count)]
+
+
+def _shown(rows):
+    return [n for n, row in enumerate(rows) if isinstance(row["content"], list)]
+
+
+def test_pictures_that_join_a_turn_never_push_it_past_the_request_ceiling(tmp_path):
+    """Sixteen live pictures joined a turn replaying five: user images are never evicted later, so the window moves."""
+    from agent.image_eviction_policy import OUTBOUND_IMAGE_LIMIT
+    from agent.image_replay import Held, replay_recent_images
+
+    _config(replay_recent_images=5)
+    history, held = _replay_rows(tmp_path, 5), Held()
+    first = [dict(row) for row in history]
+    assert replay_recent_images(first, 5, held) == 5
+    live = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}] * 8} for _ in range(2)]
+    one = [dict(row) for row in history + live[:1]]
+    assert replay_recent_images(one, 5, held) == 5 and one[:5] == first
+    both = [dict(row) for row in history + live]
+    assert replay_recent_images(both, 5, held) + 16 <= OUTBOUND_IMAGE_LIMIT
+
+
+def test_compaction_within_a_turn_keeps_replaying_the_pictures_that_survived_it(tmp_path):
+    from agent.image_replay import Held, replay_recent_images
+
+    _config(replay_recent_images=3)
+    history, held = _replay_rows(tmp_path, 8), Held()
+    before = [dict(row) for row in history]
+    replay_recent_images(before, 3, held)
+    assert _shown(before) == [3, 4, 5, 6, 7]
+    after = [dict(row) for row in [{"role": "user", "content": "summary"}, *history[2:]]]
+    replay_recent_images(after, 3, held)
+    fresh = [dict(row) for row in [{"role": "user", "content": "summary"}, *history[2:]]]
+    replay_recent_images(fresh, 3)
+    assert after == fresh and len(_shown(after)) >= 3

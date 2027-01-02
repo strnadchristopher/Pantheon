@@ -252,9 +252,15 @@ def joins_running(params):
 
 async def join_running(connection, ref, admission_id, status, generation=None, *, person):
     """Hand a row just admitted to the running turn (only *generation*, when named); whether that turn has it.
-    One the turn cannot take stays queued and runs next."""
+    One the turn cannot take stays queued and runs next, and so does every later one until it has started."""
     authority = connection.authority
     handle = authority._handle(ref) if status == 'queued' else None
+    missed = authority.__dict__.setdefault('missed_turn', {})
+    if person and handle is not None and (waiting := missed.pop(ref.session_id, None)):
+        rows = await asyncio.to_thread(lambda: [authority_persistence(authority).admissions.get(admission_id=key) for key in waiting])
+        if waiting := [row.admission_id for row in rows if row is not None and row.status == 'queued']:
+            missed[ref.session_id] = [*waiting, admission_id]
+            return False
     if handle is not None and handle.execution_state == 'running' and generation in (None, handle.execution_generation):
         running = handle.execution_generation
         if (ref.session_id, running) in authority.__dict__.get('steers_awaiting_agent', {}):
@@ -264,6 +270,8 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
                 await steer_own(connection, ref, admission_id, generation, person=person)
             except AuthorityRefusal:
                 steer_when_adopted(connection, ref, admission_id, running, person=person)
+    elif person and handle is not None:
+        missed[ref.session_id] = [admission_id]
     row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=admission_id)
     return row is not None and steer_replayed(row)
 

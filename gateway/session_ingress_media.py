@@ -135,6 +135,8 @@ _media_root = native_inputs_root
 # cleanup of the staging file can change what executes.
 _ATTACHMENT_MIMES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp'})
 _ATTACHMENT_LIMIT = 10
+# A retry of a lost turn sends the retained pictures of every message that turn took: as many as any request may hold.
+RETRY_ATTACHMENT_LIMIT = 20
 _IMAGE_EXT = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'}
 
 
@@ -192,7 +194,7 @@ def admit_attachments(attachments, *, admitted=None):
     ``None``): a lost-ACK retry whose disposable staging file is gone reconciles against it."""
     if attachments is None:
         return {}
-    if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
+    if (not isinstance(attachments, list) or not attachments or len(attachments) > RETRY_ATTACHMENT_LIMIT
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
                    or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):
@@ -203,6 +205,8 @@ def admit_attachments(attachments, *, admitted=None):
     if any(not attachable(path, staging) for path in paths):
         raise AuthorityRefusal('invalid_params')
     mimes, retained = [item['mime'] for item in attachments], [_retained(path) for path in paths]
+    if retained.count(False) > _ATTACHMENT_LIMIT:
+        raise AuthorityRefusal('invalid_params')
     row = admitted() if admitted is not None else None
     committed = row['payload'].get('attachments_v1') if row is not None else None
     try:

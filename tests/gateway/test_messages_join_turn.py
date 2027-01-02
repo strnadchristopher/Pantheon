@@ -419,3 +419,136 @@ async def test_a_retained_picture_replaced_while_it_is_admitted_is_refused(tmp_p
         monkeypatch.setattr(media, 'capture_native_media', replaced)
         with pytest.raises(AuthorityRefusal, match='invalid_params'):
             media.admit_attachments([{'path': str(kept), 'mime': 'image/png'}])
+
+
+def _lose(store, epoch_name):
+    """Boot recovery after a hard kill: every lost turn is closed, and the notice of the last one is returned."""
+    from gateway.session_unattended_unknown import settle_lost_local, settle_recovered_unattended
+    from tests.fixtures.storage_read import transcript_rows
+    epoch = store.runtime.begin_epoch(instance_id=epoch_name)
+    store.admissions.recover(epoch=epoch)
+    assert settle_recovered_unattended(store, epoch) + settle_lost_local(store, epoch) == 1
+    return transcript_rows(store, 's')[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_joined_a_turn_stopped_by_a_restart_is_named_when_its_continuation_is_lost(tmp_path, monkeypatch):
+    """A graceful restart settles the joined message ``interrupted``; the hard kill of the continuation loses both."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    store = authority.persistence
+    with db:
+        monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+        conn = _connection(authority)
+        await _call(conn, 'prompt.submit', text='first', input_id='first')
+        running = store.admissions.claim(epoch=authority.epoch, session_id='s')
+        await _call(conn, 'prompt.submit', text='joined', input_id='joined', queued=True, attachments=[_staged()])
+        joined = _row(authority, 'joined')
+        store.admissions.steer(epoch=authority.epoch, admission_id=joined['admission_id'], generation=running.generation)
+        store.admissions.settle(epoch=authority.epoch, admission_id=running.admission_id, generation=running.generation,
+                                outcome='interrupted', transfers={joined['admission_id']: True})
+        assert _row(authority, 'joined')['outcome'] == 'interrupted'
+        store.admissions.admit(epoch=authority.epoch, principal_id='human', session_id='s', request_id='restart-resume:first',
+                               payload={'text': '[a hidden note]', 'display_v1': {'kind': 'hidden'}, 'restart_resume_v1': {
+                                   'of': running.admission_id, 'attempt': 1, 'text': 'first'}})
+        store.admissions.claim(epoch=authority.epoch, session_id='s')
+        lost = _lose(store, 'next')['display_metadata']
+    assert (lost['submission_id'], lost['text'], len(lost['attachments'])) == ('first', 'first\n\njoined', 1)
+
+
+@pytest.mark.asyncio
+async def test_a_joined_message_whose_answer_was_saved_is_not_offered_again(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    store = authority.persistence
+    with db:
+        monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+        store.admissions.admit(epoch=authority.epoch, principal_id='automation:s', session_id='s', request_id='wake',
+                               payload={'text': 'a wake', 'local_automation_v1': {}})
+        running = store.admissions.claim(epoch=authority.epoch, session_id='s')
+        await _call(_connection(authority), 'prompt.submit', text='joined', input_id='joined', queued=True)
+        joined = _row(authority, 'joined')['admission_id']
+        store.admissions.steer(epoch=authority.epoch, admission_id=joined, generation=running.generation)
+        seed_messages(store, 's', {'role': 'user', 'content': 'a wake'}, {
+            'role': 'user', 'content': 'joined', 'display_metadata': {'steer_admissions': [joined]}},
+            {'role': 'assistant', 'content': 'the answer to joined'})
+        notice = _lose(store, 'next')
+    assert 'joined' not in notice['content'] and not (notice['display_metadata'] or {}).get('text'), notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['agent_message', 'hidden'])
+async def test_a_lost_turn_no_person_wrote_is_never_quoted_as_their_message(tmp_path, monkeypatch, kind):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    store = authority.persistence
+    with db:
+        monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+        store.admissions.admit(epoch=authority.epoch, principal_id='human', session_id='s', request_id='not theirs',
+                               payload={'text': 'words of an agent', 'display_v1': {'kind': kind}})
+        store.admissions.claim(epoch=authority.epoch, session_id='s')
+        notice = _lose(store, 'next')
+    assert notice['display_kind'] == 'failed_turn'
+    assert 'words of an agent' not in notice['content'] and 'your message' not in notice['content'], notice
+    assert not notice['display_metadata'], notice
+
+
+@pytest.mark.asyncio
+async def test_every_picture_of_a_lost_turn_can_be_sent_again_together(tmp_path, monkeypatch):
+    """Two messages of six and five pictures: more than one message may stage, and none of them is gone."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    store = authority.persistence
+    with db:
+        monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+        conn = _connection(authority)
+        await _call(conn, 'prompt.submit', text='first', input_id='first', attachments=[_staged(f'a{n}.png') for n in range(6)])
+        running = store.admissions.claim(epoch=authority.epoch, session_id='s')
+        await _call(conn, 'prompt.submit', text='joined', input_id='joined', queued=True,
+                    attachments=[_staged(f'b{n}.png') for n in range(5)])
+        joined = _row(authority, 'joined')['admission_id']
+        store.admissions.steer(epoch=authority.epoch, admission_id=joined, generation=running.generation)
+        seed_messages(store, 's', {'role': 'user', 'content': 'first'}, {
+            'role': 'user', 'content': 'joined', 'display_metadata': {'steer_admissions': [joined]}})
+        lost = _lose(store, 'next')['display_metadata']
+        assert len(lost['attachments']) == 11 and 'attachments_lost' not in lost
+        authority.epoch = store.runtime.begin_epoch(instance_id='retry')
+        again = await _call(conn, 'prompt.submit', text=lost['text'], input_id='again', attachments=lost['attachments'])
+        assert 'error' not in again, again
+        refused = await _call(conn, 'prompt.submit', text='x', input_id='x', attachments=[_staged(f'c{n}.png') for n in range(11)])
+        assert refused['error']['data']['reason'] == 'invalid_params'
+
+
+@pytest.mark.asyncio
+async def test_a_message_never_passes_an_earlier_one_that_missed_its_turn(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        conn = _connection(authority)
+        await _call(conn, 'prompt.submit', text='next', input_id='next', queued=True)
+        async with authority.sessions['s'].join_lock:
+            steering = asyncio.create_task(_call(conn, 'session.steer', text='earlier', execution_generation=generation))
+            await _sent_or_waiting(authority, steering)
+            turn.release.set()
+            turn.release = asyncio.Event()
+            await async_wait_until(lambda: authority.executing.get('s') not in (None, generation), what='the next turn')
+        await asyncio.wait_for(steering, 10)
+        await _call(conn, 'prompt.submit', text='later', input_id='later')
+        assert turn.agent.steers == []
+        await _finish(authority, turn)
+    # The later one may join the earlier one's own turn, never a turn before it.
+    assert turn.ran[:3] == ['running', 'next', 'earlier'], turn.ran
+
+
+@pytest.mark.asyncio
+async def test_an_explicitly_queued_message_does_not_hold_back_the_next_one(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, _ = await _running(authority, monkeypatch)
+        conn = _connection(authority)
+        await _call(conn, 'prompt.submit', text='for later', input_id='for later', queued=True)
+        await _call(conn, 'prompt.submit', text='now', input_id='now')
+        assert turn.agent.steers == ['now']
+        await _finish(authority, turn)

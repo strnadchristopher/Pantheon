@@ -199,7 +199,9 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
     copies); images still live in the conversation hold slots too. Every retained tool image goes back,
     outside that window (``image_eviction_policy`` bounds them). Returns the number re-attached. ``held``
     carries the encoded files from one request of a turn to the next, and the window's start: a picture that joins
-    the turn never moves it past rows the provider already read."""
+    the turn never moves it past rows the provider already read, unless the request would then hold more user images
+    than any request may (nothing later removes those)."""
+    from agent.image_eviction_policy import OUTBOUND_IMAGE_LIMIT
     held = Held() if held is None else held
     slots = 0
     rows: list[tuple[dict[str, Any], list[tuple[str, Any]], float]] = []
@@ -218,7 +220,9 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
             continue
         rows.append((msg, parts, slots))
         slots += sum(1 for kind, _ in parts if kind == "image")
-    frontier = held.frontier = min(held.frontier, replay_frontier(slots, keep))
+    fresh = replay_frontier(slots, keep)
+    frontier = min(held.frontier, fresh)
+    frontier = held.frontier = fresh if slots - frontier > OUTBOUND_IMAGE_LIMIT else frontier
     attached = 0
     sent: set[str] = set()
     for msg, parts, slot in rows:

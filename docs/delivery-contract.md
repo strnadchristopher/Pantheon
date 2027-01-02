@@ -113,6 +113,8 @@ Events at or below the last applied sequence are ignored, so a replay cannot dra
   the lost message, the full `text` (every message that turn took, a blank line between them) and `attachments`
   as `[{path, mime}]`, which `prompt.submit` accepts for 24 hours. `attachments_lost: true` says some or all
   pictures are gone. A retry is a new message with a new `submission_id`.
+- One retry may carry up to 20 of those retained pictures; a message may stage 10 new ones. A turn no person
+  wrote, or whose joined messages were already answered, closes with a plain notice and no `display_metadata`.
 - A turn killed before its message reached the transcript runs again from the saved message, with its
   attachments and its original `submission_id`.
 
