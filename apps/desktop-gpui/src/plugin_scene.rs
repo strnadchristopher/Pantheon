@@ -64,7 +64,7 @@ pub(super) fn play(id: &SharedString, window: &mut Window, cx: &mut App) -> Opti
         cx.spawn(async move |cx| {
             cx.background_executor().timer(STEP).await;
             let _ = motion.update(cx, |m, _| m.waiting = false);
-            cx.update(|cx| cx.notify(view));
+            let _ = cx.update(|cx| cx.notify(view));
         })
         .detach();
     }
