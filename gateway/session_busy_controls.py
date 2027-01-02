@@ -194,7 +194,8 @@ def person_input_joined(authority, ref):
 
 def _attachments_valid(value):
     """The checks ``session_ingress_media.admit_attachments`` makes of prompt.submit's attachments
-    (shape, image mime, count, a staged file in the image cache), run before any text is steered."""
+    (shape, image mime, count, a path in the image cache), run before any text is steered. Whether the
+    file is still there is the admission's to decide: an exact retry may outlive it."""
     from gateway.platforms.base import get_image_cache_dir
     from gateway.session_ingress_media import _ATTACHMENT_LIMIT, _ATTACHMENT_MIMES
     if (not isinstance(value, list) or not value or len(value) > _ATTACHMENT_LIMIT
@@ -203,7 +204,7 @@ def _attachments_valid(value):
         return False
     staging = get_image_cache_dir().resolve()
     paths = [Path(item['path']) for item in value]
-    return all(path.is_absolute() and path.resolve().parent == staging and path.is_file() for path in paths)
+    return all(path.is_absolute() and path.resolve().parent == staging for path in paths)
 
 
 async def correct(connection, ref, params, *, verb):

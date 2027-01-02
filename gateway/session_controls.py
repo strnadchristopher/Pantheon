@@ -1207,7 +1207,16 @@ class AuthorityConnection:
     async def submit(self, ref, params, *, steer=False, _retry_rewrite=None):
         """Admit a person's prompt. While a turn runs it joins that turn (``joins_running``; *steer*: its sender
         asked for exactly that), and otherwise it is the next turn, so no client has to name a turn."""
+        if ref.session_id not in self.authority.sessions:
+            await self._attach_for_send(ref)
+        live = self.authority.sessions.get(ref.session_id)
+        # Held from arrival, before the assists: a message sent later never passes one still being prepared.
+        async with live.join_lock if live is not None else contextlib.nullcontext():
+            return await self._submit_in_order(ref, params, steer=steer, _retry_rewrite=_retry_rewrite)
+
+    async def _submit_in_order(self, ref, params, *, steer, _retry_rewrite):
         from gateway.session_queued_controls import join_running, joins_running
+        from gateway.session_runtime_workers import track_mutation
         original_text = params.get('text')
         joins = _retry_rewrite is None and (steer or joins_running(params))
         if _retry_rewrite is None and (
@@ -1242,7 +1251,8 @@ class AuthorityConnection:
         # An attached person's send during a restart's after-turn wait is queued for the next owner (an
         # operator socket's always was): a phone or remote desktop sending then lost the message.
         queue = self._operator is True or ref.session_id in self.subscriptions
-        async with self.authority.sessions[ref.session_id].join_lock:  # messages reach the turn in the order sent
+
+        async def admit_and_join():
             receipt = await self.authority.submit(
                 self.actor, submission, queue_while_restarting=queue, resumes_hold=True,
                 typed_style=self._operator is True and params.get("typed_style") is True,
@@ -1250,6 +1260,15 @@ class AuthorityConnection:
                 home_dispatch=True, _retry_rewrite=_retry_rewrite)
             if joins and await join_running(self, ref, receipt.admission_id, receipt.status, person=True):
                 receipt = await self.authority.receipt(self.actor, ref, receipt.admission_id)
+            return receipt
+
+        # A client that disconnects now still gets its message to the turn, ahead of the next one sent.
+        sending = track_mutation(self.authority, admit_and_join())
+        try:
+            receipt = await asyncio.shield(sending)
+        except asyncio.CancelledError:
+            await asyncio.wait({sending})
+            raise
         from gateway.project_board_archive import reopen
         await reopen(self.authority, ref.session_id)
         from gateway.one_off_archive import reopen as reopen_one_off

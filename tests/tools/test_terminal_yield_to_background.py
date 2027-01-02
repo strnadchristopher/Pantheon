@@ -135,3 +135,27 @@ def test_a_command_started_while_a_message_waits_yields_after_its_grace(tmp_path
     agent._drain_pending_steer()  # the turn has the message: later commands are not hurried
     with tool_executor._registered_tool_worker(agent) as tid:
         assert tid not in interrupt_mod._yield_threads
+
+
+def test_a_command_that_ends_as_a_message_arrives_leaves_no_yield_for_the_next_one(monkeypatch):
+    """The worker unregisters between the snapshot of running tools and their yield request."""
+    from agent import interrupt_control
+    agent, tid, real = _Agent(), 987654321, interrupt_control._request_yield
+    agent._tool_worker_threads.add(tid)
+
+    def unregister():
+        with agent._tool_worker_threads_lock:
+            agent._tool_worker_threads.discard(tid)
+        interrupt_mod.set_interrupt(False, tid)
+
+    ending = threading.Thread(target=unregister)
+
+    def racing(thread_id, **kwargs):
+        ending.start()
+        ending.join(.3)
+        real(thread_id, **kwargs)
+
+    monkeypatch.setattr(interrupt_control, "_request_yield", racing)
+    agent.yield_foreground_commands()
+    ending.join(5)
+    assert interrupt_mod.consume_yield(tid) is False

@@ -3105,6 +3105,26 @@ def _requeue_pending_steer(agent, steer_text: str) -> None:
     requeue_drained_steer(agent, steer_text)
 
 
+def append_steer_row(agent, messages: list, steer_text: str) -> bool:
+    """Append drained steer text as its own user row at the transcript tail. One that carries saved
+    admissions is stored before any request can include it, so a crash never runs it again; when it
+    cannot be stored it goes back to the buffer. Returns whether the row was appended."""
+    from agent.interrupt_control import last_drained_steer_tickets
+    saved_admissions = last_drained_steer_tickets(agent, steer_text)
+    messages.append(spoken_steer_row(agent, steer_text))
+    if not saved_admissions:
+        return True
+    try:
+        stored = agent._flush_messages_to_session_db(messages) is not False
+    except Exception:
+        _ra().logger.warning("Could not store a steer before sending it", exc_info=True)
+        stored = False
+    if not stored:
+        messages.pop()
+        _requeue_pending_steer(agent, steer_text)
+    return stored
+
+
 def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: int) -> None:
     """Persist any pending /steer text as a standalone user message.
 
@@ -3139,7 +3159,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         # user message (which persists like any other user turn).
         _requeue_pending_steer(agent, steer_text)
         return
-    messages.append(spoken_steer_row(agent, steer_text))
+    if not append_steer_row(agent, messages, steer_text):
+        return
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

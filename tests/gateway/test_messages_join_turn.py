@@ -1,6 +1,8 @@
 """A person's message is handled by the turn that is running when it arrives, once, whatever the client
 knew about that turn. A message that misses the turn is the next one, ahead of queued automation."""
 import asyncio
+from pathlib import Path
+import threading
 
 import pytest
 
@@ -100,3 +102,94 @@ async def test_an_exact_retry_of_a_joined_message_is_not_delivered_twice(tmp_pat
         await _finish(authority, turn)
         await _call(conn, 'prompt.submit', text='once', input_id='once')
     assert turn.ran == ['running']
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_disconnects_mid_send_loses_neither_its_message_nor_the_order(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    committing, commit = threading.Event(), threading.Event()
+    admissions = type(authority.persistence.admissions)
+    steer = admissions.steer
+
+    def slow(self, **kwargs):
+        committed = steer(self, **kwargs)
+        committing.set()
+        commit.wait(20)
+        return committed
+
+    with db:
+        turn, _ = await _running(authority, monkeypatch)
+        conn = _connection(authority)
+        monkeypatch.setattr(admissions, 'steer', slow)
+        first = asyncio.create_task(_call(conn, 'prompt.submit', text='first', input_id='first'))
+        await asyncio.to_thread(committing.wait, 20)
+        monkeypatch.setattr(admissions, 'steer', steer)
+        first.cancel()
+        second = asyncio.create_task(_call(conn, 'prompt.submit', text='second', input_id='second'))
+        await asyncio.sleep(.3)
+        commit.set()
+        await second
+        assert turn.agent.steers == ['first', 'second']
+        await _finish(authority, turn)
+    assert turn.ran == ['running']
+
+
+@pytest.mark.asyncio
+async def test_a_picture_retry_answers_after_its_staged_file_is_gone(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        conn, staged = _connection(authority), _staged()
+        send = dict(execution_generation=generation, text='look', submission_id='picture', attachments=[staged])
+        sent = await _call(conn, 'session.steer', **send)
+        Path(staged['path']).unlink()
+        again = await _call(conn, 'session.steer', **send)
+        assert again.get('result', again).get('admission_id') == sent['result']['admission_id'], again
+        assert turn.agent.steers == ['look']
+        await _finish(authority, turn)
+
+
+@pytest.mark.asyncio
+async def test_a_message_still_being_prepared_is_not_passed_by_a_later_one(tmp_path, monkeypatch):
+    from gateway import session_assist
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    preparing, prepared, prepare = asyncio.Event(), asyncio.Event(), session_assist.prepare_submit
+
+    async def slow(connection, ref, params):
+        if params['text'] == 'first':
+            preparing.set()
+            await prepared.wait()
+        return await prepare(connection, ref, params)
+
+    monkeypatch.setattr(session_assist, 'prepare_submit', slow)
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        conn = _connection(authority)
+        first = asyncio.create_task(_call(conn, 'prompt.submit', text='first', input_id='first'))
+        await asyncio.wait_for(preparing.wait(), 20)
+        second = asyncio.create_task(_call(conn, 'session.steer', text='second', submission_id='second',
+                                           execution_generation=generation))
+        await asyncio.sleep(.3)
+        prepared.set()
+        await asyncio.gather(first, second)
+        assert turn.agent.steers == ['first', 'second']
+        await _finish(authority, turn)
+
+
+@pytest.mark.asyncio
+async def test_a_picture_the_ending_turn_never_read_is_the_next_turn_once(tmp_path, monkeypatch):
+    """Sent while the model wrote its last words: no tool batch follows, so nothing drained it."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, _ = await _running(authority, monkeypatch)
+        joined, steer = [], turn.agent.steer
+        monkeypatch.setattr(turn.agent, 'steer', lambda text, images=(), ticket=None: joined.append(ticket) or steer(text, images))
+        monkeypatch.setattr(turn.agent, 'withdraw_steer', joined.__contains__, raising=False)
+        await _call(_connection(authority), 'prompt.submit', text='look', input_id='look', attachments=[_staged()])
+        await _finish(authority, turn)
+    assert turn.ran == ['running', 'look']
+    assert _row(authority, 'look')['outcome'] == 'completed'

@@ -182,7 +182,7 @@ def prepare_iteration(
     # break the prompt cache — same contract as apply_pending_steer_to_tool_results).
     _pre_api_steer = agent._drain_pending_steer()
     if _pre_api_steer:
-        _inject_steer_after_newest_tool_result(agent, messages, _pre_api_steer)
+        _inject_pending_steer(agent, messages, _pre_api_steer, current_turn_user_idx)
 
     # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the
     # newest tool result; off with no budget.
@@ -286,18 +286,20 @@ def _previous_tool_round(messages: Any) -> list:
     return []
 
 
-def _inject_steer_after_newest_tool_result(agent: Any, messages: Any, steer_text: str) -> None:
-    """Append the steer marker as a standalone user row after the newest tool message; with no
-    tool message, put the text back so the post-tool-execution drain delivers it later."""
-    for _si in range(len(messages) - 1, -1, -1):
-        _sm = messages[_si]
-        if isinstance(_sm, dict) and _sm.get("role") == "tool":
-            from agent.voice_turn_route import spoken_steer_row
-            messages.insert(_si + 1, spoken_steer_row(agent, steer_text))
-            logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", _si)
-            return
-    from agent.agent_runtime_helpers import _requeue_pending_steer
-    _requeue_pending_steer(agent, steer_text)
+def _inject_pending_steer(agent: Any, messages: Any, steer_text: str, turn_start: Any = None) -> None:
+    """Append the steer marker as a standalone user row at the tail once this turn (from *turn_start*) has a
+    tool result. Otherwise put the text back for a later drain. Never further up: inserting it there would
+    change history the model has already seen."""
+    from agent.agent_runtime_helpers import _requeue_pending_steer, append_steer_row
+    if isinstance(turn_start, int):
+        worked = any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_start + 1:])
+    else:
+        worked = next((m.get("role") for m in reversed(messages)
+                       if isinstance(m, dict) and m.get("role") != "user"), None) == "tool"
+    if worked:
+        append_steer_row(agent, messages, steer_text)
+    else:
+        _requeue_pending_steer(agent, steer_text)
 
 
 @dataclass

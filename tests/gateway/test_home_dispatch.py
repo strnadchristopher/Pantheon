@@ -154,6 +154,9 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
     class TaskAgent(InterruptControlMixin):
         _execution_thread_id = None
 
+        def _flush_messages_to_session_db(self, messages):
+            return True
+
     task_agent = TaskAgent()
     store = authority.persistence
 

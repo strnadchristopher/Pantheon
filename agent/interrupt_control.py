@@ -188,9 +188,11 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         drained, parts = vars(agent).pop("_steer_last_drain", (None, None))
         if drained != steer_text or not parts:
             parts = [SteerPart(None, steer_text)]
+        elif vars(agent).get("_steer_last_drain_person"):
+            agent._person_steer_waiting = True  # still unread: a command must yield to it
         for part in parts:
             _steer_fates(agent).pop(part.ticket, None)
-        _set_steer_parts(agent, _steer_parts(agent) + parts)
+        _set_steer_parts(agent, list(parts) + _steer_parts(agent))  # ahead of anything newer
 
 
 def _ic_codex_method(agent, name: str):
@@ -469,9 +471,9 @@ class InterruptControlMixin:
             return
         with tracker_lock:
             self._person_steer_waiting = True
-            worker_tids = list(tracker)
-        for tid in worker_tids:
-            _request_yield(tid)
+            # Under the lock: a worker that ends now unregisters after this and clears its own request.
+            for tid in tracker:
+                _request_yield(tid)
 
     def _has_pending_redirect(self) -> bool:
         """Return whether an active-turn redirect is waiting to be applied."""
@@ -497,7 +499,8 @@ class InterruptControlMixin:
                 if part.ticket is not None:
                     _steer_fates(self)[part.ticket] = True
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
-        self._person_steer_waiting = False
+            self._steer_last_drain_person = vars(self).get("_person_steer_waiting", False)
+            self._person_steer_waiting = False
         return text
 
     def _drain_leftover_steer(self) -> Optional[str]:

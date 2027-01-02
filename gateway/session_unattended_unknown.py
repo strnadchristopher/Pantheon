@@ -106,7 +106,7 @@ def settle_recovered_unattended(store, epoch) -> int:
 
 
 def settle_lost_local(store, epoch) -> int:
-    """Boot recovery, after ``recover_lost_at_boot`` kept the turns whose actions may have run ``unknown``: close
+    """Boot recovery, once ``recover_lost_at_boot`` has kept the turns whose actions may have run ``unknown``: close
     each one a person sent from a local surface, quoting their message, so what they queued behind it runs.
     Nothing re-runs. Synchronous; runs off the owner loop."""
     from agent.turn_failure_copy import lost_message_notice

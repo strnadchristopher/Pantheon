@@ -112,6 +112,17 @@ class TestSteerDrain:
         assert agent.withdraw_steer("t") is True
         assert agent._pending_steer == "note"
 
+    def test_a_drained_steer_put_back_stays_ahead_of_a_newer_one_and_still_yields_commands(self):
+        from agent.agent_runtime_helpers import _requeue_pending_steer
+        agent = _bare_agent()
+        agent.steer("first", ticket="1")
+        agent._person_steer_waiting = True
+        drained = agent._drain_pending_steer() or ""
+        agent.steer("second", ticket="2")
+        _requeue_pending_steer(agent, drained)
+        assert agent._pending_steer == "first\nsecond"
+        assert agent._person_steer_waiting is True, "nothing read the message: a command must still yield to it"
+
     def test_the_leftover_drain_hands_back_only_ticketless_steers(self):
         agent = _bare_agent()
         agent.steer("typed /steer")
@@ -735,7 +746,7 @@ class TestPreApiCallSteerDrain:
         """A steer pending when the loop builds api_messages lands THIS iteration as a
         standalone user row after the newest tool result; the (already persisted, append-only)
         tool row is byte-identical afterwards so replay cannot diverge from the live request."""
-        from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
+        from agent.turn_iteration_prep import _inject_pending_steer
 
         agent = _bare_agent()
         tool_row = {"role": "tool", "content": "output here", "tool_call_id": "tc1"}
@@ -748,7 +759,7 @@ class TestPreApiCallSteerDrain:
             tool_row,
         ]
         agent.steer("focus on error handling")
-        _inject_steer_after_newest_tool_result(agent, messages, agent._drain_pending_steer())
+        _inject_pending_steer(agent, messages, agent._drain_pending_steer())
         assert tool_row == before
         assert messages[-2] is tool_row
         assert messages[-1]["role"] == "user"
@@ -956,3 +967,51 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
         wire = agent.client.chat.completions.create.call_args.kwargs["messages"]
         wire_assistants = [m for m in wire if m.get("role") == "assistant"]
         assert wire_assistants[0]["content"] == "visible text"
+
+
+_ROUND = [{"role": "user", "content": "go"},
+          {"role": "assistant", "content": None, "tool_calls": [{"id": "c", "type": "function", "function": {"name": "t", "arguments": "{}"}}]},
+          {"role": "tool", "tool_call_id": "c", "content": "ok"}]
+
+
+class TestSteerPlacement:
+    """A steer goes at the end of what the model has seen, in the order sent, saved before it is sent."""
+
+    def _agent(self, saves=True):
+        agent = _bare_agent()
+        agent.saved = []
+        agent._flush_messages_to_session_db = lambda messages, *_: (agent.saved.append(list(messages)), saves)[1]
+        return agent
+
+    def test_a_steer_that_arrives_after_the_tool_batch_follows_the_one_before_it(self):
+        from agent.turn_iteration_prep import _inject_pending_steer
+        agent, messages = self._agent(), list(_ROUND)
+        agent.steer("first", ticket="1")
+        agent._apply_pending_steer_to_tool_results(messages, 1)
+        agent.steer("second", ticket="2")
+        _inject_pending_steer(agent, messages, agent._drain_pending_steer())
+        assert ["first" in m["content"] or "second" in m["content"] for m in messages[3:]] == [True, True]
+        assert "first" in messages[3]["content"] and "second" in messages[4]["content"]
+
+    def test_a_steer_never_lands_inside_an_earlier_turn(self):
+        from agent.turn_iteration_prep import _inject_pending_steer
+        agent = self._agent()
+        messages = [*_ROUND, {"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}]
+        before = list(messages)
+        agent.steer("now", ticket="1")
+        _inject_pending_steer(agent, messages, agent._drain_pending_steer(), 4)
+        assert messages == before
+        assert agent._pending_steer == "now"
+
+    def test_a_ticketed_steer_is_saved_before_the_model_can_read_it(self):
+        agent, messages = self._agent(), list(_ROUND)
+        agent.steer("first", ticket="1")
+        agent._apply_pending_steer_to_tool_results(messages, 1)
+        assert agent.saved and agent.saved[-1][-1] is messages[-1]
+
+    def test_a_steer_that_cannot_be_saved_stays_buffered(self):
+        agent, messages = self._agent(saves=False), list(_ROUND)
+        agent.steer("first", ticket="1")
+        agent._apply_pending_steer_to_tool_results(messages, 1)
+        assert messages == _ROUND
+        assert agent.withdraw_steer("1") is True, "its admission goes back to the queue"

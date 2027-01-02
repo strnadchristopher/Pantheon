@@ -180,7 +180,8 @@ def test_corrections_are_generation_fenced_and_consumed_by_same_provider_loop(tm
                                            execution_generation=generation, text='CORRECT_' + verb.upper())
                     assert result.get('result', {}).get('status') == status, result
                     assert result['result']['execution_generation'] == generation
-                    queue = await rpc(ws, 'prompt.submit', session_id=sid, input_id=verb + '-queue', text='FIFO_' + verb.upper())
+                    queue = await rpc(ws, 'prompt.submit', session_id=sid, input_id=verb + '-queue',
+                                      text='FIFO_' + verb.upper(), queued=True)
                     assert queue['result']['status'] == 'queued'
                     peer.release.set()
                     await settled(home)

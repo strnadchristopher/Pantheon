@@ -85,8 +85,7 @@ class LiveSession:
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Held by a person's send from its admission until the running turn has it, before ``mutation_lock``.
-    join_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    join_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # a person's send, admitted until joined; outer to mutation_lock
     # Held by the FIFO claim and by compress across its summarization (which runs outside
     # ``mutation_lock``, so admissions are not parked behind an LLM call): no turn is claimed
     # under a compression that is still preparing its replacement transcript.
@@ -960,8 +959,8 @@ class SessionAuthority:
         A fresh human submission also closes a turn lost in a prior owner epoch when
         ``resume_interrupted`` is enabled. Outbox replay admits the saved input behind that turn.
 
-        ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
-        input. It is set for a person's own send only, which is admitted ahead of queued automation. ``_oracle_project`` binds an Oracle handoff to the receiving Project Manager;
+        ``home_dispatch`` marks a person's own send: the viewer's permission for Home input, admitted ahead of
+        queued automation. ``_oracle_project`` binds an Oracle handoff to the receiving Project Manager;
         ``_agent_message`` holds the fields of ``session_agent_message.stamp``. All are server-side, never payload fields.
         ``_retry_rewrite`` is similarly internal. It pins the failed prompt and commits
         its rewind with the next admission, so a refused send retains the original."""
@@ -1947,17 +1946,15 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await persistence.aio.admissions.recover(epoch=epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
-    from gateway.session_unattended_unknown import settle_lost_local, settle_recovered_unattended
+    from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
     # A person's Stop pauses their queue across the restart; a turn the restart itself interrupted
     # continues from its transcript at the head of its queue, before any FIFO is scheduled.
     from gateway.session_queue_hold import load_boot_holds
     from gateway.session_restart_resume import recover_lost_at_boot, resume_at_boot
     boot_holds = await asyncio.to_thread(load_boot_holds, persistence)
-    # A hard kill settled nothing: a person's lost turn whose transcript ends at a safe point
-    # resumes too; one with an unanswered side-effecting tool call is closed and never runs again.
+    # A hard kill settled nothing: a person's lost turn resumes from a safe point, or closes and never runs again.
     await asyncio.to_thread(recover_lost_at_boot, persistence, epoch, boot_holds)
-    await asyncio.to_thread(settle_lost_local, persistence, epoch)
     await asyncio.to_thread(resume_at_boot, persistence, epoch, boot_holds)
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
