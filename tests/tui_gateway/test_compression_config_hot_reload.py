@@ -156,7 +156,7 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
         threshold_percent=0.85,
         config_context_length=1_000_000,
         threshold_tokens_cap=_default_cap(),
-        max_prompt_tokens=150_000,
+        max_prompt_tokens=300_000,
         quiet_mode=True,
     )
     agent = SimpleNamespace(

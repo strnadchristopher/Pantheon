@@ -1,6 +1,6 @@
 """The absolute prompt cap (``compression.max_prompt_tokens``) and ``compression.prepare_ahead`` work together.
 
-Pantheon caps every route's prompt at ``max_prompt_tokens`` (default 150000) regardless of how large the model's
+Pantheon caps every route's prompt at ``max_prompt_tokens`` (default 300000) regardless of how large the model's
 window is, and ``prepare_ahead`` is on by default. The cap is what lowers the compressor's trigger on a big
 window, so the prepared pass must start in the band below the CAP (not below the far-away percentage trigger),
 and the compaction the cap fires must splice that prepared summary instead of writing a second one.

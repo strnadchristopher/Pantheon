@@ -65,8 +65,9 @@ from persistence.core.errors import PersistenceError
 logger = logging.getLogger(__name__)
 
 # Start a pass once the real prompt count is within this fraction of the
-# compaction trigger (a band below ``threshold_tokens``).
-PREPARE_BAND_RATIO = 0.12
+# compaction trigger (a band below ``threshold_tokens``). Writing the summary takes about 90 s, which is
+# four or five steps of ~15K tokens each: a narrower band leaves the agent waiting for the rest of it.
+PREPARE_BAND_RATIO = 0.2
 # Minimum pause after a failed pass (the summariser's own cooldown applies when longer).
 _FAILED_PASS_BACKOFF_SECONDS = 60.0
 # Background passes running across the process (a cancelled pass frees its slot as it unwinds; its
