@@ -7,6 +7,8 @@ import os
 import time
 from unittest.mock import patch
 
+from parity_driver import require
+
 
 def exercise(parent, out):
     # Work that never ends, so the ordinary restart keeps waiting until Force update takes over.
@@ -58,5 +60,13 @@ def journey(window, out):
     window.click("force-update-go")
     shows("up-to-date")
     window.wait(lambda f: "update-backend-active" in f["anchors"], "the result did not name its threads")
-    shot("result")
+    window.wait(lambda f: "restart-backend" in f["anchors"], "Restart backend is not offered when up to date")
+    # Two buttons never squeeze the line: it stays on one row, with them beside it or below.
+    for size in ("narrow", "wide"):
+        window.resize(size)
+        anchors = window.read()["anchors"]
+        line, control = (anchors[name]["rect"] for name in ("update-backend-state-up-to-date", "restart-backend"))
+        require(
+            line[3] - line[1] < 30 * 64 and (control[1] >= line[3] or control[0] >= line[2]), f"the line is squeezed at {size}: {line} {control}")
+        shot(f"result-{size}")
     print("force update: asked, cancelled, took over a waiting restart, held, rolled back, updated", flush=True)

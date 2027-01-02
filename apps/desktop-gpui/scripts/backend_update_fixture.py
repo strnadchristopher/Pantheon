@@ -47,7 +47,7 @@ def backend_update_check(fixture, params):
                 "Paula: Core is partway through a release (gh release create v0.0.9)"] if fixture.cutover_polls == 1 else [])
     if fixture.backend_updated:
         return {"current": build, "selected_commit": "b" * 40, "running_commit": "b" * 40,
-                "running_version": "0.15.0", "available": None, "handoff_required": False,
+                "running_version": "0.15.0", "available": None, "handoff_required": False, "can_restart": True,
                 "message": "The running backend matches the Pantheon release.", "job": job}
     if not fixture.backend_staged:
         return {"current": None, "selected_commit": None, "running_commit": "a" * 40,
