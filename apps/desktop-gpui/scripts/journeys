@@ -91,6 +91,7 @@ src/kpi.rs logic
 src/landing.rs PARITY_HOME_ONLY=1
 src/lib.rs logic
 src/library_ui.rs full
+src/linux_status_item.rs PARITY_TRAY_ONLY=1
 src/linux_tray.rs logic
 src/local_attach.rs logic
 src/local_runtime.rs logic
@@ -271,6 +272,7 @@ scripts/oracle_overview* PARITY_ORACLE_OVERVIEW_ONLY=1,PARITY_ORACLE_ATTENTION_O
 scripts/oracle_attention* PARITY_ORACLE_ATTENTION_ONLY=1
 scripts/notifications_* PARITY_NOTIFICATIONS_ONLY=1
 scripts/notification_service.py PARITY_NOTIFICATIONS_ONLY=1
+scripts/tray_* PARITY_TRAY_ONLY=1
 scripts/approvals_* PARITY_APPROVALS_ONLY=1
 scripts/slow_answers* PARITY_APPROVALS_ONLY=1,PARITY_ORACLE_ATTENTION_ONLY=1,PARITY_NOTIFICATIONS_ONLY=1
 scripts/credentials_* PARITY_CREDENTIALS_ONLY=1
