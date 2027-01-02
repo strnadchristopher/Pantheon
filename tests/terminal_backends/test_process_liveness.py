@@ -54,6 +54,25 @@ def test_frozen_subprocess_stalls_and_wakes_only_its_owner(tmp_path, monkeypatch
         registry.kill_process(session.id)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="requires /proc/<pid>/wchan")
+def test_job_waiting_on_a_timer_is_not_stalled(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("agent: {turn_liveness: {process_stall_s: 0.2}}\n", encoding="utf-8")
+    monkeypatch.setattr("terminal_backends.process_registry.HEARTBEAT_TICK_SECONDS", 0.05)
+    registry = ProcessRegistry()
+    session = registry.spawn_local("sleep 30; echo done", cwd=str(tmp_path), session_key="test-session")
+    session.notify_on_complete = True
+    try:
+        deadline = time.monotonic() + 1.5  # several stall windows
+        while time.monotonic() < deadline:
+            time.sleep(0.05)  # health: allow HX013 -- the job must sit idle for real time
+            assert registry.poll(session.id).get("stalled") is not True
+        _, waiting = session_process_activity(registry, ("test-session",))
+        assert waiting == (session.id,)
+    finally:
+        registry.kill_process(session.id)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux read_chars/write_chars counters")
 def test_quiet_job_moving_bytes_is_not_stalled_until_the_bytes_stop(tmp_path, monkeypatch):
     """``ssh host 'job > log'`` waiting on remote work: no local CPU, no output, no disk writes, only

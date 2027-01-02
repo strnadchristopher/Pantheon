@@ -75,6 +75,18 @@ def _counters(session) -> dict[tuple[int, float], tuple[float, int | None, int |
         return {}
 
 
+def _on_timer(counters) -> bool:
+    """Is any process asleep on a timer (``sleep 1200``, ``time.sleep``)? A job waiting for a set
+    time is doing what it was told, so it must not wake its agent as stalled. Linux only."""
+    for pid, _ in counters:
+        try:
+            if "nanosleep" in Path(f"/proc/{pid}/wchan").read_text(encoding="utf-8"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def track_process_activity(session) -> None:
     sid = session.parent_session_id or session.session_key
     if not sid:
@@ -137,7 +149,7 @@ def _update_sample(session, activity, counters, now, mono) -> str | None:
     activity.last_output_at = session.last_output_at
     if not shared:
         activity.last_progress = mono  # restart the CPU observation window after an unsupported sample
-    if output_changed or cpu or moved or (counters.keys() - shared):
+    if output_changed or cpu or moved or (counters.keys() - shared) or _on_timer(counters):
         activity.last_progress, activity.last_progress_at = mono, now
 
     stalled = bool(activity.window and cpu == 0 and not output_changed and not moved
