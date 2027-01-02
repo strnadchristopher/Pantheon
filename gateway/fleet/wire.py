@@ -25,7 +25,7 @@ FINAL_STATES = frozenset({'exited', 'cancelled', 'limit', 'failed', 'rejected', 
 JOB_ID = re.compile(r'[a-z0-9-]{8,64}')
 CLOSE_REFUSED, CLOSE_VERSION, CLOSE_REPLACED, CLOSE_GAP = 4401, 4406, 4409, 4410
 # The files a machine gets. Their hash is the helper's version.
-PAYLOAD = ('__init__.py', 'wire.py', 'metrics.py', 'supervisor.py', 'helper.py')
+PAYLOAD = ('__init__.py', 'wire.py', 'metrics.py', 'supervisor.py', 'room.py', 'helper.py')
 
 
 def version(folder=None):

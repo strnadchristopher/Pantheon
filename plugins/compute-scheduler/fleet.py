@@ -6,7 +6,7 @@ from . import machines, opening, placement, store
 
 
 def _work(row, kind=None):
-    paused = kind is None and row['paused']
+    paused = row['paused']
     return {'id': row['id'], 'kind': kind or row['kind'], 'title': row['title'], 'owner': row['owner'],
             'state': 'paused' if paused else row['state'], 'started': row['started']}
 
@@ -36,7 +36,7 @@ def _computer(db, host, now):
 
 def _waiting(row, kind=None):
     return {'id': row['id'], 'kind': kind or row['kind'], 'title': row['title'], 'owner': row['owner'], 'why': row['note'],
-            'since': row['created'] if kind else row['since'], 'hosts': {row['host']: row['note']} if kind else json.loads(row['refusals'])}
+            'since': row['created'] if kind else row['since'], 'hosts': {row['host']: row['note']} if kind and not row['anywhere'] else json.loads(row['refusals'])}
 
 
 def snapshot(now=None):

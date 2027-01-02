@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-link, opening, reservations, store, tool, ui, watcher, windows = (import_module(f'plugins.compute-scheduler.{name}') for name in (
-    'link', 'opening', 'reservations', 'store', 'tool', 'ui', 'watcher', 'windows'))
+link, machines, opening, reservations, store, tool, ui, watcher, windows = (import_module(f'plugins.compute-scheduler.{name}') for name in (
+    'link', 'machines', 'opening', 'reservations', 'store', 'tool', 'ui', 'watcher', 'windows'))
 TZ = 'America/Chicago'
 HOURS = 'Sun-Fri 02:00-16:00'
 
@@ -128,18 +128,91 @@ def test_the_probe_reports_free_disk():
     assert import_module('plugins.compute-scheduler.remote').probe()['disk_free'] > 0
 
 
-def test_a_failure_is_retried_on_the_other_host_then_reported_once(db, far):
-    job, now = add(db, at(28, 3), other_host='sonnet'), at(28, 3)
+def test_a_failed_command_is_reported_at_once_and_a_vanished_one_runs_again_elsewhere(db, far):
+    now = at(28, 3)
+    failed, vanished = (add(db, now, other_host='sonnet') for _ in range(2))
     watcher.tick(db, now, far)
-    far.end(f'{job}-1', code=1)
-    watcher.tick(db, now + 60, far)
-    assert state(db, job) == ('queued', 'sonnet') and notices(db) == []
+    far.end(f'{failed}-1', code=1)
+    del far.runs[f'{vanished}-1']
+    watcher.tick(db, now + 10, far)
+    assert state(db, failed)[0] == 'failed' and notices(db) == ['It failed: it exited with code 1.']
+    assert state(db, vanished) == ('queued', 'sonnet')
     watcher.tick(db, now + 300, far)
-    assert far.runs[f'{job}-2']['ssh'] == 'm1'
-    far.end(f'{job}-2', code=1)
-    for later in (360, 420):
-        watcher.tick(db, now + later, far)
-    assert state(db, job)[0] == 'failed' and len(notices(db)) == 1
+    assert far.runs[f'{vanished}-2']['ssh'] == 'm1'
+
+
+GB = 1024 ** 3
+
+
+def report(db, now, **hosts):
+    """What each helper says. ``needed``: a game or a call."""
+    for name, (features, load, person) in hosts.items():
+        said = {'name': name, 'connected': True, 'platform': 'darwin' if name == 'sonnet' else 'linux', 'features': features,
+                'metrics': {'at': now, 'load1': load, 'cpus': 8, 'ram_total': 32 * GB, 'ram_free': 16 * GB, 'disk_free': 200 * GB,
+                            'person': {'active': bool(person), 'needed': person == 'needed'}}}
+        db.execute('INSERT OR REPLACE INTO reports VALUES (?,?,?,NULL)', (name, json.dumps(said), now))
+
+
+def roam(db, now, **needs):
+    return add(db, now, anywhere=1, needs=machines.Needs(**needs).model_dump_json())
+
+
+def test_a_job_that_names_no_computer_goes_to_the_least_busy_one_that_has_what_it_needs(db, far):
+    now = at(28, 9)
+    report(db, now, archie=(['cargo'], 6, None), haiku=(['cargo'], 1, None), sonnet=(['xcode'], 0, None))
+    build, app = roam(db, now, features=['cargo']), roam(db, now, xcode=True)
+    watcher.tick(db, now, far)
+    assert (state(db, build), state(db, app)) == (('running', 'haiku'), ('running', 'sonnet'))
+
+
+def test_work_runs_beside_someone_typing_only_when_nothing_else_is_free_and_never_beside_a_game(db, far):
+    now = at(28, 9)
+    report(db, now, archie=(['cargo'], 0, 'needed'))
+    job = roam(db, now, features=['cargo'])
+    watcher.tick(db, now, far)
+    row = store.job(db, job)
+    assert row['state'] == 'queued' and 'game or a call' in json.loads(row['refusals'])['archie']
+    report(db, now, archie=(['cargo'], 0, 'active'), haiku=(['cargo'], 5, None))
+    first = roam(db, now, features=['cargo'])
+    watcher.tick(db, now, far)
+    assert state(db, job) == ('running', 'haiku') and state(db, first) == ('running', 'haiku')
+    report(db, now + 1, archie=(['cargo'], 0, 'active'), haiku=(['cargo'], 16, None))
+    beside = roam(db, now + 1, features=['cargo'])
+    watcher.tick(db, now + 1, far)
+    assert state(db, beside) == ('running', 'archie')
+
+
+def test_a_job_that_gave_way_reads_as_paused_and_is_not_cut_short(db, far):
+    now, job = at(28, 3), add(db, at(28, 3), seconds=600)
+    watcher.tick(db, now, far)
+    far.runs[f'{job}-1'].update(paused=True, keeps_time=True)
+    watcher.tick(db, now + 3 * 3600, far)
+    row = store.job(db, job)
+    assert (row['state'], row['paused']) == ('running', 1) and 'paused' in row['note'] and not notices(db)
+    far.runs[f'{job}-1']['paused'] = False
+    watcher.tick(db, now + 3 * 3600 + 10, far)
+    assert store.job(db, job)['paused'] == 0
+
+
+def test_an_agent_asks_by_need_and_gets_the_result_in_the_same_call(db, monkeypatch):
+    from gateway import compute_watch, local_desktop_ui
+    monkeypatch.setattr(local_desktop_ui, 'project_turn', lambda task_id: (SimpleNamespace(), 'chat'))
+    monkeypatch.setattr(compute_watch, 'leads', lambda authority, chat: False)
+    report(db, time.time(), **{name: (['cargo'], 0, None) for name in ('archie', 'haiku', 'sonnet', 'noah')})
+    db.commit()
+    ask = {'action': 'submit', 'title': 'Build', 'command': 'true', 'minutes': 5}
+    refused = json.loads(tool.compute_queue({**ask, 'tools': ['blender']}))
+    assert 'No computer can run this' in refused['error'] and not store.jobs(db, 'queued')
+
+    def finish(_seconds):
+        with store.opened() as other:
+            row = store.jobs(other, 'queued')[0]
+            store.change(other, row['id'], state='done', ended=1, tail='all good')
+            store.notify(other, row, 1, 'It finished.', problem=False)
+    monkeypatch.setattr(tool.time, 'sleep', finish)
+    answer = json.loads(tool.compute_queue({**ask, 'tools': ['cargo'], 'wait': 60}))
+    assert (answer['state'], answer['output']) == ('done', 'all good')
+    assert not db.execute('SELECT 1 FROM notices WHERE settled=0').fetchone(), 'it is not told again what it just read'
 
 
 def test_work_stops_when_his_hours_start_and_resumes_in_the_next(db, far):

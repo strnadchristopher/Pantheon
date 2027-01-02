@@ -187,6 +187,18 @@ def _wanted(run):
         return 'run'
 
 
+def _standing_still(run, spec):
+    """The machine gave way to its person and holds this job's group (``room.py``)."""
+    return spec.get('yields', True) and (run.parent.parent / 'holding').exists()
+
+
+def _command(spec):
+    """The job in its group. A program that is not there is found out first: the wrapper would call it exit code 1."""
+    wrap, program = spec.get('wrap') or [], spec['argv'][0]
+    found = shutil.which(program, path=job_env(spec).get('PATH'))
+    return [*(wrap if found else []), *spec['argv']]
+
+
 def _open_all(run, merge):
     out = open(run / 'out', 'ab', buffering=0)
     return open(run / 'stdin', 'rb'), out, subprocess.STDOUT if merge else open(run / 'err', 'ab', buffering=0)
@@ -208,17 +220,17 @@ def supervise(run):
     os.nice(spec['nice'])
     stdin, out, err = _open_all(run, spec['merge'])
     try:
-        child = subprocess.Popen(spec['argv'], stdin=stdin, stdout=out, stderr=err, cwd=str(folder),
+        child = subprocess.Popen(_command(spec), stdin=stdin, stdout=out, stderr=err, cwd=str(folder),
                                  # detached-spawn: ok — the supervisor ends the whole group, and the helper does if the supervisor died
                                  env=job_env(spec), start_new_session=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return finish(run, spec, 'failed', 'exec')
     write(run / 'leader', json.dumps({'pid': child.pid, 'born': born(child.pid)}))
     write(run / 'state', 'running')
-    paused, ran, last = False, 0.0, time.monotonic()
+    stopped, still, ran, last = False, False, 0.0, time.monotonic()
     while child.poll() is None:
         now = time.monotonic()
-        ran, last = ran + (0 if paused else now - last), now
+        ran, last = ran + (0 if stopped or still else now - last), now
         want = _wanted(run)
         reason = _over_limit(run, spec, ran)
         if want == 'cancel' or reason:
@@ -226,13 +238,16 @@ def supervise(run):
             child.wait(timeout=30)
             return finish(run, spec, 'limit' if reason and want != 'cancel' else 'cancelled',
                           reason if want != 'cancel' else None)
-        if (want == 'pause') != paused:
-            paused = not paused
-            if paused:
+        was = stopped or still
+        still = _standing_still(run, spec)
+        if (want == 'pause') != stopped:
+            stopped = not stopped
+            if stopped:
                 stop_all(job, child.pid)
             else:
                 signal_all(job, child.pid, signal.SIGCONT)
-            write(run / 'state', 'paused' if paused else 'running')
+        if (stopped or still) != was:
+            write(run / 'state', 'paused' if stopped or still else 'running')
         select.select([waking], [], [], CHECK_SECONDS)
         try:
             while os.read(waking, 4096):

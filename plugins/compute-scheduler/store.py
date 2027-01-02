@@ -22,7 +22,7 @@ HERE = 'noah'  # this machine: no ssh name, and the last choice, because the gat
 # host, agents, agents during an Xcode build, load per core, free RAM (GB), free disk (GB)
 LIMITS = (('archie', 10, 10, 1.5, 4, 20), ('sonnet', 6, 2, 1.5, 2, 20), ('haiku', 3, 3, 1.5, 1.5, 5),
           ('noah', 2, 2, 1.0, 1.5, 10))
-VERSION = 4  # raise it with every change to the schema or the rows above
+VERSION = 5  # raise it with every change to the schema or the rows above
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS hosts (name TEXT PRIMARY KEY, ssh TEXT NOT NULL, tz TEXT NOT NULL, hours TEXT NOT NULL,
   seen TEXT NOT NULL DEFAULT '{}');
@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, title TEXT NOT NULL, host 
   created REAL NOT NULL, not_before REAL NOT NULL DEFAULT 0, blocked_since REAL, runs INTEGER NOT NULL DEFAULT 0,
   failures INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 2, started REAL, ended REAL, stop_at REAL,
   unseen_since REAL, quiet_told INTEGER NOT NULL DEFAULT 0, missed_told INTEGER NOT NULL DEFAULT 0,
-  cancel INTEGER NOT NULL DEFAULT 0, tail TEXT NOT NULL DEFAULT '', draining INTEGER NOT NULL DEFAULT 0);
+  cancel INTEGER NOT NULL DEFAULT 0, tail TEXT NOT NULL DEFAULT '', draining INTEGER NOT NULL DEFAULT 0,
+  anywhere INTEGER NOT NULL DEFAULT 0, needs TEXT, refusals TEXT NOT NULL DEFAULT '{}', paused INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, at REAL NOT NULL, what TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orphans (run TEXT PRIMARY KEY, host TEXT NOT NULL, here INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, job TEXT NOT NULL, text TEXT NOT NULL, problem INTEGER NOT NULL,
@@ -65,6 +66,10 @@ def _initialize(db):
             db.execute(statement)
         db.execute(reservations.SCHEMA)
         add_column_if_missing(db, 'jobs', 'draining', 'draining INTEGER NOT NULL DEFAULT 0')
+        add_column_if_missing(db, 'jobs', 'anywhere', 'anywhere INTEGER NOT NULL DEFAULT 0')
+        add_column_if_missing(db, 'jobs', 'needs', 'needs TEXT')
+        add_column_if_missing(db, 'jobs', 'refusals', "refusals TEXT NOT NULL DEFAULT '{}'")
+        add_column_if_missing(db, 'jobs', 'paused', 'paused INTEGER NOT NULL DEFAULT 0')
         add_column_if_missing(db, 'placements', 'leaving_since', 'leaving_since REAL')
         db.executemany('INSERT OR IGNORE INTO hosts (name, ssh, tz, hours) VALUES (?,?,?,?)', HOSTS)
         db.execute("UPDATE hosts SET ssh='haiku' WHERE name='haiku' AND ssh='ideapad'")  # version 1's name for it
@@ -176,6 +181,11 @@ def notify(db, row, now, text, *, problem=True):
 def settle(db, job_id):
     """Someone who can act has looked at the job: its open problems climb no further."""
     db.execute('UPDATE notices SET settled=1 WHERE job=? AND level>0', (job_id,))
+
+
+def heard(db, job_id):
+    """The chat that queued the job has its result in hand: nothing is left to tell it."""
+    db.execute('UPDATE notices SET settled=1 WHERE job=?', (job_id,))
 
 
 def cancel(db, job_id, now, who):

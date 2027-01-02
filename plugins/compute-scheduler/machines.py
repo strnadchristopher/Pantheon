@@ -23,6 +23,7 @@ class Gpu(BaseModel):
 
 class Person(BaseModel):
     active: bool = False
+    needed: bool = False  # a game or a call: work that yields stands still there
     locked: bool = False
 
 
@@ -142,13 +143,15 @@ def agents(db, host):
 def free(db, host, said):
     """Load per core and free RAM and disk in GB, with the work placed since the last report already taken off."""
     metrics = said.metrics
-    fresh = [json.loads(row['needs']) for row in placed(db, host) if row['state'] == 'reserved' or row['started'] > metrics.at]
+    rows = [row for row in placed(db, host) if row['state'] == 'reserved' or row['started'] > metrics.at]
+    rows += [row for row in running_jobs(db, host) if row['needs'] and row['started'] > metrics.at]
+    fresh = [json.loads(row['needs']) for row in rows]
     return ((metrics.load1 + sum(needs['cpu'] for needs in fresh)) / metrics.cpus,
             metrics.ram_free / GB - sum(needs['ram_gb'] for needs in fresh),
             metrics.disk_free / GB - sum(needs['disk_gb'] for needs in fresh))
 
 
-def _reachable(db, host, now):
+def unreachable(db, host, now):
     said = report(db, host)
     if said is None or said.metrics is None:
         return 'no report from this computer yet'
@@ -176,17 +179,21 @@ def person_active(said):
     return bool(said and said.metrics and said.metrics.person and said.metrics.person.active)
 
 
+def needed(said):
+    return person_active(said) and said.metrics.person.needed
+
+
 def state(db, host_row, now):
     """The first reason that applies, as the fleet view shows it."""
     host = host_row['name']
-    if why := _reachable(db, host, now):
+    if why := unreachable(db, host, now):
         return State('down', why)
     if button := pause(db, host):
         return State('paused', f'Paused by {button["who"]}')
     if not opening.is_open(db, host_row, now):
         return State('closed', opening.availability(db, host_row, now))
     if person_active(report(db, host)):
-        return State('in_use', 'The user is on this computer')
+        return State('in_use', 'A game or a call is using this computer' if needed(report(db, host)) else 'The user is on this computer')
     if held := holder(db, host):
         return State('held', f'"{held["title"]}" has it to itself')
     if why := _short_of(db, host):
@@ -223,11 +230,15 @@ def _taken(db, host, said, needs):
     return None
 
 
-def refusal(db, host_row, needs, now, *, agent, alone):
-    """Why this work cannot go to this computer now, or None. *alone*: it waits for the rest to finish there first."""
+def refusal(db, host_row, needs, now, *, agent, alone, beside=False):
+    """Why this work cannot go to this computer now, or None. *alone*: it waits for the rest to finish there first.
+    *beside*: it may run next to the person while they only type and read, at the lowest priority."""
     host, now_is = host_row['name'], state(db, host_row, now)
     said = report(db, host)
-    if now_is.name not in ('open', 'full'):
+    if now_is.name == 'in_use' and beside and not (alone or needs.gpu or needs.desktop or needed(said)):
+        if held := holder(db, host):
+            return f'"{held["title"]}" has it to itself'
+    elif now_is.name not in ('open', 'full'):
         return now_is.why
     if why := _lacks(said, needs):
         return why
@@ -237,6 +248,37 @@ def refusal(db, host_row, needs, now, *, agent, alone):
     if agent and count >= most:
         return f'{count} of {most} agents'
     return _taken(db, host, said, needs) or _short_of(db, host, needs)
+
+
+def choose(db, needs, now, *, agent, alone, beside, without=None):
+    """The computer for this work, or None with each one's reason. One the person is at comes after all the others."""
+    refusals = {}
+    for next_to_them in (False, True) if beside else (False,):
+        able = []
+        for host in db.execute('SELECT * FROM hosts').fetchall():
+            why = 'it is leaving this one' if host['name'] == without else refusal(
+                db, host, needs, now, agent=agent, alone=alone, beside=next_to_them)
+            if why:
+                refusals[host['name']] = why
+            else:
+                able.append(host['name'])
+        if able:
+            return min(able, key=lambda name: rank(db, name, needs, agent=agent)), refusals
+    return None, refusals
+
+
+def never(db, needs):
+    """Why no computer could take this work, whatever they are doing now, or None when one could."""
+    lacking = {}
+    for host in db.execute('SELECT name FROM hosts').fetchall():
+        said = report(db, host['name'])
+        why = said and _lacks(said, needs)
+        if said and not why and needs.gpu and 'gpu' not in said.features and not (said.metrics and said.metrics.gpu):
+            why = 'it has no GPU for this'
+        if not why:
+            return None
+        lacking[host['name']] = why
+    return '; '.join(f'{name}: {why}' for name, why in lacking.items())
 
 
 def rank(db, host, needs, *, agent):

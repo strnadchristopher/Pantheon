@@ -26,6 +26,7 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 PRODUCER = 'compute'
 TICK_SECONDS = 30
+BUSY_TICK_SECONDS = 10  # while a chat waits for a job
 SWEEP_SECONDS = 5  # how soon placed work notices that a person sat down or a computer went away
 CLIMB_SECONDS = 20 * 60
 _LEVELS = ('owner', 'manager', 'main')
@@ -47,6 +48,7 @@ def hold(authority, session_id):
     """A job was just queued by this chat: its card stays In Progress (``session_pending_work.will_wake``)."""
     with _holding:
         authority.compute_owners = getattr(authority, 'compute_owners', frozenset()) | {session_id}
+        authority.compute_poked = True  # look at once: a short job should feel immediate
 
 
 def refresh(authority):
@@ -194,9 +196,11 @@ async def _watch(authority):
         try:
             async with async_owner_scope(authority):
                 await asyncio.to_thread(_plugin('placement').sweep)
-                if time.monotonic() - ticked < TICK_SECONDS:
+                poked = getattr(authority, 'compute_poked', False)
+                pace = BUSY_TICK_SECONDS if getattr(authority, 'compute_owners', None) else TICK_SECONDS
+                if not poked and time.monotonic() - ticked < pace:
                     continue
-                ticked = time.monotonic()
+                authority.compute_poked, ticked = False, time.monotonic()
                 await asyncio.to_thread(_tick, time.time())
                 await deliver(authority, time.time())
                 await asyncio.to_thread(refresh, authority)
