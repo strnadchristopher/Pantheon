@@ -73,6 +73,55 @@ def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path
     assert after_edit("compression: [") is None  # A torn write must not undo the opt-out.
 
 
+def test_a_turns_own_tools_do_not_make_the_cached_agent_stale():
+    """A coordinator's tools are registered for each turn and dropped after it. Counting them as a
+    changed registry rebuilt the agent, and lost its prompt cache, on every message."""
+    from gateway.run import GatewayRunner
+    from tools.registry import registry, session_tool_scope
+
+    def signature():
+        return GatewayRunner._extract_cache_busting_config({})["tools.registry_generation"]
+
+    def register(scope):
+        registry.register("turn_probe", "turn_probe", {"name": "turn_probe", "parameters": {}}, lambda *a, **k: "", scope=scope)
+
+    before, memo = signature(), registry._generation
+    with registry.turn_scoped("/tmp/turn-probe"):
+        register("/tmp/turn-probe")
+        with session_tool_scope("/tmp/turn-probe"):
+            assert signature() == before and registry._generation > memo  # the tool list itself is fresh
+        registry.deregister("turn_probe", scope="/tmp/turn-probe")
+    assert signature() == before
+    register("/tmp/lasting-probe")
+    try:
+        assert signature() != before
+    finally:
+        registry.deregister("turn_probe", scope="/tmp/lasting-probe")
+
+
+def test_a_turn_that_words_a_notice_leaves_the_chats_agent_cached(tmp_path, monkeypatch):
+    from gateway import session_home_dispatch
+    from gateway.config import Platform
+    from gateway.run_turn_runner import TurnRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner = _make_runner()
+    ctx = SimpleNamespace(session_key="home", session_id="chat", source=MagicMock(platform=Platform.LOCAL, chat_id="chat", thread_id=None),
+                          _interrupt_depth=0, user_config={}, context_prompt="", enabled_toolsets=[], interim_assistant_messages_enabled=False)
+    turn = TurnRunner(runner, ctx)
+    entry = (SimpleNamespace(), "the chat's signature", None, "chat")
+    runner._agent_cache["home"] = entry
+    fresh = SimpleNamespace()
+    monkeypatch.setattr(turn, "_build_fresh_agent", lambda *a, **k: fresh)
+    token = session_home_dispatch._completion.set(True)
+    try:
+        agent, reused = turn._resolve_turn_agent({"model": "m", "runtime": {}}, "desktop", "", 10, None, {})
+    finally:
+        session_home_dispatch._completion.reset(token)
+    assert agent is fresh and not reused
+    assert runner._agent_cache["home"] is entry and turn._wording_agent is fresh
+
+
 class TestAgentConfigSignature:
     """Config signature produces stable, distinct keys."""
 
@@ -242,7 +291,7 @@ class TestExtractCacheBustingConfig:
         from gateway.run import GatewayRunner
         from tools.registry import registry
 
-        monkeypatch.setattr(registry, "_generation", 12345)
+        monkeypatch.setattr(registry, "_lasting_generation", 12345)
 
         out = GatewayRunner._extract_cache_busting_config({})
 

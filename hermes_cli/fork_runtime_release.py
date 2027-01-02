@@ -287,11 +287,12 @@ def stage(root, release, *, on_phase=None):
         return _stage_candidate(directory, release, on_phase)
 
 
-def _rtc_extras(source: Path) -> list[str]:
-    # An update or rollback can stage a tag predating subscription voice.
+def _optional_extras(source: Path) -> list[str]:
+    # An update or rollback can stage a tag predating subscription voice. Without ``mcp`` every
+    # configured MCP server stays silently absent.
     with (source / "pyproject.toml").open("rb") as manifest:
         extras = tomllib.load(manifest).get("project", {}).get("optional-dependencies", {})
-    return ["--extra", "pantheon-rtc"] if "pantheon-rtc" in extras else []
+    return [arg for name in ("mcp", "pantheon-rtc") if name in extras for arg in ("--extra", name)]
 
 
 def _stage_candidate(directory, release, on_phase=None):
@@ -326,7 +327,7 @@ def _stage_candidate(directory, release, on_phase=None):
             on_phase("installing")
         cache = root / "beta-cache" if release.is_beta else scratch / "cache"
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
-              "--out", str(directory / "venv"), "--extra", "web", *_rtc_extras(source),
+              "--out", str(directory / "venv"), "--extra", "web", *_optional_extras(source),
               *(["--extra", "pantheon-plugins"] if release.is_beta else []),
               "--cache", str(cache)], source, env)
         if release.is_beta:

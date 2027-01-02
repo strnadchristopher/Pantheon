@@ -18,6 +18,11 @@ decision too: new input lifts the hold in its admission's commit step, only when
 the row (a duplicate's receipt never does), and a drain exits on a hold only if the hold still names
 the head in the step it exits in, so a Resume that lands mid-claim is never lost.
 
+Only a person's own input waits for them. What Pantheon queued itself (a background job's wake, another
+agent's message) is never resumed by anyone, so a held one sat in the thread for good: when its turn
+comes it is written into the chat's history without a model call (``gateway.session_completion_notes``),
+and the next turn reads it there. A summary for a coordinator's chat still runs.
+
 The hold is durable: each change mirrors the session's held ids into ``state_meta`` (off the loop,
 latest state wins), and the next owner adopts them before its first drain (``load_boot_holds``,
 ``adopt``), so a restart, forced or not, never runs input a person paused.
@@ -84,9 +89,14 @@ def adopted(authority, session_id):
     return live
 
 
+def automatic(payload):
+    """Whether Pantheon or another agent queued this input, not a person."""
+    return 'local_automation_v1' in payload or 'agent_message_v1' in payload
+
+
 def holds_head(live, pending, first):
     """Whether the drain must leave ``first`` (the FIFO head) queued."""
-    return first is not None and first['request_id'] in live.held_requests
+    return first is not None and first['request_id'] in live.held_requests and not automatic(first['payload'])
 
 
 def queue_held(live, pending):

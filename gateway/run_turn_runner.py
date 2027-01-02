@@ -1525,6 +1525,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                             "completed": False, "interrupted": True, "agent_persisted": False}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
+                    if (wording := self.__dict__.pop("_wording_agent", None)) is not None:
+                        self._release_evicted_agent(wording)  # never cached: this turn was its only one
             from gateway.session_results import execution_result
             captured = execution_result.get()
             if captured is not None:

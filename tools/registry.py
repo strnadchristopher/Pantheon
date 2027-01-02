@@ -547,6 +547,10 @@ class ToolRegistry:
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
         self._generation: int = 0
+        # As ``_generation``, without the overlays a turn adds for itself and drops at its end
+        # (``turn_scoped``): what an agent kept between turns was built against.
+        self._lasting_generation: int = 0
+        self._turn_scopes: set[str] = set()
         # The tools every platform's base toolset carries; ``tools/toolsets.py`` assigns them when it is
         # imported. A check that drops one is logged as a warning, since a core tool is never searchable.
         self.core_tool_names: frozenset[str] = frozenset()
@@ -640,7 +644,7 @@ class ToolRegistry:
                     "Toolset alias collision: '%s' (%s) overwritten by %s", alias, existing, toolset
                 )
             self._toolset_aliases[alias] = toolset
-            self._generation += 1
+            self._mutated()
 
     def get_registered_toolset_aliases(self) -> dict[str, str]:
         with self._lock:
@@ -651,6 +655,26 @@ class ToolRegistry:
             return self._toolset_aliases.get(alias)
 
     # ---- Registration ------------------------------------------------
+
+    def _mutated(self, scope: Optional[str] = None) -> None:
+        self._generation += 1
+        if scope is None or scope not in self._turn_scopes:
+            self._lasting_generation += 1
+
+    @contextmanager
+    def turn_scoped(self, scope: str):
+        """Registrations in *scope* belong to the running turn: its next turn registers the same tools
+        again, so they never make a cached agent stale."""
+        scope = normalize_scope(scope)
+        with self._lock:
+            nested = scope in self._turn_scopes
+            self._turn_scopes.add(scope)
+        try:
+            yield
+        finally:
+            if not nested:
+                with self._lock:
+                    self._turn_scopes.discard(scope)
 
     def register_plugin_override_policy(
         self, module_namespace: str, allowed: bool, *, scope: Optional[str] = None,
@@ -852,7 +876,7 @@ class ToolRegistry:
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
                 self_checked_args=frozenset(self_checked_args),
                 deadline_floor=deadline_floor, default_platforms=frozenset(map(str, default_platforms)))
-            self._generation += 1
+            self._mutated(scope)
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
         """Remove a tool; drops the toolset check/aliases if it was the last in its toolset.
@@ -908,7 +932,7 @@ class ToolRegistry:
                 self._scoped_tools.pop(scope, None)
             if not self._toolset_entries(entry.toolset, scope):
                 self._drop_toolset_aliases(entry.toolset)
-            self._generation += 1
+            self._mutated(scope)
         logger.debug("Deregistered tool: %s", name)
 
     def move_to_scope(self, names, scope: str) -> None:
@@ -919,7 +943,7 @@ class ToolRegistry:
             moved = {name: self._tools.pop(name) for name in names if name in self._tools}
             if moved:
                 self._slot(norm_scope, create=True).update(moved)
-                self._generation += 1
+                self._mutated()
 
     def restore_registration(
         self, name: str, current: ToolEntry, previous: Optional[ToolEntry], *,
@@ -947,7 +971,7 @@ class ToolRegistry:
                 in_overlays = (e for m in self._scoped_tools.values() for e in m.values())
                 if not surviving and not any(e.toolset == toolset for e in in_overlays):
                     self._drop_toolset_aliases(toolset)
-            self._generation += 1
+            self._mutated()
         logger.debug("Restored tool registration: %s", name)
         return True
 

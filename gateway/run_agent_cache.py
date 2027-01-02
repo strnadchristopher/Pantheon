@@ -76,7 +76,7 @@ class GatewayAgentCacheMixin:
                 out[f"{section}.{key}"] = cfg_get(cfg, section, key, default=default)
         try:
             from tools.registry import registry
-            out["tools.registry_generation"] = getattr(registry, "_generation", None)
+            out["tools.registry_generation"] = getattr(registry, "_lasting_generation", None)
         except Exception:
             out["tools.registry_generation"] = None
         for key, value in cls._memory_provider_identity_signature(cfg_get(cfg, "memory", "provider")).items():

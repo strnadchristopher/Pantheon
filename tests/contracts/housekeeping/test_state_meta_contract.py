@@ -99,7 +99,7 @@ def test_list_prefix_returns_the_prefix_matches_in_stored_order(backend, scope_a
     assert repo.list_prefix("nothing:") == ()
 
 
-def test_list_prefix_wildcards_are_literal_ascii_case_folds_and_empty_prefix_is_a_caller_error(backend, scope_a):
+def test_list_prefix_wildcards_and_case_are_literal_and_empty_prefix_is_a_caller_error(backend, scope_a):
     repo = backend.open(scope_a).state_meta
     repo.set("a_b", "underscore")
     repo.set("axb", "x")
@@ -111,12 +111,12 @@ def test_list_prefix_wildcards_are_literal_ascii_case_folds_and_empty_prefix_is_
     repo.set("\u00e9t\u00e9:1", "lower accent")
     # CONTRACT: ``_`` and ``%`` in the prefix match only themselves.
     assert [e.key for e in repo.list_prefix("a_")] == ["a_b"]
-    assert [e.key for e in repo.list_prefix("A_")] == ["a_b"]
+    assert [e.key for e in repo.list_prefix("A_")] == []
     assert [e.key for e in repo.list_prefix("50%")] == ["50%"]
-    # CONTRACT: ASCII letters match either case, in stored order; any other character matches only itself.
-    assert [e.key for e in repo.list_prefix("loop:")] == ["Loop:s1", "loop:s1"]
-    assert [e.key for e in repo.list_prefix("LOOP:")] == ["Loop:s1", "loop:s1"]
-    assert [e.key for e in repo.list_prefix("\u00e9T\u00e9:")] == ["\u00e9t\u00e9:1"]
+    # CONTRACT: every character matches only itself, case included.
+    assert [e.key for e in repo.list_prefix("loop:")] == ["loop:s1"]
+    assert [e.key for e in repo.list_prefix("LOOP:")] == []
+    assert [e.key for e in repo.list_prefix("\u00e9t\u00e9:")] == ["\u00e9t\u00e9:1"]
     assert [e.key for e in repo.list_prefix("\u00c9t\u00e9:")] == ["\u00c9t\u00e9:1"]
     assert repo.list_prefix("\u00c9T\u00c9:") == ()
     # CONTRACT: no enumeration; the prefix is required.

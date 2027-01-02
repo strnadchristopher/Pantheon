@@ -112,12 +112,13 @@ def report_tool(owner, handle):
             **{name: fields[name] for name in ('name', 'text', 'kind', 'why', 'choices', 'ask')}}}}
 
     scope = str(authority_persistence(owner[0]).scope.profile_dir / '.coordinator-report' / f'{owner[1]}-{owner[2]}')
-    registry.register(AGENT_TOOL, REPORT_TOOLSET, schema, handle, override=True, scope=scope)
-    try:
-        with session_tool_scope(scope):
-            yield
-    finally:
-        registry.deregister(AGENT_TOOL, scope=scope)
+    with registry.turn_scoped(scope):
+        registry.register(AGENT_TOOL, REPORT_TOOLSET, schema, handle, override=True, scope=scope)
+        try:
+            with session_tool_scope(scope):
+                yield
+        finally:
+            registry.deregister(AGENT_TOOL, scope=scope)
 
 
 def tool_turn(bound, owner, policy):
@@ -153,17 +154,19 @@ def reaction_scope(ctx, owner, policy):
     scope = current_session_tool_scope() or str(store.scope.profile_dir / '.coordinator-reaction' /
                                                 f'{owner[1]}-{owner[2]}')
     toolset = 'coordinator_reaction'
-    registry.register('react_to_message', toolset, REACT_TO_MESSAGE_SCHEMA, react,
-                      check_fn=no_cache_check_fn(_reaction_available), self_checked_args=('emoji',),
-                      emoji='💛', override=True, scope=scope)
-    toolsets = ctx.enabled_toolsets
-    ctx.enabled_toolsets = [*toolsets, toolset]
-    try:
-        with session_tool_scope(scope):
-            yield
-    finally:
-        ctx.enabled_toolsets = toolsets
-        registry.deregister('react_to_message', scope=scope)
+    with registry.turn_scoped(scope):
+        registry.register('react_to_message', toolset, REACT_TO_MESSAGE_SCHEMA, react,
+                          check_fn=no_cache_check_fn(_reaction_available), self_checked_args=('emoji',),
+                          emoji='💛', override=True, scope=scope)
+        toolsets = ctx.enabled_toolsets
+        ctx.enabled_toolsets = [*toolsets, toolset]
+        try:
+            with session_tool_scope(scope):
+                yield
+        finally:
+            ctx.enabled_toolsets = toolsets
+            registry.deregister('react_to_message', scope=scope)
+
 
 @contextmanager
 def scoped_tools(ctx, bound, owner, *, coordinator, toolset, tools):
@@ -193,17 +196,18 @@ def scoped_tools(ctx, bound, owner, *, coordinator, toolset, tools):
         except AuthorityRefusal as exc:
             return json.dumps({'error': exc.detail or exc.reason})
 
-    registered = []
-    toolsets = ctx.enabled_toolsets
-    try:
-        for schema, model, operation, invalid, offline in tools:
-            name = schema['name']
-            registry.register(name, toolset, schema, partial(handle, model, operation, invalid, offline), scope=scope)
-            registered.append(name)
-        ctx.enabled_toolsets = [*toolsets, toolset]
-        with session_tool_scope(scope):
-            yield
-    finally:
-        ctx.enabled_toolsets = toolsets
-        for name in registered:
-            registry.deregister(name, scope=scope)
+    with registry.turn_scoped(scope):
+        registered = []
+        toolsets = ctx.enabled_toolsets
+        try:
+            for schema, model, operation, invalid, offline in tools:
+                name = schema['name']
+                registry.register(name, toolset, schema, partial(handle, model, operation, invalid, offline), scope=scope)
+                registered.append(name)
+            ctx.enabled_toolsets = [*toolsets, toolset]
+            with session_tool_scope(scope):
+                yield
+        finally:
+            ctx.enabled_toolsets = toolsets
+            for name in registered:
+                registry.deregister(name, scope=scope)
