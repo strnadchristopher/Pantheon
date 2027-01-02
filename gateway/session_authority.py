@@ -536,8 +536,7 @@ class SessionAuthority:
                                 row['seq'], status, outcome, row['owner_epoch'] or self.epoch, row['generation'])
 
     def _pending_receipt(self, row):
-        # Only public input text crosses the viewer boundary, never the
-        # private native envelope's routing or authorization provenance.
+        # Only public input crosses the viewer boundary, never the native envelope's routing or authorization provenance.
         payload = row['payload']
         text = payload.get('text')
         if text is None:
@@ -961,11 +960,10 @@ class SessionAuthority:
         A fresh human submission also closes a turn lost in a prior owner epoch when
         ``resume_interrupted`` is enabled. Outbox replay admits the saved input behind that turn.
 
-        ``home_dispatch`` marks a person's own send: the viewer's permission for Home input, admitted ahead of
-        queued automation. ``_oracle_project`` binds an Oracle handoff to the receiving Project Manager;
-        ``_agent_message`` holds the fields of ``session_agent_message.stamp``. All are server-side, never payload fields.
-        ``_retry_rewrite`` is similarly internal. It pins the failed prompt and commits
-        its rewind with the next admission, so a refused send retains the original."""
+        ``home_dispatch`` marks a person's own send (the viewer's permission for Home input), ahead of automation.
+        ``_oracle_project`` binds an Oracle handoff to its Project Manager; ``_agent_message`` holds the fields of
+        ``session_agent_message.stamp``. ``_retry_rewrite`` pins the failed prompt and commits its rewind with the
+        next admission, so a refused send retains the original. All are server-side, never payload fields."""
         self.authorize(actor, request.ref, 'session:submit')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)

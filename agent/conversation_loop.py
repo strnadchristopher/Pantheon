@@ -1606,9 +1606,8 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
 
 
 def _add_saved_steers(agent, s: _LoopState) -> None:
-    """Put the saved steers in the request that is about to go out (``join_saved_steers``)."""
+    """Put the saved steers in the request about to go out. MoA guidance is rebased or put back, never run twice."""
     if join_saved_steers(agent, s.messages, s.current_turn_user_idx):
-        # Rebased, or put back on the row it was on: the advisors do not run twice.
         s.pending_moa_prepared_request, s.pending_moa_guidance = s._moa_prepared_request, s._moa_guidance
         _run_phase(assemble_api_request, agent, s)
 
