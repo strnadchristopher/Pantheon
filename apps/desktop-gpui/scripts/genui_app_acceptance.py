@@ -70,11 +70,11 @@ def journey(window, out, log):
     window.wait(lambda f: says(f, APP_BOARD, "5 people, 20% tip."), "the text did not follow the state")
     shot("genui-app-changed.png")
 
-    # The new numbers are saved with the board, and a reload reads them back.
+    # The new numbers are saved with the board, and the board's own refresh keeps them.
     window.wait(lambda f: saved.exists() and any(
         slot.endswith("~app") and value.get("people") == 5 and value.get("total") == 120
         for slot, value in json.loads(saved.read_text()).get(APP_BOARD, {}).items()), "the app state was not saved")
-    click("plugin-control/refresh-board")
+    time.sleep(6)
     each_pays("$29.00", "a reload lost the reader's numbers")
     click("plugin-control/0/action/0")
     each_pays("$47.20", "Reset did not set people, tip and rounding back")

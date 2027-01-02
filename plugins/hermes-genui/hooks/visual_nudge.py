@@ -12,7 +12,7 @@ from ..core.guide import GUIDE
 # An ask to draw, not a word that happens to be visual: "hows progress", "execute the plan" and "did the photo import
 # finish" are answered in words. So most nouns count only as the object of a request ("make me a budget dashboard").
 VISUAL = re.compile(
-    r"\b(compare|comparison|versus|itinerary|infographic|visuali[sz]e|chart|graph|plot|emi|sip)\b|"
+    r"\b(compare|comparison|versus|itinerary|infographic|visuali[sz]e|chart|graph|plot|diagram|mock-?ups?|wireframe|emi|sip)\b|"
     r"\b(make|draw|build|create|give|show|get|want|need|see)\b[^.?!\n]{0,40}\b(dashboard|visuals?|timeline|schedule|"
     r"budget|breakdown|overview|checklist|calculator|interactive|trends?|photos of|pictures of|market|stocks?)\b|"
     r"\bplan\s+(me|us|a|an|my|our)\b[^.?!\n]{0,40}\b(trip|holiday|vacation|weekend|week|day|route|visit|party|meals?)\b",
@@ -46,7 +46,7 @@ KEEP_REMINDER = (
 
 REMINDER = (
     "[Draw this with the block tools (show_blocks, market_history, find_photos), following a recipe skill if one "
-    "fits. Blocks are rich and interactive: buttons, photo tiles, checklists that save ticks, calculators with "
+    "fits. Blocks are rich and interactive: drawings and mockups in the app's own colours, buttons, photo tiles, checklists that save ticks, calculators with "
     "sliders, forms, sortable tables, flash cards, fold-out sections, side-by-side columns. Do not write HTML or "
     "use ::preview widgets.]"
 )

@@ -66,9 +66,6 @@ def plugins_journey(window, out, log):
     window.ids.key("Return")
     window.click("stored:fixture-seed", from_edge=(18, 20))
     loaded(window, "blocks")
-    # Refresh to pick up the focused board even if the directive was cached earlier.
-    window.click("plugin-control/refresh-board")
-    loaded(window, "blocks")
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
     quiet_board(window, log, "blocks")

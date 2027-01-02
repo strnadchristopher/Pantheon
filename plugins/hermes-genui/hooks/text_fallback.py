@@ -119,6 +119,8 @@ def blocks_as_text(blocks: list, limit: int | None = LIMIT) -> str:
 
 # A tag alone on its line (spaces around it allowed), the way the model pastes it: ::blocks{id="7f3a09bc"}
 TAG = re.compile(r'^[ \t]*::blocks\{id="([^"\n]*)"\}[ \t]*(?=\r?$)', re.MULTILINE)
+# A tag with words around it, which no app draws: the text before it, the tag, the text after it.
+INLINE_TAG = re.compile(r'::blocks\{id="[0-9a-f]{8}"\}')
 NOT_SHOWN = "(a visual that only shows in Hermes Desktop)"
 # A Markdown code fence: up to 3 spaces, then 3+ backticks or tildes, then the rest of the line (an info string).
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -197,6 +199,27 @@ def _with_lost_tag(reply: str, drawn_boards: list[tuple[str, bool]]) -> str | No
     return None if missing is None else reply.rstrip() + f'\n\n::blocks{{id="{missing}"}}'
 
 
+def _lifted(line: str) -> list[str]:
+    """A line with the tags written inside its words put on lines of their own. Tags in `code` are left alone, and a
+    bullet or quote mark left with no words goes.
+
+    'Here it is: ::blocks{id="7f3a09bc"} Enjoy.' → ['Here it is:', '::blocks{id="7f3a09bc"}', 'Enjoy.']
+    '- ::blocks{id="7f3a09bc"}' → ['::blocks{id="7f3a09bc"}'];  'Paste `::blocks{id="7f3a09bc"}`' → unchanged
+    """
+    out: list[str] = []
+    at = 0
+    for match in INLINE_TAG.finditer(line):
+        if line.count("`", 0, match.start()) % 2:
+            continue
+        out += [line[at:match.start()], match[0]]
+        at = match.end()
+    if not out:
+        return [line]
+    out.append(line[at:])
+    kept = [part.rstrip() if i == 0 else part.strip() for i, part in enumerate(out)]
+    return [part for part in kept if re.search(r"\w", part)]
+
+
 def _own_paragraphs(reply: str) -> str:
     """The reply with every tag line standing as its own paragraph. Markdown joins neighbouring lines into one
     paragraph, and a tag inside a paragraph shows as text: two boards' tags on adjacent lines drew neither board.
@@ -209,7 +232,17 @@ def _own_paragraphs(reply: str) -> str:
     out: list[str] = []
     fence = ""  # the opening fence's marker run ("```", "~~~~"), or "" outside a code block
     after_tag = False
+    lines: list[str] = []
     for line in reply.split("\n"):
+        mark = FENCE.match(line)
+        if mark:
+            if not fence:
+                fence = mark.group(1)
+            elif mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) and not mark.group(2).strip():
+                fence = ""
+        lines += [line] if fence or mark or TAG.match(line) else _lifted(line)
+    fence = ""
+    for line in lines:
         mark = FENCE.match(line)
         if mark and not fence:
             fence = mark.group(1)

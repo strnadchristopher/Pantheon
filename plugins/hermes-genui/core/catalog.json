@@ -385,9 +385,100 @@
    }
   },
   {
+   "kind": "drawing",
+   "for": "A picture you draw: a diagram with branches, a map, how something works, a before and after.",
+   "use_when": "Anything the other blocks can't say, above all branching or spatial things. Never a mermaid or ASCII diagram.",
+   "fields": "title (optional). alt: what it shows, in words (required). svg: one <svg viewBox=\"0 0 400 H\"> (400 wide reads well on a phone and a desktop; up to 640 when it must). Shapes: rect, circle, ellipse, line, polyline, polygon, path, text, g. Style with class, never hex colours, so it follows light and dark: text t (14), ts (12, quiet), th (14 bold), tl (20 bold); shapes are quiet panels by default, c-blue | c-teal | c-green | c-amber | c-red | c-pink | c-purple | c-accent tints one (or a whole g), solid fills it; line makes an unfilled line, arr adds an arrowhead at its end, arr2 at both, dash dashes it. Motion, for the one live thing: pulse breathes a shape, flow runs dashes along a line. text takes width=\"120\" to wrap. A letter is about 7 wide at 14: leave 10 around words in a box. Draw lines before boxes. No scripts, images, gradients or turned text.",
+   "example": {
+    "type": "drawing",
+    "title": "Where a message goes",
+    "alt": "Your phone sends to the gateway, which splits the work between the model and your files.",
+    "svg": "<svg viewBox=\"0 0 400 190\"><path class=\"arr flow c-blue\" d=\"M130 95 H156\"/><path class=\"arr\" d=\"M260 80 C280 80 270 40 288 40\"/><path class=\"arr\" d=\"M260 110 C280 110 270 150 288 150\"/><rect x=\"10\" y=\"70\" width=\"120\" height=\"50\" rx=\"10\"/><text class=\"th\" x=\"70\" y=\"100\" text-anchor=\"middle\">Your phone</text><g class=\"c-blue\"><rect x=\"160\" y=\"60\" width=\"100\" height=\"70\" rx=\"10\"/><text class=\"th\" x=\"210\" y=\"92\" text-anchor=\"middle\">Gateway</text><text class=\"ts\" x=\"210\" y=\"112\" text-anchor=\"middle\">decides</text></g><rect x=\"290\" y=\"15\" width=\"100\" height=\"50\" rx=\"10\"/><text x=\"340\" y=\"45\" text-anchor=\"middle\">Model</text><rect x=\"290\" y=\"125\" width=\"100\" height=\"50\" rx=\"10\"/><text x=\"340\" y=\"155\" text-anchor=\"middle\">Your files</text></svg>"
+   }
+  },
+  {
+   "kind": "mockup",
+   "for": "A screen, card or message sketched from nested boxes that size themselves.",
+   "use_when": "Showing how a screen, feature or layout would look. Two options: two mockups with titles.",
+   "fields": "title (optional). alt: what it shows, in words (required). body: a list of nodes. {box: [nodes], dir: row | column, look: plain | panel | outline | pill | bubble | mine (the reader's own message), tone, align: start | center | end, gap, pad, grow: true (share the row)}. {text, size: title | body | small | number, tone, bold}. {dot: colour, pulse: true}. {ring: a word inside a circle, tone, pulse}. {icon, tone}. {button: label, tone} (drawn, not pressed). {bar: 0 to 1, tone}. {line: true}. {space: true} pushes the rest of a row to its end; {space: 24} is a gap. tone: ink | muted | accent | blue | teal | green | amber | red | pink | purple.",
+   "example": {
+    "type": "mockup",
+    "title": "In the chat",
+    "alt": "A question, a live progress line and a call bar with Mute and End.",
+    "body": [
+     {
+      "box": [
+       {
+        "box": [
+         {
+          "text": "Can I swap the model?"
+         }
+        ],
+        "look": "mine"
+       },
+       {
+        "box": [
+         {
+          "text": "Let me check how yours is set up."
+         }
+        ],
+        "look": "bubble"
+       },
+       {
+        "box": [
+         {
+          "dot": "blue",
+          "pulse": true
+         },
+         {
+          "text": "Reading the setup, 6 seconds",
+          "size": "small",
+          "tone": "muted"
+         }
+        ],
+        "dir": "row"
+       },
+       {
+        "box": [
+         {
+          "text": "Listening"
+         },
+         {
+          "space": true
+         },
+         {
+          "text": "Mute",
+          "tone": "muted"
+         },
+         {
+          "text": "End",
+          "tone": "muted"
+         }
+        ],
+        "dir": "row",
+        "look": "pill"
+       }
+      ],
+      "look": "outline"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "draft",
+   "for": "Words the reader edits in place, copies, or sends back to you.",
+   "use_when": "An email, post, message or note you wrote for them.",
+   "fields": "text: the whole draft (required, plain text). title: what it is (\"Email to Sam\"). send: the button's words (default: Use this version).",
+   "example": {
+    "type": "draft",
+    "title": "Email to Sam",
+    "text": "Hi Sam,\n\nThursday at 3 works for me. See you there.\n\nChris"
+   }
+  },
+  {
    "kind": "flow",
    "for": "Boxes joined by arrows, holding chips of what's in them.",
-   "use_when": "Explainers, 4-8 stages. A chain only; branching graphs: a mermaid code block in the reply.",
+   "use_when": "Explainers, 4-8 stages. A chain only; for branches use drawing.",
    "fields": "id (for steps). title. direction: right | down. nodes 2-10: [{id, label, icon, note ≤280, holds: ≤10 chips (text ≤16 or {text, tone: accent})}]. groups ≤3: [{label, nodes: adjacent ids, count: 2-100}] frame a repeat.",
    "example": {
     "type": "flow",

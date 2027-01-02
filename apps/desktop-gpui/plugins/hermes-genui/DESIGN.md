@@ -50,6 +50,9 @@ Surfaces (all from theme tokens):
 | Tile | ink 5% | ink 3.5% | ink 5% |
 | Chip | ink 8% | ink 6% | ink 8% |
 
+A board inside a reply is at most 820 wide, unless it holds a table of more than six columns. Its
+`follow_ups` are a row of secondary buttons under it.
+
 ## Interaction
 
 Everything clickable is built on the shell `button`: a keyboard focus ring (only while navigating by
@@ -87,6 +90,14 @@ of a dead button. Charts keep their own press, hover and keyboard behaviour (`pl
 - **actions**: the first is Primary, the rest secondary. **button / link**: secondary, link in accent.
 - **form / calculator / simulate / app**: a card; radio choices as a segmented bar; the first result
   of a calculator is the big reading.
+- **drawing**: no card, its title above it. The gateway reads the model's SVG into plain shapes
+  (`plugins/hermes-genui/core/drawing.py`) and only those reach the app (`plugin_scene.rs`). Colours are
+  names (`scene::tone`), so a drawing follows the theme. It grows to 1.15 times its own size, shrinks to
+  0.72, then scrolls sideways. Motion plays for 8 seconds when it appears, then rests.
+- **mockup**: no card, its title above it, at most 560 wide (`plugin_mock.rs`). Its boxes size and wrap
+  themselves; nothing in it can be pressed.
+- **draft**: a card with the words in an editor, one Primary that sends them back whole, and Copy.
+- A drawing or mockup the app can't read draws its `alt` words on a card, never its source.
 - **heading / text / divider / badge / images**: loose, between cards.
 
 The block JSON contract does not change for any of this: an old board draws in the new look as it is.

@@ -35,6 +35,8 @@ from .upnext import check_upnext, text_upnext
 from .weather import check_weather, text_weather
 from .chart import check_chart, text_chart
 from .checklist import check_checklist, text_checklist
+from .draft import check_draft, text_draft
+from .drawing import check_drawing, text_drawing
 from .flip import check_flip, text_flip
 from .flow import check_flow, text_flow
 from .form import check_form, text_form
@@ -45,6 +47,7 @@ from .kpis import check_kpis, check_stat, text_kpis, text_stat
 from .layers import check_layers, text_layers
 from .layout import check_container, check_tabs, text_container, text_tabs
 from .list import check_list, text_list
+from .mockup import check_mockup, text_mockup
 from .prepared import check_prepared, text_prepared
 from .progress import check_progress, text_progress
 from .simulate import check_simulate, text_simulate
@@ -79,6 +82,9 @@ TYPES = {
     "simulate": (check_simulate, text_simulate),
     "form": (check_form, text_form),
     "app": (check_app, text_app),
+    "drawing": (check_drawing, text_drawing),
+    "mockup": (check_mockup, text_mockup),
+    "draft": (check_draft, text_draft),
     "flow": (check_flow, text_flow),
     "steps": (check_steps, text_steps),
     "layers": (check_layers, text_layers),

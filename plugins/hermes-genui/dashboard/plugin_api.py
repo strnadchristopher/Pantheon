@@ -72,6 +72,12 @@ def _checker():
     return module.check_blocks if module is not None else None
 
 
+def _drawable(blocks: list) -> list:
+    """The blocks with every drawing's svg read into the scene the apps paint (core/drawing.py)."""
+    module = _pkg_module("core.drawing")
+    return module.with_scenes(blocks) if module is not None else blocks
+
+
 @router.get("/dashboard")
 def get_dashboard():
     """The Today dashboard, assembled from its spec: {"title", "blocks", "live"}; empty without a spec. No model."""
@@ -83,7 +89,8 @@ def get_dashboard():
     ctx = sources.Context(now=datetime.now().astimezone(), home=root.parents[2] if len(root.parents) > 2 else root,
                           blocks_root=root)
     check = _checker()
-    return dashboard_assemble.assemble(spec, ctx, (lambda blocks: check(blocks, page=True)) if check else None)
+    page = dashboard_assemble.assemble(spec, ctx, (lambda blocks: check(blocks, page=True)) if check else None)
+    return {**page, "blocks": _drawable(page["blocks"])}
 
 
 @router.get("/dashboard/head")
@@ -196,7 +203,7 @@ def get_page(slug: str):
     if page is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     now = datetime.now().astimezone()
-    return {"title": page.get("title") or slug, "blocks": pages_layout.blocks_for(page), "live": False,
+    return {"title": page.get("title") or slug, "blocks": _drawable(pages_layout.blocks_for(page)), "live": False,
             "schedule": page.get("schedule"), **pages_refresh.status(page, now)}
 
 
@@ -282,7 +289,7 @@ async def get_block(block_id: str, version: str | None = None):
     # an export is a deterministic host act, local to the page). The drawer ignores the key; its reader
     # (core/readBlocks.ts) reads the words it knows, as it always did. With ?version=N it is that version's
     # envelope, the same board this answer describes.
-    answer = {"blocks": store.blocks_of(board), "stored": _json_ready(board)}
+    answer = {"blocks": _drawable(store.blocks_of(board)), "stored": _json_ready(board)}
     if served_version is not None:  # living boards: which version this answer is
         answer["version"] = served_version
     if (stamp := store.updated_at_of(board)) is not None:  # and when this version was written

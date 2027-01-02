@@ -214,6 +214,75 @@ GALLERY_TODAY = [
     {"type": "upnext", "items": [{"date": "2026-12-24", "title": "Sam's birthday", "kind": "birthday"}]},
 ]
 
+# Drawings as the gateway serves them: read from the model's svg by core/drawing.py (`compile_svg`).
+# This file is pasted into one script with no folder of its own, so it can't call that itself.
+_PHONE = {"w": 400.0, "h": 190.0, "items": [
+    {"k": "path", "d": [["M", 130.0, 95.0], ["L", 156.0, 95.0]], "stroke": "blue", "sw": 1.5, "dash": [5, 5], "anim": "flow"},
+    {"k": "path", "d": [["M", 156.0, 95.0], ["L", 148.5, 99.12], ["L", 148.5, 90.88], ["Z"]], "fill": "blue"},
+    {"k": "path", "d": [["M", 260.0, 80.0], ["C", 280.0, 80.0, 270.0, 40.0, 288.0, 40.0]], "stroke": "muted", "sw": 1.5},
+    {"k": "path", "d": [["M", 288.0, 40.0], ["L", 280.5, 44.12], ["L", 280.5, 35.88], ["Z"]], "fill": "muted"},
+    {"k": "path", "d": [["M", 260.0, 110.0], ["C", 280.0, 110.0, 270.0, 150.0, 288.0, 150.0]], "stroke": "muted", "sw": 1.5},
+    {"k": "path", "d": [["M", 288.0, 150.0], ["L", 280.5, 154.12], ["L", 280.5, 145.88], ["Z"]], "fill": "muted"},
+    {"k": "rect", "x": 10.0, "y": 70.0, "w": 120.0, "h": 50.0, "r": 10.0, "fill": "panel", "stroke": "line", "sw": 1.0},
+    {"k": "text", "x": 70.0, "y": 100.0, "t": "Your phone", "size": 14.0, "anchor": "middle", "fill": "ink", "bold": True},
+    {"k": "rect", "x": 160.0, "y": 60.0, "w": 100.0, "h": 70.0, "r": 10.0, "fill": "blue", "fa": 0.14, "stroke": "blue", "sw": 1.0},
+    {"k": "text", "x": 210.0, "y": 92.0, "t": "Gateway", "size": 14.0, "anchor": "middle", "fill": "ink", "bold": True},
+    {"k": "text", "x": 210.0, "y": 112.0, "t": "decides", "size": 12.0, "anchor": "middle", "fill": "muted"},
+    {"k": "rect", "x": 290.0, "y": 15.0, "w": 100.0, "h": 50.0, "r": 10.0, "fill": "panel", "stroke": "line", "sw": 1.0},
+    {"k": "text", "x": 340.0, "y": 45.0, "t": "Model", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 290.0, "y": 125.0, "w": 100.0, "h": 50.0, "r": 10.0, "fill": "panel", "stroke": "line", "sw": 1.0},
+    {"k": "text", "x": 340.0, "y": 155.0, "t": "Your files", "size": 14.0, "anchor": "middle", "fill": "ink"}]}
+_COLOURS = {"w": 400.0, "h": 150.0, "items": [
+    {"k": "rect", "x": 10.0, "y": 10.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "blue", "fa": 0.14, "stroke": "blue", "sw": 1.0},
+    {"k": "text", "x": 54.0, "y": 33.0, "t": "blue", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 107.0, "y": 10.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "teal", "fa": 0.14, "stroke": "teal", "sw": 1.0},
+    {"k": "text", "x": 151.0, "y": 33.0, "t": "teal", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 204.0, "y": 10.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "green", "fa": 0.14, "stroke": "green", "sw": 1.0},
+    {"k": "text", "x": 248.0, "y": 33.0, "t": "green", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 301.0, "y": 10.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "amber", "fa": 0.14, "stroke": "amber", "sw": 1.0},
+    {"k": "text", "x": 345.0, "y": 33.0, "t": "amber", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 10.0, "y": 58.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "red", "fa": 0.14, "stroke": "red", "sw": 1.0},
+    {"k": "text", "x": 54.0, "y": 81.0, "t": "red", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 107.0, "y": 58.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "pink", "fa": 0.14, "stroke": "pink", "sw": 1.0},
+    {"k": "text", "x": 151.0, "y": 81.0, "t": "pink", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 204.0, "y": 58.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "purple", "fa": 0.14, "stroke": "purple", "sw": 1.0},
+    {"k": "text", "x": 248.0, "y": 81.0, "t": "purple", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 301.0, "y": 58.0, "w": 88.0, "h": 36.0, "r": 8.0, "fill": "panel", "stroke": "line", "sw": 1.0},
+    {"k": "text", "x": 345.0, "y": 81.0, "t": "gray", "size": 14.0, "anchor": "middle", "fill": "ink"},
+    {"k": "rect", "x": 14.0, "y": 120.0, "w": 16.0, "h": 16.0, "r": 8.0, "fill": "blue", "anim": "pulse"},
+    {"k": "text", "x": 38.0, "y": 132.0, "t": "A pulsing dot", "size": 12.0, "anchor": "start", "fill": "muted"},
+    {"k": "path", "d": [["M", 190.0, 128.0], ["L", 380.0, 128.0]], "stroke": "muted", "sw": 1.5, "dash": [5, 5]}]}
+
+GALLERY_VISUALS = [
+    {"type": "drawing", "title": "Where a message goes", "scene": _PHONE,
+     "alt": "Your phone sends to the gateway, which splits the work between the model and your files."},
+    {"type": "mockup", "title": "A call, on the phone", "alt": "A chat with a call bar under it.", "body": [
+        {"box": [
+            {"box": [{"text": "Can you check the oven timer?"}], "look": "mine"},
+            {"box": [{"text": "Eleven minutes left. I'll tell you when it's done, so you can leave the kitchen."}],
+             "look": "bubble"},
+            {"box": [{"dot": "blue", "pulse": True}, {"text": "Listening"}, {"space": True},
+                     {"text": "2:14", "tone": "muted", "size": "small"}, {"button": "End", "tone": "red"}],
+             "dir": "row", "look": "pill"}], "look": "panel", "gap": 12},
+        {"box": [
+            {"box": [{"ring": "Noah", "tone": "blue", "pulse": True}, {"text": "Listening", "size": "small"}],
+             "look": "outline", "grow": True, "align": "center"},
+            {"box": [{"text": "Battery", "size": "small"}, {"text": "72%", "size": "number"},
+                     {"bar": 0.72, "tone": "green"}, {"line": True},
+                     {"box": [{"icon": "clock"}, {"text": "About five hours left"}], "dir": "row"}],
+             "look": "outline", "grow": True}], "dir": "row"}]},
+    {"type": "draft", "title": "Email to Sam", "send": "Send it",
+     "text": "Hi Sam,\n\nThe kitchen quote came in at $4,200, which is under what we planned. I'd like to say yes on "
+             "Friday unless you see a problem.\n\nThanks,\nAlex"},
+]
+GALLERY_NEXT = [{"label": "Show it on a tablet", "run": "Draw the call screen for a tablet."},
+                {"label": "What does it cost?", "run": "What would the call feature cost to run?"}]
+GALLERY_PALETTE = [
+    {"type": "drawing", "title": "Every colour", "scene": _COLOURS, "alt": "One box in each colour."},
+    {"type": "drawing", "title": "A drawing this app can't read", "scene": None,
+     "alt": "Two boxes joined by an arrow: the phone on the left, the gateway on the right."},
+]
+
 # name: (address, words in the reply, blocks)
 GALLERY = {
     "reference": ("9e1f2a30", "Here is the plan.", GALLERY_REFERENCE),
@@ -224,6 +293,8 @@ GALLERY = {
     "lists": ("9e1f2a35", "Lists and dates.", GALLERY_LISTS),
     "layout": ("9e1f2a36", "Tabs, columns and tiles.", GALLERY_LAYOUT),
     "tools": ("9e1f2a37", "A form, a calculator and a chart.", GALLERY_TOOLS),
+    "visuals": ("9e1f2a39", "A drawing, a mockup and a draft.", GALLERY_VISUALS),
+    "palette": ("9e1f2a3a", "Every colour a drawing can use.", GALLERY_PALETTE),
     "ugly": ("9e1f2a38", "The awkward cases.", GALLERY_UGLY),
 }
 
@@ -234,4 +305,5 @@ def gallery_board(text):
     if not text.startswith("fixture genui gallery ") or name not in GALLERY:
         return None
     address, words, blocks = GALLERY[name]
-    return address, f'{words}\n\n::blocks{{id="{address}"}}', {"version": 2, "blocks": blocks}
+    return address, f'{words}\n\n::blocks{{id="{address}"}}', {
+        "version": 2, "blocks": blocks, **({"follow_ups": GALLERY_NEXT} if name == "visuals" else {})}

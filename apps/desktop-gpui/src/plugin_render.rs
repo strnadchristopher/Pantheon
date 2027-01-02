@@ -16,6 +16,10 @@ mod app;
 mod chart;
 #[path = "plugin_design.rs"]
 mod design;
+#[path = "plugin_mock.rs"]
+mod mock;
+#[path = "plugin_scene.rs"]
+mod scene;
 #[path = "plugin_widgets.rs"]
 mod widgets;
 use design::{L, M, S, Type, XL, XS, accent};
@@ -200,6 +204,18 @@ impl Workspace {
                     &observed_name,
                     cx,
                 )
+            }
+            Kind::Scene(scene) => {
+                root = root.w_full().child(scene::Drawing {
+                    id: node_id.clone(),
+                    scene: scene.clone(),
+                    palette,
+                })
+            }
+            Kind::Mock(body) => {
+                root =
+                    root.w_full()
+                        .child(mock::Mockup::new(node_id.clone(), body.clone(), palette))
             }
             Kind::Readout { .. } => root = app::readout(root, &node, &node_id, palette),
             Kind::Image { url } => {
@@ -503,10 +519,15 @@ impl Workspace {
         observed_name: &dyn Fn(String) -> String,
         cx: &mut Context<Self>,
     ) -> Div {
-        root = root.w_full().gap(px(S - 2.)).child(
-            design::words(node.text.clone(), Type::Caption, palette)
-                .font_weight(FontWeight::MEDIUM),
-        );
+        root = root
+            .w_full()
+            .gap(px(S - 2.))
+            .when(!node.text.is_empty(), |r| {
+                r.child(
+                    design::words(node.text.clone(), Type::Caption, palette)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+            });
         if let Some(e) = self.native.editors.get(&(key.clone(), node.key.clone())) {
             let focus = e.read(cx).focus.clone();
             root = root.child(
@@ -535,7 +556,11 @@ impl Workspace {
                         observed_name(format!("plugin-input/{}", node.key)),
                         Some(probe::Control {
                             role: "textbox",
-                            name: node.text.clone(),
+                            name: if node.text.is_empty() {
+                                "Text to edit".into()
+                            } else {
+                                node.text.clone()
+                            },
                             focus: e.read(cx).focus.clone(),
                             disabled: false,
                         }),

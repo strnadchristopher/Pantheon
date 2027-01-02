@@ -281,6 +281,114 @@ pub enum Kind {
         unit: String,
         options: Vec<Choice>,
     },
+    /// A model-drawn picture the gateway has already read into plain shapes. `Node.text`
+    /// says in words what it shows.
+    Scene(Scene),
+    /// A screen or layout sketched from nested boxes that size themselves. `Node.text`
+    /// says in words what it shows.
+    Mock(Vec<Mock>),
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub w: f32,
+    pub h: f32,
+    pub items: Vec<Shape>,
+}
+/// One shape of a `Scene`. `k` is rect, path or text; colours are tone names the host maps
+/// to the reader's theme. Anything a shape doesn't use stays at its default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shape {
+    pub k: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+    pub d: Vec<Step>,
+    /// A text's words; `y` is its baseline.
+    pub t: String,
+    pub size: f32,
+    pub bold: bool,
+    pub anchor: String,
+    pub fill: Option<String>,
+    /// The fill's strength, 0 to 1.
+    pub fa: Option<f32>,
+    pub stroke: Option<String>,
+    pub sw: Option<f32>,
+    pub dash: Vec<f32>,
+    /// The whole shape's strength, 0 to 1.
+    pub o: Option<f32>,
+    /// pulse or flow.
+    pub anim: String,
+}
+/// One step of a path: ["C", x1, y1, x2, y2, x, y], ["M" or "L", x, y] or ["Z"].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Step {
+    Curve(String, f32, f32, f32, f32, f32, f32),
+    Point(String, f32, f32),
+    Close((String,)),
+}
+/// One piece of a mockup: {"text": "Hello"}, {"box": [...], "look": "panel"}, ...
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Mock {
+    Box {
+        r#box: Vec<Mock>,
+        #[serde(flatten)]
+        style: MockStyle,
+    },
+    Text {
+        text: String,
+        #[serde(flatten)]
+        style: MockStyle,
+    },
+    Dot {
+        dot: String,
+        #[serde(default)]
+        pulse: bool,
+    },
+    Ring {
+        ring: String,
+        #[serde(flatten)]
+        style: MockStyle,
+    },
+    Icon {
+        icon: String,
+        #[serde(flatten)]
+        style: MockStyle,
+    },
+    Button {
+        button: String,
+        #[serde(flatten)]
+        style: MockStyle,
+    },
+    Bar {
+        bar: f32,
+        #[serde(flatten)]
+        style: MockStyle,
+    },
+    Line {
+        line: Value,
+    },
+    Space {
+        space: Value,
+    },
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MockStyle {
+    pub dir: String,
+    pub look: String,
+    pub tone: String,
+    pub align: String,
+    pub size: String,
+    pub bold: bool,
+    pub pulse: bool,
+    pub grow: bool,
+    pub gap: Option<f32>,
+    pub pad: Option<f32>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
@@ -536,6 +644,8 @@ pub enum Effect {
     Local { key: String, value: Value },
     Open { surface: String, resource: String },
     External(String),
+    /// Put these words on the clipboard.
+    Copy(String),
 }
 
 pub trait Plugin: Send + Sync {

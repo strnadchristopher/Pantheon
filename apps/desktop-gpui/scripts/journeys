@@ -149,6 +149,8 @@ src/plugin_chart.rs PARITY_GENUI_APP_ONLY=1,PARITY_PLUGIN_FOCUS=1
 src/plugin_images.rs PARITY_PLUGIN_FOCUS=1
 src/plugin_install.rs full
 src/plugin_render.rs full
+src/plugin_scene.rs PARITY_GENUI_GALLERY_ONLY=1
+src/plugin_mock.rs PARITY_GENUI_GALLERY_ONLY=1
 src/plugin_ui.rs PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1
 src/plugin_widgets.rs PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
 src/plugin_design.rs PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1

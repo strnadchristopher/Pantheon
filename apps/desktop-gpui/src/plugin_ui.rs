@@ -302,6 +302,8 @@ impl Workspace {
             | Kind::Readout { .. }
             | Kind::Tile { .. }
             | Kind::Chips
+            | Kind::Scene(_)
+            | Kind::Mock(_)
             | Kind::Table { .. }
             | Kind::Tab(_)
             | Kind::Primary
@@ -895,6 +897,14 @@ impl Workspace {
                     self.open_native_key(next.clone(), cx);
                     self.native.pane = Some(next);
                 }
+                Effect::Copy(text) => {
+                    if window.is_some() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.native
+                            .host
+                            .local(key, "delivery".into(), json!("Copied"));
+                    }
+                }
                 Effect::External(url) => {
                     if window.is_some() {
                         cx.open_url(&url);
@@ -1362,6 +1372,11 @@ impl Workspace {
                 .unavailable_directive(name)
                 .map(|reason| muted(reason, palette));
         };
+        let node = self.native.host.render(&key);
+        // A board keeps a reading measure; only a table of many columns takes the whole width.
+        let wide = node
+            .walk()
+            .any(|n| matches!(&n.kind, Kind::Table { widths, .. } if widths.len() > 6));
         Some(
             div()
                 .relative()
@@ -1376,7 +1391,23 @@ impl Workspace {
                 .when(key.plugin == "parity-block", |node| {
                     node.children(probe.map(|p| p.region("block", None)))
                 })
-                .child(self.render_native(&key, palette, cx)),
+                .child(if key.plugin == "hermes-genui" && !wide {
+                    // The cap sits on a row's item: on a plain full-width box the words
+                    // inside are measured as if there were no cap.
+                    div()
+                        .flex()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_w(crate::theme::scaled(BOARD_MEASURE))
+                                .child(self.native_node(&key, node, palette, cx)),
+                        )
+                        .into_any_element()
+                } else {
+                    self.native_node(&key, node, palette, cx)
+                }),
         )
     }
     pub(crate) fn render_native(
@@ -1452,6 +1483,9 @@ impl Workspace {
         }
     }
 }
+
+/// The widest a board inside a reply grows, in pixels at the usual text size.
+const BOARD_MEASURE: f32 = 820.;
 
 /// The text an editor holds for a node that types: a text input, or an `app`
 /// block's number field (its bare value; money with its cents: 86.40).
