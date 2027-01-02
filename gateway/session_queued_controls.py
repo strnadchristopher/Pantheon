@@ -12,7 +12,6 @@ under the session's ``event_stream.lock`` (the lock the drain clears ``executing
 write ever waits under that lock, which loop-side receipts, attaches and publication take.
 """
 import asyncio
-import contextlib
 import re
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -194,6 +193,26 @@ def yield_foreground(agent):
         release()
 
 
+def _miss(authority, session_id, admission_id):
+    """Remember a person's message its turn did not take, so no later one passes it (``join_running``)."""
+    missed = authority.__dict__.setdefault('missed_turn', {}).setdefault(session_id, [])
+    if admission_id not in missed:
+        missed.append(admission_id)
+
+
+async def _room_for(authority, ref, generation, images):
+    """Refuse pictures that would take the running turn past what one request may hold: nothing later removes them."""
+    if not images:
+        return
+    from agent.image_eviction_policy import OUTBOUND_IMAGE_LIMIT
+    from gateway.session_ingress_media import wire_attachments
+    rows = await asyncio.to_thread(pending_rows, authority, ref)
+    held = sum(len(wire_attachments(row['payload'])) for row in rows
+               if row['generation'] == generation and row['status'] != 'queued')
+    if held + len(images) > OUTBOUND_IMAGE_LIMIT:
+        raise AuthorityRefusal('steer_unavailable', field='admission_id', detail='the running turn holds too many pictures')
+
+
 def steer_own(connection, ref, admission_id, generation=None, *, person):
     """Hand over the row a send just admitted. Its sender asked for exactly this, so the launch-source rule
     for other producers' rows does not apply."""
@@ -224,8 +243,11 @@ def steer_when_adopted(connection, ref, admission_id, generation, *, person):
             while building():
                 await asyncio.sleep(0.1)
             while ids:
-                with contextlib.suppress(AuthorityRefusal):
+                try:
                     await steer_own(connection, ref, ids[0][0], generation, person=ids[0][1])
+                except AuthorityRefusal:
+                    if ids[0][1]:
+                        _miss(authority, session_id, ids[0][0])
                 ids.pop(0)
         finally:
             waiting.pop((session_id, generation), None)
@@ -256,10 +278,12 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
     authority = connection.authority
     handle = authority._handle(ref) if status == 'queued' else None
     missed = authority.__dict__.setdefault('missed_turn', {})
-    if person and handle is not None and (waiting := missed.pop(ref.session_id, None)):
+    if person and handle is not None and (waiting := tuple(missed.get(ref.session_id, ()))):
         rows = await asyncio.to_thread(lambda: [authority_persistence(authority).admissions.get(admission_id=key) for key in waiting])
-        if waiting := [row.admission_id for row in rows if row is not None and row.status == 'queued']:
-            missed[ref.session_id] = [*waiting, admission_id]
+        queued = {row.admission_id for row in rows if row is not None and row.status == 'queued'}
+        missed[ref.session_id] = [key for key in missed[ref.session_id] if key in queued or key not in waiting]
+        if missed[ref.session_id]:
+            _miss(authority, ref.session_id, admission_id)
             return False
     if handle is not None and handle.execution_state == 'running' and generation in (None, handle.execution_generation):
         running = handle.execution_generation
@@ -270,8 +294,10 @@ async def join_running(connection, ref, admission_id, status, generation=None, *
                 await steer_own(connection, ref, admission_id, generation, person=person)
             except AuthorityRefusal:
                 steer_when_adopted(connection, ref, admission_id, running, person=person)
+                if person and (ref.session_id, running) not in authority.__dict__.get('steers_awaiting_agent', {}):
+                    _miss(authority, ref.session_id, admission_id)
     elif person and handle is not None:
-        missed[ref.session_id] = [admission_id]
+        _miss(authority, ref.session_id, admission_id)
     row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=admission_id)
     return row is not None and steer_replayed(row)
 
@@ -313,6 +339,7 @@ async def steer_queued(connection, ref, params, *, own=False, person=True, only=
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
                     _deliver(authority, ref.session_id, row['generation'], agent, row, images, person)
+            authority._publish_pending(ref)  # the failed first try may not have told any client it joined
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
@@ -323,6 +350,7 @@ async def steer_queued(connection, ref, params, *, own=False, person=True, only=
         raise AuthorityRefusal('session_idle')
     generation, live = handle.execution_generation, authority.sessions[ref.session_id]
     images = await _pictures(row)
+    await _room_for(authority, ref, generation, images)
     session_id = ref.session_id
     with live.event_stream.lock:
         agent = _receiving_agent(authority, session_id, generation)
@@ -377,6 +405,8 @@ def publish_transfers(authority, ref, generation):
         if row is not None and row.status == 'terminal' and row.outcome in ('steered', 'interrupted'):
             authority._settle_cancelled(ref, admission_id,
                                         outcome='steered' if row.outcome == 'steered' else 'cancelled')
+        elif row is not None and row.status == 'queued' and not (row.payload.get('display_v1') or {}).get('kind'):
+            _miss(authority, ref.session_id, admission_id)  # unread: it still comes before what is sent from now on
     authority._publish_pending(ref)  # an undelivered transfer is queued again
 
 

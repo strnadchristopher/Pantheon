@@ -490,6 +490,13 @@ impl Tile {
         }
     }
 
+    /// A main-chat message, from any device, joined the running turn.
+    pub(super) fn follow_main_steer(&mut self) {
+        if self.pending.iter().any(|row| row.steers_main()) {
+            self.main_steer(View::Main);
+        }
+    }
+
     pub(super) fn record_home_tool(
         &mut self,
         event: &Event,

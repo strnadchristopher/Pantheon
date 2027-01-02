@@ -924,6 +924,10 @@ impl Workspace {
                         )
                 }) =>
             {
+                // Read before the receipt's generation is taken: it joined the turn already on screen.
+                if ack.status == "started" && ack.execution_generation == Some(tile.generation) {
+                    tile.main_steer(audience);
+                }
                 // The terminal event can beat its admission receipt.
                 let already_reconciled =
                     tile.optimistic.as_ref().is_some_and(|send| !send.visible());

@@ -10,7 +10,7 @@ from tests.fixtures.storage_seed import seed_messages
 from tests.waiting import async_wait_until
 
 from gateway import session_finite
-from tests.gateway.test_prompt_queued_controls import _call, _connection, _ledger, interactive
+from tests.gateway.test_prompt_queued_controls import Turn, _call, _connection, _ledger, interactive
 from tests.gateway.test_prompt_queued_transfer import BufferedAgent
 from tests.gateway.test_session_authority_cancel_settlement import REF, _authority, _submit
 from tests.gateway.test_steer_attachments import _row, _running, _staged
@@ -457,7 +457,9 @@ async def test_a_message_that_joined_a_turn_stopped_by_a_restart_is_named_when_i
 
 
 @pytest.mark.asyncio
-async def test_a_joined_message_whose_answer_was_saved_is_not_offered_again(tmp_path, monkeypatch):
+@pytest.mark.parametrize('finish_reason, offered', [('stop', False), ('verification_required', True)])
+async def test_a_joined_message_is_offered_again_only_without_a_final_answer(tmp_path, monkeypatch, finish_reason, offered):
+    """However long the turn was, and not when a stop gate had sent the saved reply back to work."""
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
     store = authority.persistence
@@ -471,9 +473,10 @@ async def test_a_joined_message_whose_answer_was_saved_is_not_offered_again(tmp_
         store.admissions.steer(epoch=authority.epoch, admission_id=joined, generation=running.generation)
         seed_messages(store, 's', {'role': 'user', 'content': 'a wake'}, {
             'role': 'user', 'content': 'joined', 'display_metadata': {'steer_admissions': [joined]}},
-            {'role': 'assistant', 'content': 'the answer to joined'})
+            *({'role': 'assistant', 'content': f'step {n}'} for n in range(70)),
+            {'role': 'assistant', 'content': 'the answer', 'finish_reason': finish_reason})
         notice = _lose(store, 'next')
-    assert 'joined' not in notice['content'] and not (notice['display_metadata'] or {}).get('text'), notice
+    assert ((notice['display_metadata'] or {}).get('text') == 'joined') is offered, notice
 
 
 @pytest.mark.asyncio
@@ -552,3 +555,38 @@ async def test_an_explicitly_queued_message_does_not_hold_back_the_next_one(tmp_
         await _call(conn, 'prompt.submit', text='now', input_id='now')
         assert turn.agent.steers == ['now']
         await _finish(authority, turn)
+
+
+@pytest.mark.asyncio
+async def test_a_later_message_never_passes_one_the_ended_turn_left_unread(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        conn, buffered = _connection(authority), []
+        monkeypatch.setattr(turn.agent, 'withdraw_steer', buffered.__contains__, raising=False)
+        monkeypatch.setattr(turn.agent, 'steer', lambda text, images=(), ticket=None, submission_id=None: buffered.append(ticket) or True)
+        await _call(conn, 'prompt.submit', text='next', input_id='next', queued=True)
+        await _call(conn, 'prompt.submit', text='unread', input_id='unread')
+        assert len(buffered) == 1
+        turn.release.set()
+        turn.release = asyncio.Event()
+        await async_wait_until(lambda: authority.executing.get('s') not in (None, generation), what='the next turn')
+        await _call(conn, 'prompt.submit', text='later', input_id='later')
+        assert len(buffered) == 1, 'it joined the turn ahead of the unread one'
+        await _finish(authority, turn)
+    assert turn.ran[:3] == ['running', 'next', 'unread'], turn.ran
+
+
+@pytest.mark.asyncio
+async def test_a_turn_never_takes_more_pictures_than_one_request_may_hold(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    with db:
+        turn, conn = Turn(monkeypatch), _connection(authority)
+        for name, count in (('first', 10), ('second', 10), ('third', 1)):
+            await _call(conn, 'prompt.submit', text=name, input_id=name, attachments=[_staged(f'{name}{n}.png') for n in range(count)])
+            await asyncio.wait_for(turn.claimed.wait(), 30)
+        assert turn.agent.steers == ['second'] and _row(authority, 'third')['status'] == 'queued'
+        await _finish(authority, turn)
+    assert turn.ran == ['first', 'third']

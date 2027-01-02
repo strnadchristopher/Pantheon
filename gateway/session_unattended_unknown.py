@@ -106,17 +106,16 @@ def settle_recovered_unattended(store, epoch) -> int:
     return settled
 
 
-def _answered_steers(store, session_id) -> set:
-    """The joined messages whose turn saved its answer before it was lost: the transcript ends with that answer."""
+def _answer_saved(store, session_id) -> bool:
+    """Whether a lost turn saved its final answer: the transcript ends with it, not with a reply that a stop gate
+    (``agent/turn_stop_gates.py``) or a cut-off sent back to work. Every message it read is stored before that."""
     from persistence.conversation.messages import TranscriptRead
     segment = store.lineage.current_segments([session_id]).get(session_id, session_id)
     rows = [row for row in store.messages.read_transcript(segment, TranscriptRead(limit=64, latest=True))
             if row.role not in ('session_meta', 'system')]
     last = rows[-1] if rows else None
-    if (last is None or last.role != 'assistant' or last.tool_calls or last.display_kind
-            or last.finish_reason in ('length', 'incomplete') or not str(last.content or '').strip()):
-        return set()
-    return {admission for row in rows for admission in (row.display_metadata or {}).get('steer_admissions') or ()}
+    return (last is not None and last.role == 'assistant' and not last.tool_calls and not last.display_kind
+            and last.finish_reason in (None, '', 'stop') and bool(str(last.content or '').strip()))
 
 
 def _lost_message(store, row) -> dict:
@@ -141,11 +140,11 @@ def _lost_message(store, row) -> dict:
     claims, original = {(turn['owner_epoch'], turn['generation']) for turn in turns}, turns[-1]
     said = (original['payload'].get(PAYLOAD_KEY) or {}).get('text') or ('' if unseen(original) else original['payload'].get('text'))
     messages = [] if _settles_itself(original) or (unseen(original) and not said) else [(original, said or '')]
-    own, answered = {turn['admission_id'] for turn in turns}, _answered_steers(store, row['target_session_id'])
+    own, answered = {turn['admission_id'] for turn in turns}, _answer_saved(store, row['target_session_id'])
     # A turn stopped by a restart settles what it had read ``interrupted``, under its own claim.
     messages += [(joined, joined['payload'].get('text') or '') for joined in map(
         admission_row, store.admissions.list(session_id=row['target_session_id'], pending_only=False))
-        if (steer_replayed(joined) or joined['outcome'] == 'interrupted') and joined['admission_id'] not in own | answered
+        if (steer_replayed(joined) or joined['outcome'] == 'interrupted') and joined['admission_id'] not in own and not answered
         and (joined['owner_epoch'], joined['generation']) in claims and not unseen(joined) and not is_unattended(joined)]
     if not messages:
         return {}

@@ -305,6 +305,8 @@ impl Workspace {
                             "queued" | "started" | "terminal" | "unknown"
                         ) =>
                 {
+                    steer_landed_here = ack.status == "started"
+                        && ack.execution_generation == Some(tile.generation);
                     Ok(Landed::NextTurn)
                 }
                 _ => Err("The message was not queued".into()),

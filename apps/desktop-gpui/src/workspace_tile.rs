@@ -520,6 +520,7 @@ impl Tile {
         self.generation = snapshot.execution_generation;
         self.sequence = snapshot.last_sequence;
         self.pending = std::mem::take(&mut snapshot.pending);
+        self.follow_main_steer();
         self.prompts = std::mem::take(&mut snapshot.prompts);
         self.approvals
             .answers
