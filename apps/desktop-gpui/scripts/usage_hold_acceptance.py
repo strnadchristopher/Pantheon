@@ -15,21 +15,38 @@ CHAT = "synthetic-096"
 SKILL = "/release-notes for Friday"
 
 
+def saved_chat(window):
+    """The saved workspace file, its document, and this chat in it."""
+    for path in (window.private / "state").rglob("*.json"):
+        try:
+            document = json.loads(path.read_text())
+            return path, document, next(t for t in document["state"]["tiles"] if t.get("stored") == CHAT)
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            continue
+    return None
+
+
+def saved_mid_send(window):
+    """The hold is over on disk too: the /skill is leaving, not waiting for a choice any more."""
+    found = saved_chat(window)
+    return found and (found[2].get("optimistic") or any(m.get("settled") for m in found[2].get("outbox", [])))
+
+
 def reopen_behind_16_chats(window):
     """Start the app again on its saved state, with 16 other chats open ahead of this one."""
-    path, saved = next((path, state) for path in (window.private / "state").rglob("*.json")
-                       if isinstance(state := json.loads(path.read_text()), dict) and "tiles" in state)
-    chat = next(tile for tile in saved["tiles"] if tile.get("stored") == CHAT)
+    path, document, chat = saved_chat(window)
+    saved = document["state"]
     top = max(tile["key"] for tile in saved["tiles"] + saved.get("parked", []))
-    others = [{"key": top + n, "text": "", "title": f"Other chat {n}", "stored": f"synthetic-{n:03d}"}
+    others = [{"key": top + n, "create_id": "", "text": "", "expanded": False, "title": f"Other chat {n}",
+               "stored": f"synthetic-{n:03d}"}
               for n in range(1, 17)]
     saved.update(tiles=[*others, chat], active=others[0]["key"])
-    path.write_text(json.dumps(saved))
+    path.write_text(json.dumps(document))
     again = type(window)(window.runner, private=window.private)
     window.__dict__.update(again.__dict__)  # the runner goes on with, and stops, the new process
     window.ready()
-    tabs = window.read()["state"]["navigationTabs"]
-    require(len(tabs) == 16 and CHAT not in [tab["session"] for tab in tabs], f"reopened with {len(tabs)} chats")
+    tabs = [tab["session"] for tab in window.read()["state"]["navigationTabs"]]
+    require({chat["stored"] for chat in others} <= set(tabs) and CHAT not in tabs, f"reopened with {tabs}")
 
 
 def journey(window, out, log):
@@ -240,9 +257,12 @@ def journey(window, out, log):
     log.with_name("usage-hold-login").unlink()
 
     before = switch_with_skill("run out before the app dies", "stall")
+    eventually(lambda: saved_mid_send(window), bool, "the leaving /skill was never saved")
     os.killpg(window.proc.pid, signal.SIGKILL)
     window.proc.wait()
     reopen_behind_16_chats(window)
+    window.ids.key("w", "Control_L")  # 16 chats is the limit: close one to make room for this one
+    window.wait(lambda f: len(f["state"]["navigationTabs"]) < 16, "no chat closed to make room")
     open_chat()
     if left_on_paid(before):
         leaks.append("a restart")
