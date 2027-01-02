@@ -1,5 +1,9 @@
 //! A chat stopped by a spent subscription, as this window shows it (`docs/usage-hold-contract.md`).
 //! The gateway owns every decision. Nothing here waits, retries a turn or continues one.
+use crate::{
+    drafts::{Kept, Settled},
+    model_routing::is_subscription,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -54,13 +58,15 @@ pub struct Resolution {
     pub outcome: String,
     pub resolved_at: f64,
     #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
     pub model_label: Option<String>,
     #[serde(default)]
     pub continued_session_id: Option<String>,
 }
 
 impl UsageHold {
-    /// The card replaces the text box. A state this build does not know leaves the text box.
+    /// Messages wait while this is true. A state this build does not know holds nothing.
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "offered" | "waiting" | "switching")
     }
@@ -92,11 +98,41 @@ impl UsageHold {
     /// The chat the work moved to, until a person writes here again.
     pub fn moved_to(&self, last_typed: Option<f64>) -> Option<(&str, &Resolution)> {
         let resolution = self.resolution.as_ref()?;
-        let id = resolution.continued_session_id.as_deref()?;
-        (self.state == "resolved"
-            && resolution.outcome == "continued_in_new_chat"
-            && last_typed.is_none_or(|at| at <= resolution.resolved_at))
-        .then_some((id, resolution))
+        let id = self.continued_in()?;
+        last_typed
+            .is_none_or(|at| at <= resolution.resolved_at)
+            .then_some((id, resolution))
+    }
+
+    /// The new chat the work continued in, when it could not go on here.
+    pub fn continued_in(&self) -> Option<&str> {
+        let resolution = self.resolution.as_ref()?;
+        (self.state == "resolved" && resolution.outcome == "continued_in_new_chat")
+            .then_some(resolution.continued_session_id.as_deref())
+            .flatten()
+    }
+}
+
+/// What becomes of the messages that waited. Only a known end on a subscription sends them.
+pub fn settled(hold: Option<&UsageHold>) -> Settled {
+    let Some(end) = hold
+        .filter(|hold| hold.state == "resolved")
+        .and_then(|hold| hold.resolution.as_ref())
+    else {
+        return Settled::Keep(Kept::Unknown);
+    };
+    if end
+        .route
+        .as_deref()
+        .is_some_and(|route| !is_subscription(route))
+    {
+        return Settled::Keep(Kept::Paid);
+    }
+    match (end.outcome.as_str(), &end.continued_session_id) {
+        ("continued" | "superseded", _) => Settled::Send,
+        ("continued_in_new_chat", Some(id)) => Settled::Move(id.clone()),
+        ("dismissed", _) => Settled::Keep(Kept::Spent),
+        _ => Settled::Keep(Kept::Unknown),
     }
 }
 
@@ -126,6 +162,10 @@ pub struct Held {
     pub sending: bool,
     pub error: Option<&'static str>,
     asked: bool,
+    /// The read of how a hold ended is on its way.
+    pub reading: bool,
+    /// The login is being read before a waiting message goes out.
+    pub login: bool,
 }
 
 impl Held {
@@ -185,8 +225,18 @@ impl Held {
         self.hold.is_none() && !std::mem::replace(&mut self.asked, true)
     }
 
+    /// The read got no answer: ask again.
+    pub fn unread(&mut self) {
+        self.reading = false;
+        self.asked = false;
+    }
+
     pub fn disconnected(&mut self) {
         self.sending = false;
+        self.login = false;
+        if self.reading {
+            self.unread();
+        }
     }
 
     /// The press to send: the same one again while its answer is unknown.
@@ -305,6 +355,9 @@ mod tests {
         held.resumed(&Value::Null);
         assert!(held.open().is_none());
         assert!(held.ask());
+        held.reading = true;
+        held.disconnected();
+        assert!(!held.reading && held.ask());
     }
 
     #[test]
@@ -315,5 +368,28 @@ mod tests {
         let moved: UsageHold = serde_json::from_value(value).unwrap();
         assert_eq!(moved.moved_to(Some(90.)).unwrap().0, "new");
         assert!(moved.moved_to(Some(101.)).is_none());
+        assert_eq!(settled(Some(&moved)), Settled::Move("new".into()));
+    }
+
+    #[test]
+    fn waiting_messages_leave_only_after_a_known_end_on_a_subscription() {
+        let end = |outcome: &str, route: Option<&str>| {
+            let mut value = hold("h", 3, "resolved");
+            value["resolution"] = json!({"outcome": outcome, "resolved_at": 1.0, "route": route});
+            settled(Some(&serde_json::from_value(value).unwrap()))
+        };
+        assert_eq!(end("continued", Some("claude-1")), Settled::Send);
+        assert_eq!(end("superseded", None), Settled::Send);
+        assert_eq!(
+            end("continued", Some("fork-deepseek")),
+            Settled::Keep(Kept::Paid)
+        );
+        assert_eq!(end("dismissed", None), Settled::Keep(Kept::Spent));
+        assert_eq!(end("a later outcome", None), Settled::Keep(Kept::Unknown));
+        assert_eq!(
+            end("continued_in_new_chat", None),
+            Settled::Keep(Kept::Unknown)
+        );
+        assert_eq!(settled(None), Settled::Keep(Kept::Unknown));
     }
 }

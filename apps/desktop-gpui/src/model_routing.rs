@@ -23,6 +23,11 @@ pub fn is_seat(provider: &str) -> bool {
     CLAUDE_SEATS.contains(&provider)
 }
 
+/// A login already paid for. Any other can cost money per message.
+pub fn is_subscription(provider: &str) -> bool {
+    is_seat(provider) || matches!(provider, "fork-openai" | "openai-codex")
+}
+
 /// Picker section order: provider families, never individual subscriptions.
 const GROUP_ORDER: [&str; 3] = ["Claude", "ChatGPT", "Local Inference"];
 

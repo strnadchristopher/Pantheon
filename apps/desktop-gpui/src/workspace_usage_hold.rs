@@ -1,5 +1,5 @@
-//! The out-of-usage card, in place of the text box while the gateway holds the chat.
-use super::{Boot, Operation, Tile, Workspace};
+//! The out-of-usage card, above the text box while the gateway holds the chat.
+use super::{Boot, Operation, Tile, Workspace, slash::DispatchSkill};
 use crate::{
     probe,
     theme::Palette,
@@ -8,10 +8,71 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     clock,
+    drafts::{Kept, OutboxDelivery, OutboxPrompt, Settled, keep_first, queue_outbox, settle_held},
     gateway::Reply,
-    usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining},
-    wire::{ChooseUsageHold, ReadUsageHold},
+    model_routing::is_subscription,
+    usage_hold::{DISMISS, FEATURE, HoldOption, UsageHold, remaining, settled},
+    wire::{ChooseUsageHold, ReadLogin, ReadUsageHold},
 };
+
+/// Marks a file id already renumbered for the chat it moves to.
+const MOVED: u64 = 1 << 63;
+
+impl Tile {
+    /// Out of usage: messages wait here until the gateway's hold ends.
+    pub(crate) fn waits_for_usage(&self) -> bool {
+        self.usage_hold.open().is_some()
+    }
+
+    /// The message a request was about, while it may still go out.
+    fn still_first(&mut self, session_id: &str, input_id: &str) -> Option<&mut OutboxPrompt> {
+        let current = !self.waits_for_usage()
+            && !self.refreshing
+            && self.submission.pending().is_none()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.session_id == session_id);
+        self.outbox
+            .first_mut()
+            .filter(|entry| current && entry.id == input_id && entry.settled)
+    }
+
+    /// The gateway may already have it, so it keeps its id and only this chat sends it again.
+    fn take_interrupted_send(&mut self, skill: bool) -> Option<OutboxPrompt> {
+        let send = self.optimistic.as_ref().filter(|send| send.waiting())?;
+        let audience = send.audience;
+        let files: Vec<_> = self
+            .composer_images(audience)
+            .into_iter()
+            .filter(|image| {
+                send.attachments.is_empty() && send.attachment_names.contains(&image.name)
+            })
+            .map(|image| image.id)
+            .collect();
+        // Files of the view that is not on screen cannot be uploaded from here: the person resends.
+        if !files.is_empty() && self.transcript_view().is_some_and(|view| view != audience) {
+            self.optimistic.as_mut()?.fail(true);
+            return None;
+        }
+        let send = self.optimistic.take()?;
+        Some(OutboxPrompt {
+            id: send.id,
+            text: send.text,
+            typed: send.typed,
+            attachments: send.attachments,
+            delivery: OutboxDelivery::Queued,
+            busy: None,
+            audience: send.audience,
+            files,
+            held: false,
+            settled: false,
+            tried: true,
+            kept: None,
+            skill,
+        })
+    }
+}
 
 impl Workspace {
     /// After a resume: send a press the last connection never answered, or read how a hold ended.
@@ -33,12 +94,134 @@ impl Workspace {
             .and_then(|tile| tile.session.as_ref())
             .map(|session| session.session_id.clone())
         {
-            self.call(
+            let sent = self.call(
                 Operation::ReadUsageHold(key, session_id.clone()),
                 ReadUsageHold { session_id },
                 cx,
             );
+            if let Some(tile) = self.tile_mut(key) {
+                if sent {
+                    tile.usage_hold.reading = true;
+                } else {
+                    tile.usage_hold.unread();
+                }
+            }
         }
+    }
+
+    /// The hold is open: everything still to send waits for how it ends.
+    pub(super) fn wait_for_usage(&mut self, key: u64, cx: &mut Context<Self>) {
+        let skill = self
+            .tile_ref(key)
+            .and_then(|tile| tile.optimistic.as_ref())
+            .is_some_and(|send| {
+                send.held_skill
+                    || super::slash::skill_invocation(&send.text, &self.known_skills).is_some()
+            });
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        // A send the connection dropped waits with the rest, and ahead of them.
+        if let Some(entry) = tile.take_interrupted_send(skill) {
+            tile.outbox.insert(0, entry);
+        }
+        let mut waiting = Vec::new();
+        for entry in &mut tile.outbox {
+            if entry.held || entry.kept.is_some() || entry.delivery == OutboxDelivery::Sending {
+                continue;
+            }
+            entry.held = true;
+            entry.settled = false;
+            entry.delivery = OutboxDelivery::Queued;
+            waiting.push(entry.clone());
+            // The turn it was steering or queued behind is over.
+            entry.busy = None;
+        }
+        if waiting.is_empty() {
+            return;
+        }
+        for entry in &waiting {
+            tile.in_transcript(entry.audience, |tile| tile.drop_sending_bubble(entry));
+        }
+        tile.sync_list_tail();
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    /// The hold ended: decide what becomes of the messages that waited, and save that before any is
+    /// sent. True while how it ended is not known yet, or a login is being read.
+    pub(super) fn follow_usage_hold(&mut self, key: u64, cx: &mut Context<Self>) -> bool {
+        let offered = self.gateway_features.contains(FEATURE);
+        let Some(tile) = self.tile_mut(key) else {
+            return false;
+        };
+        if !tile.outbox.iter().any(|entry| entry.held) {
+            return tile.usage_hold.login;
+        }
+        if offered && tile.usage_hold.reading {
+            return true;
+        }
+        if offered && tile.usage_hold.ask() {
+            self.read_usage_hold(key, cx);
+            return true;
+        }
+        let mut end = settled(tile.usage_hold.hold().filter(|_| offered));
+        if matches!(&end, Settled::Move(id) if tile.stored.as_ref() == Some(id)) {
+            end = Settled::Send;
+        }
+        let mut moving = settle_held(&mut tile.outbox, &end);
+        let Some(id) = (match end {
+            Settled::Move(id) if !moving.is_empty() => Some(id),
+            _ => None,
+        }) else {
+            tile.sync_list_tail();
+            self.persist_workspace(cx);
+            cx.notify();
+            return false;
+        };
+        let (mut files, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut tile.images)
+            .into_iter()
+            .partition(|image| moving.iter().any(|entry| entry.files.contains(&image.id)));
+        tile.images = kept;
+        tile.sync_list_tail();
+        let title = self
+            .known_session_title(&id)
+            .unwrap_or(hermes_desktop_gpui::session_ref::PENDING_LABEL)
+            .to_owned();
+        let to = self.stored_tile(id, title, cx);
+        if let Some(tile) = self.tile_mut(to) {
+            for image in &mut files {
+                tile.next_image += 1;
+                let old = std::mem::replace(&mut image.id, tile.next_image);
+                for entry in &mut moving {
+                    for file in &mut entry.files {
+                        // Ids of the two chats can overlap; a moved one is marked by its high bit.
+                        if *file == old {
+                            *file = tile.next_image | MOVED;
+                        }
+                    }
+                }
+                // An upload belongs to the chat it was made in.
+                if !image.bytes.is_empty() {
+                    image.staged = None;
+                    image.reference = None;
+                    image.uploading = false;
+                    image.error = None;
+                }
+            }
+            for file in moving.iter_mut().flat_map(|entry| &mut entry.files) {
+                *file &= !MOVED;
+            }
+            tile.images.extend(files);
+            for entry in moving {
+                queue_outbox(&mut tile.outbox, entry);
+            }
+            tile.sync_list_tail();
+        }
+        self.persist_workspace(cx);
+        self.drain_outbox(to, false, cx);
+        cx.notify();
+        false
     }
 
     pub(super) fn usage_hold_read(
@@ -48,12 +231,155 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let Ok(read) = reply.decode::<ReadUsageHold>() else {
+        let unknown = reply.retryable();
+        let read = reply.decode::<ReadUsageHold>();
+        if let Some(tile) = self.held_tile(key, session_id) {
+            tile.usage_hold.reading = false;
+            match read {
+                Ok(read) => tile.usage_hold.apply_value(&read.hold),
+                Err(_) if unknown => {
+                    tile.usage_hold.unread();
+                    // Asking again at once would repeat for as long as the gateway refuses.
+                    self.retry_delivery_later(key, cx);
+                    return;
+                }
+                Err(_) => {}
+            }
+            self.drain_outbox(key, false, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ask what the first message's `/skill` stands for. False when it is not one.
+    pub(super) fn expand_waiting_skill(
+        &mut self,
+        key: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((name, arg)) = super::slash::invocation(text) else {
+            return false;
+        };
+        let Some((session_id, input_id)) = self.first_waiting(key) else {
+            return false;
+        };
+        let operation = Operation::ExpandWaiting {
+            tile: key,
+            session_id: session_id.clone(),
+            input_id,
+        };
+        let request = DispatchSkill::new(name, arg, Some(session_id));
+        let sent = self.call(operation, request, cx);
+        if let Some(tile) = self.tile_mut(key) {
+            tile.usage_hold.login = sent;
+        }
+        true
+    }
+
+    /// The login is read only now: it can change while the skill is being expanded.
+    pub(super) fn waiting_skill_expanded(
+        &mut self,
+        key: u64,
+        session_id: &str,
+        input_id: &str,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
             return;
         };
-        if let Some(tile) = self.held_tile(key, session_id) {
-            tile.usage_hold.apply_value(&read.hold);
-            cx.notify();
+        tile.usage_hold.login = false;
+        let Some(entry) = tile.still_first(session_id, input_id) else {
+            self.drain_outbox(key, false, cx);
+            return;
+        };
+        let unknown = reply.retryable();
+        match super::slash::skill_message(reply) {
+            Ok(message) => self.read_usage_login(key, Some(message), cx),
+            Err(reason) => {
+                entry.delivery = OutboxDelivery::Failed {
+                    retry_on_attach: unknown,
+                };
+                tile.sync_list_tail();
+                if unknown {
+                    self.retry_delivery_later(key, cx);
+                } else {
+                    tile.notice = Some(format!("{reason} · try again"));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn first_waiting(&self, key: u64) -> Option<(String, String)> {
+        let tile = self.tile_ref(key)?;
+        Some((
+            tile.session.as_ref()?.session_id.clone(),
+            tile.outbox.first()?.id.clone(),
+        ))
+    }
+
+    /// Read which login the chat is on, right before a message that waited goes out.
+    pub(super) fn read_usage_login(
+        &mut self,
+        key: u64,
+        expanded: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((session_id, input_id)) = self.first_waiting(key) else {
+            return;
+        };
+        let operation = Operation::ReadLogin {
+            tile: key,
+            session_id: session_id.clone(),
+            input_id,
+            expanded,
+        };
+        let sent = self.call(operation, ReadLogin { session_id }, cx);
+        if let Some(tile) = self.tile_mut(key) {
+            tile.usage_hold.login = sent;
+        }
+    }
+
+    /// No answer: it keeps waiting. Not a subscription: it stays for the person.
+    pub(super) fn usage_login_read(
+        &mut self,
+        key: u64,
+        session_id: &str,
+        input_id: &str,
+        expanded: Option<String>,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        tile.usage_hold.login = false;
+        let Some(entry) = tile.still_first(session_id, input_id) else {
+            self.drain_outbox(key, false, cx);
+            return;
+        };
+        let login = reply
+            .decode::<ReadLogin>()
+            .ok()
+            .and_then(|info| info.provider)
+            .filter(|provider| !provider.is_empty());
+        match login {
+            Some(login) if is_subscription(&login) => self.deliver_outbox(key, true, expanded, cx),
+            Some(_) => {
+                keep_first(&mut tile.outbox, Kept::Paid);
+                tile.sync_list_tail();
+                self.persist_workspace(cx);
+                self.drain_outbox(key, false, cx);
+                cx.notify();
+            }
+            None => {
+                entry.delivery = OutboxDelivery::Failed {
+                    retry_on_attach: true,
+                };
+                tile.sync_list_tail();
+                self.retry_delivery_later(key, cx);
+            }
         }
     }
 
@@ -129,42 +455,19 @@ impl Workspace {
                 }
             }
         }
+        self.drain_outbox(key, false, cx);
         cx.notify();
     }
 
-    /// The composer area while the chat is held; None leaves the text box. The draft is untouched.
-    pub(crate) fn held_composer(
+    /// The card above the text box while the chat is held. Messages sent meanwhile wait in the outbox.
+    pub(crate) fn usage_hold_panel(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let hold = tile.usage_hold.open()?;
-        Some(
-            column()
-                .relative()
-                .w_full()
-                .gap(px(8.))
-                .when(!self.is_home(tile), |view| {
-                    view.children(self.status_stack(tile, palette, cx))
-                })
-                .when_some(tile.notice.clone(), |view, notice| {
-                    view.child(muted(notice, palette))
-                })
-                .children(
-                    Self::queued_previews(&tile.pending, tile.transcript_view())
-                        .into_iter()
-                        .map(|preview| muted(preview, palette).px(px(8.)).truncate()),
-                )
-                .children(self.prompt_cards(tile, palette, cx))
-                .child(self.composer_dock(
-                    tile,
-                    None,
-                    self.usage_hold_card(tile, hold, palette, cx),
-                    palette,
-                    cx,
-                )),
-        )
+        Some(self.usage_hold_card(tile, hold, palette, cx))
     }
 
     fn usage_hold_card(

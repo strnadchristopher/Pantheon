@@ -48,10 +48,14 @@ impl Workspace {
             busy: None,
             audience: tile.transcript_view().unwrap_or_default(),
             files: tile.own_images().map(|image| image.id).collect(),
+            held: tile.waits_for_usage(),
+            settled: false,
+            tried: false,
+            kept: None,
             skill,
             delivery: OutboxDelivery::Queued,
         };
-        tile.outbox.push(entry);
+        hermes_desktop_gpui::drafts::queue_outbox(&mut tile.outbox, entry);
         tile.draft.update(cx, |editor, cx| {
             editor.last_sent = editor.text.clone();
             editor.set_text(String::new(), cx);
@@ -100,9 +104,13 @@ impl Workspace {
         self.tabs
             .iter()
             .filter(|tile| {
-                tile.outbox.first().is_some_and(|entry| {
-                    entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued
-                })
+                // The end of a usage hold drains by itself; it can be hours away.
+                !tile.waits_for_usage()
+                    && tile.outbox.first().is_some_and(|entry| {
+                        entry.busy.is_none()
+                            && entry.kept.is_none()
+                            && entry.delivery == OutboxDelivery::Queued
+                    })
             })
             .map(|tile| tile.key)
             .collect()
@@ -115,11 +123,9 @@ impl Workspace {
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
-        if tile
-            .outbox
-            .first()
-            .is_some_and(|entry| entry.busy.is_none() && entry.delivery == OutboxDelivery::Queued)
-        {
+        if tile.outbox.first().is_some_and(|entry| {
+            entry.busy.is_none() && entry.kept.is_none() && entry.delivery == OutboxDelivery::Queued
+        }) {
             self.watch_outbox(cx);
         }
         let Some(tile) = self.tile_ref(key) else {
@@ -143,12 +149,23 @@ impl Workspace {
             self.resume(key, cx);
             return;
         }
+        // A message that arrives ends the gateway's usage hold, and with it the work's own continuation.
+        if tile.waits_for_usage() {
+            self.wait_for_usage(key, cx);
+            return;
+        }
+        if self.follow_usage_hold(key, cx) {
+            return;
+        }
+        let Some(tile) = self.tile_ref(key) else {
+            return;
+        };
         // The dropped send is older than anything in the outbox, so it goes first.
         if waiting {
             self.retry_optimistic_send(key, cx);
             return;
         }
-        let Some(entry) = tile.outbox.first() else {
+        let Some(entry) = tile.outbox.first().filter(|entry| entry.kept.is_none()) else {
             return;
         };
         if !entry.audience.is_main() && tile.transcript_view().is_none() {
@@ -195,7 +212,7 @@ impl Workspace {
         }
         // The gateway queues it behind the running turn under the same id, on that turn's route.
         if tile.running {
-            self.deliver_outbox(key, cx);
+            self.deliver_outbox(key, false, None, cx);
             return;
         }
         let id = entry.id.clone();
@@ -204,7 +221,7 @@ impl Workspace {
             return;
         }
         self.tile_mut(key).unwrap().routing_outbox = None;
-        self.deliver_outbox(key, cx);
+        self.deliver_outbox(key, false, None, cx);
     }
 
     /// A held message's file was refused: say so on the message, and upload it again on Retry.
@@ -271,7 +288,15 @@ impl Workspace {
         self.retry_delivery_later(key, cx);
     }
 
-    fn deliver_outbox(&mut self, key: u64, cx: &mut Context<Self>) {
+    /// `on_subscription`: the chat's login was just read, for a message that waited for usage.
+    /// `expanded`: what its `/skill` stands for; the chat keeps showing the words typed.
+    pub(super) fn deliver_outbox(
+        &mut self,
+        key: u64,
+        on_subscription: bool,
+        expanded: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
@@ -298,20 +323,34 @@ impl Workspace {
         let references = images()
             .filter_map(|image| image.reference.clone())
             .collect::<Vec<_>>();
+        let with_references = |mut text: String| {
+            for reference in &references {
+                if !text.contains(reference) {
+                    text.push_str("\n\n");
+                    text.push_str(reference);
+                }
+            }
+            text
+        };
+        let text = with_references(entry.text.clone());
+        let settled = entry.settled;
+        if settled && !on_subscription {
+            // It stays in the outbox until it is admitted, so any interruption reads the login again.
+            if !skill || !self.expand_waiting_skill(key, &text, cx) {
+                self.read_usage_login(key, None, cx);
+            }
+            return;
+        }
         let staged = images()
             .filter_map(|image| image.staged.clone())
             .collect::<Vec<_>>();
         let audience = entry.audience;
-        let running = tile.running;
+        // After a usage hold the work may be picking itself up: a held message never interrupts it.
+        let queued = tile.running || settled;
         let id = entry.id.clone();
-        let typed = entry.typed && self.has_capability(WRITING_STYLE_CAPABILITY);
-        let mut text = entry.text.clone();
-        for reference in references {
-            if !text.contains(&reference) {
-                text.push_str("\n\n");
-                text.push_str(&reference);
-            }
-        }
+        let typed =
+            entry.typed && expanded.is_none() && self.has_capability(WRITING_STYLE_CAPABILITY);
+        let body = expanded.map_or_else(|| text.clone(), with_references);
         let attachments = if staged.is_empty() {
             entry.attachments.clone()
         } else {
@@ -320,14 +359,14 @@ impl Workspace {
         let mut uploaded = false;
         if let Some(tile) = self.tile_mut(key) {
             if let Some(entry) = tile.outbox.first_mut() {
-                entry.text = text.clone();
+                entry.text = text;
                 entry.attachments = attachments.clone();
                 let files = std::mem::take(&mut entry.files);
                 tile.images.retain(|image| !files.contains(&image.id));
                 uploaded = !files.is_empty();
             }
         }
-        if skill {
+        if skill && !settled {
             self.deliver_held_skill(key, cx);
             return;
         }
@@ -345,10 +384,10 @@ impl Workspace {
         let submit = Submit {
             session_id,
             input_id: id.clone(),
-            text,
+            text: body,
             typed_style: (typed && attachments.is_empty()).then_some(true),
             // Behind a running turn it waits its turn there; it never interrupts.
-            queued: running.then_some(true),
+            queued: queued.then_some(true),
             attachments,
             enhance: self.enhance_flag(),
             voice: None,
@@ -369,11 +408,15 @@ impl Workspace {
             && let Some(next) = entry.delivery.transition(OutboxDelivery::Sending)
         {
             entry.delivery = next;
+            // The gateway may have it from here on, so only this chat may retry it.
+            if !std::mem::replace(&mut entry.tried, true) {
+                self.persist_workspace(cx);
+            }
             cx.notify();
         }
     }
 
-    /// A held `/skill` is expanded first, which only an optimistic send can carry. It keeps its id.
+    /// A `/skill` that waited for the connection goes as an optimistic send. It keeps its id.
     fn deliver_held_skill(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(tile) = self.tile_mut(key) else {
             return;
@@ -464,6 +507,18 @@ impl Workspace {
                 // Use the owner's snapshot to display the admitted user row, including
                 // when the acknowledgement is a replay of an earlier admission.
                 self.resume(key, cx);
+            }
+        }
+    }
+
+    pub(crate) fn send_kept(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
+        if let Some(tile) = self.tile_mut(key) {
+            let held = tile.waits_for_usage();
+            if hermes_desktop_gpui::drafts::send_kept(&mut tile.outbox, index, held) {
+                tile.sync_list_tail();
+                self.persist_workspace(cx);
+                self.drain_outbox(key, false, cx);
+                cx.notify();
             }
         }
     }
@@ -675,7 +730,7 @@ impl Workspace {
             tile.routing = false;
             if let Some(entry) = tile.outbox.first_mut().filter(|e| e.id == id) {
                 if saved {
-                    self.deliver_outbox(key, cx);
+                    self.deliver_outbox(key, false, None, cx);
                 } else {
                     entry.delivery = OutboxDelivery::Failed {
                         retry_on_attach: false,
