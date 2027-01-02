@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from typing import Any
 
 from gateway.session_contract import SessionRef
@@ -17,6 +18,9 @@ logger = logging.getLogger(__name__)
 _DELIVERABLE_TOOL_NAMES = frozenset({"deliverable", "tool_call"})
 _MAX_POLL_SESSIONS = 32
 _MAX_POLL_GIT_PATHS = 16
+#: Every open client asks for the same few repositories every 3 s, and one answer is several git processes.
+_GIT_STATUS_TTL = 10
+_git_status: dict[str, tuple[float, Any]] = {}
 
 
 def wire_etag(payload: Any) -> str:
@@ -360,9 +364,16 @@ def _read_git_status_safe(path: str) -> Any:
     from hermes_cli import web_git
     from hermes_cli.web_server_files import _fs_path
 
+    now = time.monotonic()
+    held = _git_status.get(path)
+    if held is not None and now - held[0] < _GIT_STATUS_TTL:
+        return held[1]
     try:
-        resolved = str(_fs_path(path))
-        return web_git.repo_status(resolved)
+        status = web_git.repo_status(str(_fs_path(path)))
+        if len(_git_status) > 4 * _MAX_POLL_GIT_PATHS:
+            _git_status.clear()
+        _git_status[path] = (now, status)
+        return status
     except Exception:  # health: allow BLE001 -- bad/non-repo path returns null like /api/git/status
         logger.debug("session.poll_activity git status failed for %r", path, exc_info=True)
         return None

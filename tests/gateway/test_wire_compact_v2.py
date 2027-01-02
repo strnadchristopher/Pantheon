@@ -189,3 +189,18 @@ class TestCompactEventFrame:
             "params": {"type": "message.complete", "payload": {"text": "a", "content": "b"}},
         }
         assert _compact_event_frame(diff_frame) is None
+
+
+def test_clients_polling_one_repository_share_its_git_status(monkeypatch, tmp_path):
+    from gateway import session_wire_compact as wire
+    from hermes_cli import web_git
+
+    reads = []
+    monkeypatch.setattr(web_git, 'repo_status', lambda path: reads.append(path) or {'branch': 'beta'})
+    wire._git_status.clear()
+    path = str(tmp_path)
+    assert wire._read_git_status_safe(path) == wire._read_git_status_safe(path) == {'branch': 'beta'}
+    assert len(reads) == 1
+    monkeypatch.setattr(wire, '_GIT_STATUS_TTL', 0)
+    wire._read_git_status_safe(path)
+    assert len(reads) == 2
