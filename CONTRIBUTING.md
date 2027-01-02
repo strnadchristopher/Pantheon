@@ -176,12 +176,9 @@ script or tool in this repository, so the commands below also work without
 | `just test-all` | the full Python suite |
 | `just js-install`, `just check-js`, `just test-js` | `pnpm install --frozen-lockfile`, `pnpm -r check`, `pnpm -r test` (after building `@hermes/ink`) |
 | `just tui` | the TUI dev server |
-| `just docs-install`, `just docs-build` | the website's `npm ci` and `build:fast` |
-| `just docs-generate`, `just docs-check` | regenerate the skill docs pages; then every docs check CI runs (committed pages match, links, diagrams) |
 | `just lock` | `scripts/relock.sh`: refreshes `uv.lock` after a `pyproject.toml` change, then re-syncs |
-| `just check-repo-guards`, `just check-uv-lock` | the repo-guards history, contributor and supply-chain steps, and the `uv.lock` check, through `scripts/ci/local_step.sh` against the merge base with `origin/main` |
-| `just check-icons`, `just lint-docker`, `just check-plugin-catalog`, `just check-nix` | the committed-icons check, hadolint and shellcheck on the container inputs, the catalog validator, `nix flake check` |
-| `just test-catalog`, `just test-whatsapp-bridge` | the plugin-catalog tests, the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`) |
+| `just check-icons`, `just check-plugin-catalog` | the committed-icons check, the catalog validator |
+| `just test-whatsapp-bridge` | the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`) |
 
 Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under
@@ -249,13 +246,7 @@ filtered `pnpm install` included: the root `preinstall` script requires the
 root `engines.pnpm` range. pnpm 12 skips the root `preinstall` under
 `--ignore-scripts`, `--lockfile-only` (which writes `pnpm-lock.yaml`) and `pnpm fetch`,
 so another pnpm 12 is not refused there; CI installs every changed lockfile with the
-pinned pnpm under `--frozen-lockfile`. The website is a separate npm project
-(`just docs-install`, `just docs-build`):
-
-```bash
-npm ci --prefix website
-npm run build:fast --prefix website
-```
+pinned pnpm under `--frozen-lockfile`.
 
 In the repository root and the JS workspace folders, npm refuses every command that
 installs or resolves dependencies (`npm install` with or without `--ignore-scripts`,

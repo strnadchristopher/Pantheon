@@ -1,6 +1,5 @@
 # Paths Pantheon removed from upstream on purpose: the Electron desktop client and what only it used.
 # `pantheon upstream` (hermes_cli/upstream/removed.py) keeps them out of every intake: upstream edits to
-# them are dropped, new upstream files under a listed directory are dropped, and `old -> new` lines
 # carry upstream edits of a file Pantheon kept under a new path. Regenerate after removing more.
 .github/actions/build-termux-deb/
 apps/bootstrap-installer/
@@ -312,9 +311,187 @@ tests/scripts/test_windows_autoupdate_inspection.py
 tests/scripts/test_windows_autoupdate_promotion.py
 tests/scripts/test_x64_gpu_staging.py
 tests/tui_gateway/test_session_list_lineage_rpc.py
+# The Hermes docs site (its developer guide and reference text stay), contributor list, evaluations and Nix packaging.
+contributors/
+evals/
+nix/
+tests/evals/
+tests/website/
+website/docs/user-guide/skills/
+website/i18n/
+website/scripts/
+website/src/
+website/static/oauth/
+flake.lock
+flake.nix
+website/README.md
+website/docusaurus.config.ts
+website/package-lock.json
+website/package.json
+website/sidebars.ts
+website/tsconfig.json
+.github/actions/check-clean-worktree/
+.github/actions/desktop-build-cache/
+.github/actions/detect-changes/
+.github/actions/e2e-screen-record/
+.github/actions/get-app-token/
+.github/actions/nix-setup/
+.github/actions/plugin-validate/
+.github/codeql/
+.github/scripts/
+tests/ci/fixtures/
+.github/CODEOWNERS
+.github/FUNDING.yml
+.github/dependabot.yml
+scripts/add_contributor.py
+scripts/audit_pr_attribution.py
+scripts/build_skills_index.py
+scripts/ci/assemble_review_comment.py
+scripts/ci/cache_report.py
+scripts/ci/catalog_changed_entries.py
+scripts/ci/catalog_dead_repos.py
+scripts/ci/catalog_default_plugin_lint.py
+scripts/ci/catalog_self_updater_allowlist.json
+scripts/ci/catalog_test_files.py
+scripts/ci/catalog_trusted_tier_approval.py
+scripts/ci/catalog_validate_pinned_entries.py
+scripts/ci/check_catalog_cors.py
+scripts/ci/check_ci_budgets.py
+scripts/ci/check_codeql_canaries.py
+scripts/ci/check_codeql_trusted_functions.py
+scripts/ci/check_common_ancestor.py
+scripts/ci/check_contributor_emails.py
+scripts/ci/check_docs_drift.py
+scripts/ci/check_infographic_images.py
+scripts/ci/ci_budgets.json
+scripts/ci/classify_changes.py
+scripts/ci/codeql_alert_drift.py
+scripts/ci/codeql_maintenance_issue.py
+scripts/ci/docs_drift_baseline.json
+scripts/ci/lint_docker.sh
+scripts/ci/live_comment.py
+scripts/ci/local_step.sh
+scripts/ci/lockfile_diff.py
+scripts/ci/pr_diff_report.py
+scripts/ci/prompt_surface.py
+scripts/ci/required_results.py
+scripts/ci/scan_supply_chain.py
+scripts/ci/skills_index_probe.py
+scripts/ci/skills_index_watchdog_issue.py
+scripts/ci/timings_report.py
+scripts/ci/validate_deploy_index.py
+scripts/ci/warm_powershell_module_cache.ps1
+scripts/contributor_audit.py
+tests/ci/_gha_expr.py
+tests/ci/test_assemble_review_comment.py
+tests/ci/test_cache_report.py
+tests/ci/test_cache_report_collection.py
+tests/ci/test_catalog_dead_repos.py
+tests/ci/test_catalog_default_plugin_rebuild_lint.py
+tests/ci/test_catalog_pinned_capped_entries.py
+tests/ci/test_catalog_pinned_confinement.py
+tests/ci/test_catalog_trusted_tier_approval.py
+tests/ci/test_check_catalog_cors.py
+tests/ci/test_check_ci_budgets.py
+tests/ci/test_ci_concurrency_cancel.py
+tests/ci/test_classify_changes.py
+tests/ci/test_clean_worktree_check.py
+tests/ci/test_codeql_maintenance.py
+tests/ci/test_combined_check_jobs.py
+tests/ci/test_docker_release_concurrency.py
+tests/ci/test_docs_drift.py
+tests/ci/test_docs_site_checks_workflow.py
+tests/ci/test_e2e_strict_acceptance.py
+tests/ci/test_e2e_tmux_required.py
+tests/ci/test_e2e_upgrade_start_version.py
+tests/ci/test_install_e2e_leg_retry.py
+tests/ci/test_install_e2e_pick_releases.py
+tests/ci/test_js_tests_vitest_history.py
+tests/ci/test_live_comment.py
+tests/ci/test_lockfile_diff.py
+tests/ci/test_messaging_gated_selection.py
+tests/ci/test_plugin_catalog_ci_confinement.py
+tests/ci/test_plugin_validate_action.py
+tests/ci/test_prompt_surface.py
+tests/ci/test_repo_guard_checks.py
+tests/ci/test_required_results.py
+tests/ci/test_retired_shims_manifest.py
+tests/ci/test_skills_index_probe.py
+tests/ci/test_skills_index_watchdog_issue.py
+tests/ci/test_termux_input_archive.py
+tests/ci/test_timings_report.py
+tests/ci/test_timings_report_queue.py
+tests/ci/test_timings_report_running_job.py
+tests/ci/test_tree_guard_routing.py
+tests/ci/test_update_ci_routing.py
+tests/ci/test_update_transitive_routing.py
+tests/ci/test_windows_update_crash_oracles.py
+tests/ci/test_workflow_job_graph.py
+tests/ci/workflow_steps.py
+tests/gateway/test_shared_gateway_harness.py
+tests/scripts/test_build_skills_index_health.py
+tests/scripts/test_contributor_map.py
+tests/scripts/test_desktop_build_cache.py
+tests/scripts/test_validate_deploy_index.py
+tests/skills/test_skill_docs_contract.py
+website/.gitignore
+website/.npmrc
+website/docs/reference/optional-skills-catalog.md
+website/docs/reference/skills-catalog.md
+website/static/.nojekyll
+website/static/img/apple-touch-icon.png
+website/static/img/catalog/official-art-card-one.jpg
+website/static/img/catalog/official-art-card-two.jpg
+website/static/img/catalog/official-art-feature.jpg
+website/static/img/catalog/official-art.jpg
+website/static/img/dashboard/admin-channels.png
+website/static/img/dashboard/admin-config.png
+website/static/img/dashboard/admin-hook-create.png
+website/static/img/dashboard/admin-pairing.png
+website/static/img/dashboard/admin-sessions.png
+website/static/img/dashboard/admin-skills-hub.png
+website/static/img/dashboard/admin-system-curator.png
+website/static/img/dashboard/admin-system-ops.png
+website/static/img/dashboard/admin-system-top.png
+website/static/img/dashboard/admin-webhooks.png
+website/static/img/docs/cli-layout.svg
+website/static/img/docs/dashboard-models/auxiliary-expanded.png
+website/static/img/docs/dashboard-models/overview.png
+website/static/img/docs/dashboard-models/picker-dialog.png
+website/static/img/docs/dashboard-models/use-as-dropdown.png
+website/static/img/docs/session-recap.svg
+website/static/img/docs/tui-session-orchestrator/session-orchestrator-demo.mp4
+website/static/img/docs/tui-session-orchestrator/session-orchestrator.png
+website/static/img/favicon-16x16.png
+website/static/img/favicon-32x32.png
+website/static/img/favicon.ico
+website/static/img/favicon.svg
+website/static/img/hermes-agent-banner.png
+website/static/img/kanban-tutorial/01-board-overview.png
+website/static/img/kanban-tutorial/02-board-flat.png
+website/static/img/kanban-tutorial/03-drawer-schema-task.png
+website/static/img/kanban-tutorial/04b-drawer-retry-history-scrolled.png
+website/static/img/kanban-tutorial/06-drawer-crash-recovery.png
+website/static/img/kanban-tutorial/07-fleet-transcribes.png
+website/static/img/kanban-tutorial/08-pipeline-auth.png
+website/static/img/kanban-tutorial/09-drawer-pipeline-review.png
+website/static/img/kanban-tutorial/10-drawer-in-flight.png
+website/static/img/kanban-tutorial/11-drawer-gave-up.png
+website/static/img/logo-dark.png
+website/static/img/nous-logo-dark.png
+website/static/img/nous-logo.png
+# them are dropped, new upstream files under a listed directory are dropped, and `old -> new` lines
 apps/desktop/assets/icon.png -> apps/desktop-gpui/assets/brand/icon.png
 apps/desktop/public/hermes-frames/hermes-frame-0.png -> apps/desktop-gpui/assets/brand/hermes-frame-0.png
 apps/desktop/src/assets/portal-noise-dark.png -> apps/desktop-gpui/assets/textures/portal-noise-dark.png
 apps/desktop/src/assets/portal-noise-light.png -> apps/desktop-gpui/assets/textures/portal-noise-light.png
 apps/desktop/src/fonts/MonaSans.ttf -> apps/desktop-gpui/assets/fonts/MonaSans.ttf
 apps/desktop/src/fonts/Oswald.ttf -> apps/desktop-gpui/assets/fonts/Oswald.ttf
+evals/providers/reasoning_shapes.py -> tests/probes/reasoning_shapes.py
+evals/api_delegation_http_probe.py -> tests/probes/api_delegation_http_probe.py
+evals/heartbeat_idle_wire.py -> tests/probes/heartbeat_idle_wire.py
+evals/completion_backlog_probe.py -> tests/probes/completion_backlog_probe.py
+evals/cron_timeout_fork_race.py -> tests/probes/cron_timeout_fork_race.py
+evals/gateway_failure_ownership/README.md -> tests/probes/gateway_failure_ownership/README.md
+evals/gateway_failure_ownership/foreign_writer.py -> tests/probes/gateway_failure_ownership/foreign_writer.py
+evals/gateway_failure_ownership/probe.py -> tests/probes/gateway_failure_ownership/probe.py

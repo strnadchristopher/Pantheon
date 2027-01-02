@@ -62,6 +62,7 @@ src/delivery.rs logic
 src/dictation.rs logic
 src/discovery.rs full
 src/drafts.rs logic
+src/saved_pages.rs logic
 src/editor.rs PARITY_EDITOR_ONLY=1
 src/editor_caret.rs PARITY_SMOOTH_CARET_ONLY=1
 src/editor_element.rs PARITY_EDITOR_ONLY=1,PARITY_SMOOTH_CARET_ONLY=1,PARITY_R5_ONLY=1

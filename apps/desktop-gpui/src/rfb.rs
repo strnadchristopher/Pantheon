@@ -716,6 +716,18 @@ fn tight(
         }
         (&inflated[..], start + len)
     };
+    tight_paint(fb, filter, &palette, data, (x, y, w, h))?;
+    Ok(Some(end))
+}
+
+/// Undo a Tight filter and put the rectangle on the screen.
+fn tight_paint(
+    fb: &mut Framebuffer,
+    filter: u8,
+    palette: &[[u8; 3]],
+    data: &[u8],
+    (x, y, w, h): (usize, usize, usize, usize),
+) -> Result<(), ProtocolError> {
     match filter {
         1 => {
             for p in 0..w * h {
@@ -754,7 +766,7 @@ fn tight(
             }
         }
     }
-    Ok(Some(end))
+    Ok(())
 }
 
 fn tight_jpeg(
