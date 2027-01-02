@@ -52,3 +52,9 @@ def test_a_silent_reply_to_an_agent_is_stored_hidden():
     for kind in ('hidden', 'agent_message', 'process_complete'):
         assert _is_silent_machinery_reply(SimpleNamespace(_turn_display_kind=kind),
                                           {'role': 'assistant', 'content': '[SILENT] nothing new'})
+
+
+def test_a_plain_word_is_an_answer_to_someone_who_asked():
+    from gateway.response_filters import readable_reply
+    assert readable_reply('silent') == 'silent' and readable_reply('silent', asked=False) == ''
+    assert readable_reply('SILENT') == readable_reply('[silent]') == ''

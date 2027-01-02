@@ -323,6 +323,9 @@ def readable_reply(text: Any, *, asked: bool = True) -> Any:
     """
     if not isinstance(text, str) or not text.strip():
         return text
+    word = text.strip()
+    if asked and word.isalpha() and not word.isupper():
+        return text  # "silent" can be the answer; the marker is brackets or capitals
     if is_intentional_silence_response(text) or _is_damaged_silent_marker(text.strip()):
         return ""
     if not asked and is_autonomous_silence_response(text):
