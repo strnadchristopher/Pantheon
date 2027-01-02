@@ -12,6 +12,7 @@ use crate::{
     workspace::{
         Overlay, Workspace,
         attention_ui::{action, group_tone},
+        live_progress_ui::progress_time,
         pantheon_state::RowView,
         shell_state,
     },
@@ -339,7 +340,20 @@ impl Workspace {
         let name = hermes_desktop_gpui::wire::thread_label(data.agent_name.as_deref(), &data.title);
         let (session, home) = (data.session_id.clone(), place == "panel");
         let id = format!("thread:{place}:{key}");
-        button(SharedString::from(id.clone()), "", palette)
+        let now = crate::status_stack_ui::epoch_seconds();
+        let progress = self.live_progress(data).filter(|_| home);
+        let body = progress.map(|progress| {
+            (self.progress_body(&format!("{place}:{key}"), progress, now, palette))
+                .pl(px(25.))
+                .pr(px(10.))
+                .pb(px(6.))
+        });
+        let line = if progress.is_some() {
+            self.attention_line(data)
+        } else {
+            data.quiet_line().to_owned()
+        };
+        let thread = button(SharedString::from(id.clone()), "", palette)
             .relative()
             .w_full()
             .h(px(30.))
@@ -362,8 +376,9 @@ impl Workspace {
                     .text_ellipsis()
                     .text_size(scaled(12.))
                     .text_color(palette.muted)
-                    .child(data.quiet_line().to_owned()),
+                    .child(line),
             )
+            .children(progress.and_then(|progress| progress_time(progress, now, palette)))
             .on_click(cx.listener(move |app, _, window, cx| {
                 cx.stop_propagation();
                 if home {
@@ -371,8 +386,11 @@ impl Workspace {
                 } else if let Some(session) = session.clone() {
                     app.open_stored(session, title.clone(), window, cx);
                 }
-            }))
-            .into_any_element()
+            }));
+        match body {
+            Some(body) => column().child(thread).child(body).into_any_element(),
+            None => thread.into_any_element(),
+        }
     }
 
     /// What the main agent's list says under an ask: the person's words, how to use what came of it, and its

@@ -6,6 +6,7 @@
 use super::Workspace;
 use super::approval_ui::wait_label;
 use super::board_ui::{card_fill, status_tone};
+use super::live_progress_ui::progress_time;
 use super::manager_ui::working_mark;
 use super::work_ui::strand;
 use crate::{
@@ -675,6 +676,16 @@ impl Workspace {
         let done = shown.group == GroupKey::Done;
         let elapsed = model::elapsed(row_data.since, now);
         let line = crate::workspace::session_links::plain(self.attention_line(row_data), cx);
+        let progress = (self.live_progress(row_data)).filter(|_| running && !shown.pending);
+        // The command as typed stays a hover away; its output is in the chat the row opens.
+        let command = progress
+            .map(|progress| progress.command.clone())
+            .filter(|said| !said.is_empty());
+        let indent = if (running && ask.is_none()) || done || shown.pending {
+            14.
+        } else {
+            0.
+        };
         let confirm = self.home.attention.confirm_merge.as_deref() == Some(key.as_str());
         let open_key = key.clone();
         // Several threads: the row opens to them, and each opens its own chat.
@@ -815,33 +826,44 @@ impl Workspace {
             )
             // The second line: the ask, the live step, or the outcome.
             .child(
-                div()
+                row()
                     .min_w_0()
-                    // An ask is shown whole, however many lines it takes: the last one is often the question.
-                    .when(!needs, |text| text.line_clamp(1).text_ellipsis())
-                    .pl(px(if (running && ask.is_none()) || done || shown.pending {
-                        14.
-                    } else {
-                        0.
-                    }))
-                    .text_size(scaled(13.))
-                    .line_height(scaled(19.))
-                    .text_color(if needs && !confirm {
-                        palette.ink.opacity(0.82)
-                    } else {
-                        palette.muted
-                    })
-                    .when(row_data.line_kind == "stalled", |text| {
-                        text.text_color(status_tone(Status::NeedsYou, palette))
-                    })
-                    .child(if confirm {
-                        self.attention_merge_question(row_data)
-                    } else if line.is_empty() {
-                        "Waiting for you".to_owned()
-                    } else {
-                        line
-                    }),
+                    .gap(px(8.))
+                    .pl(px(indent))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("attention-line:{key}")))
+                            .flex_1()
+                            .min_w_0()
+                            .when_some(command, |line, command| {
+                                line.tooltip(tooltip(command, palette))
+                            })
+                            // An ask is shown whole, however many lines it takes: the last one is often the question.
+                            .when(!needs, |text| text.line_clamp(1).text_ellipsis())
+                            .text_size(scaled(13.))
+                            .line_height(scaled(19.))
+                            .text_color(if needs && !confirm {
+                                palette.ink.opacity(0.82)
+                            } else {
+                                palette.muted
+                            })
+                            .when(row_data.line_kind == "stalled", |text| {
+                                text.text_color(status_tone(Status::NeedsYou, palette))
+                            })
+                            .child(if confirm {
+                                self.attention_merge_question(row_data)
+                            } else if line.is_empty() {
+                                "Waiting for you".to_owned()
+                            } else {
+                                line
+                            }),
+                    )
+                    .children(progress.and_then(|progress| progress_time(progress, now, palette))),
             )
+            .children(progress.map(|progress| {
+                self.progress_body(&key, progress, now, palette)
+                    .pl(px(indent))
+            }))
             .children(row_data.unseen_command().filter(|_| needs).map(|command| {
                 row().min_w_0().child(
                     div()

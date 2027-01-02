@@ -67,6 +67,8 @@ mod home_ui;
 mod image_viewer;
 #[path = "workspace_inbox.rs"]
 pub(crate) mod inbox;
+#[path = "live_progress_ui.rs"]
+pub(crate) mod live_progress_ui;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]

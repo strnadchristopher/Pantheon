@@ -418,7 +418,9 @@ def _running_row(reader, key, sid, title, kind, since, *, fallback=None, project
     from gateway.live_progress import read
     progress = read(reader.authority, sid) if sid else None
     last = reader.store.sessions.last_active(sid) if sid in reader.authority.executing else None
-    if last is not None and reader.now - last >= STALL_SECONDS:
+    # A long command writes nothing to the chat, so its own signs of life come first.
+    alive = progress is not None and not progress['quiet']
+    if last is not None and reader.now - last >= STALL_SECONDS and not alive:
         line, line_kind = 'No progress for a while', 'stalled'
     elif action:
         line, line_kind = action, 'action'

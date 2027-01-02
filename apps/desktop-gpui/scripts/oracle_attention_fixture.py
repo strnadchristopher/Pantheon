@@ -14,6 +14,7 @@ review), working sessions (a task, a Project Manager, one of Oracle's threads), 
 
 Flag files beside the private quota log steer it: `attention-refuse` (refuse the next action),
 `attention-latest` (stream three `session.latest` lines for the running task, then push a change),
+`attention-progress` (`session.progress` for four running rows: a download, counted installs, thinking, gone quiet),
 `attention-new` (a new question arrives), `attention-fail` (while it exists every read fails, a change is
 pushed each second, and the read times go to `attention-failed-reads.json`),
 `attention-empty` (nothing to show), `attention-many` (200 working chats).
@@ -320,6 +321,26 @@ class OracleAttentionLane:
             "type": "session.latest", "session_id": sid,
             "payload": {"session_id": sid, "latest": line, "latest_kind": "action", "at": time.time()}}})
 
+    def progress(self):
+        now = time.time()
+        base = {"action": "", "command": "", "started_at": now - 90, "active_at": now, "bar": None, "steps": None,
+                "usual": None, "quiet": False, "checking": False}
+        bar = {"unit": "bytes", "done": 7.4e9, "total": 12e9, "rate": 19e6, "left": 240.0, "each": None, "at": now}
+        for sid, said in (
+            ("att-settings", {"action": "Downloading a model", "command": "hf download example/model model.gguf",
+                              "bar": bar, "steps": {"done": 1, "running": 1, "total": 5, "each": None}}),
+            ("att-newsletter", {"action": "Installing mods", "command": "./install-mods.sh",
+                                "bar": {**bar, "unit": "items", "done": 4, "total": 6, "rate": None, "left": None,
+                                        "each": [120.0, 240.0]}}),
+            ("pm-p_gimme", {}),
+            ("att-export-long", {"action": "Running the export", "command": "make export", "active_at": now - 620,
+                                 "quiet": True, "checking": True})):
+            if said.get("action"):
+                self.latest(sid, said["action"])
+            self.write({"jsonrpc": "2.0", "method": "event", "params": {
+                "type": "session.progress", "session_id": sid,
+                "payload": {"session_id": sid, "progress": {**base, **said}}}})
+
     def say(self, *messages):
         """Rows added to Oracle's conversation: (role, text, project note or None)."""
         for role, text, note in messages:
@@ -355,6 +376,8 @@ class OracleAttentionLane:
             for line in ATT_LATEST:
                 self.latest("att-settings", line)
             self.rows["att-settings"]["line"] = ATT_LATEST[-1]
+        if self.flag("attention-progress"):
+            self.progress()
         if self.flag("attention-new"):
             self.add(att_row("att-budget", "Set the travel budget", "chat", "needs_you",
                           "How much should each person get for travel?", "ask", 0,
