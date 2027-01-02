@@ -1496,7 +1496,11 @@ The quick brown fox jumps over the lazy dog.
                 {
                     let sent = sent.clone();
                     let audience = tile.submit_view();
-                    tile.push_view_message(audience, Message::plain("user", sent.text.clone()));
+                    let mut row = Message::plain("user", sent.text.clone());
+                    if let Some(send) = &tile.optimistic {
+                        hermes_desktop_gpui::user_images::attach(&mut row, &send.attachments);
+                    }
+                    tile.push_view_message(audience, row);
                     let spoken = sent.voice_input.is_some();
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                     if let Some(send) = &mut tile.optimistic {

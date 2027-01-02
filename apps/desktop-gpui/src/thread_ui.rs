@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::scrollbar::Scrollbar;
+use hermes_desktop_gpui::user_images;
 
 impl Workspace {
     /// The transcript scroller. It renders inside a cached [`ThreadView`], so keystrokes
@@ -787,6 +788,10 @@ impl Workspace {
         let Some(text) = text else {
             return None;
         };
+        let mut message = Message::plain("user", text);
+        if let Some(send) = &tile.optimistic {
+            user_images::attach(&mut message, &send.attachments);
+        }
         let failed = tile
             .optimistic
             .as_ref()
@@ -814,12 +819,13 @@ impl Workspace {
                 ))
                 .child(
                     render_message(
-                        &Message::plain("user", text),
+                        &message,
                         None,
                         palette,
                         None,
                         None,
-                        None,
+                        // Past the messages and the live reply, which take the keys before it.
+                        Some((&tile.selection, tile.messages.len() + 1, &**cx)),
                         Default::default(),
                     )
                     .w_full(),
@@ -933,13 +939,15 @@ impl Workspace {
             column()
                 .items_end()
                 .when(!bubble, |column| {
+                    let mut message = Message::plain("user", entry.text.clone());
+                    user_images::attach(&mut message, &entry.attachments);
                     column.child(render_message(
-                        &Message::plain("user", entry.text.clone()),
+                        &message,
                         None,
                         palette,
                         None,
                         None,
-                        None,
+                        Some((&tile.selection, tile.messages.len() + 2 + index, &**cx)),
                         Default::default(),
                     ))
                 })

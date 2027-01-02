@@ -77,6 +77,7 @@ pub mod stt_settings;
 pub mod usage_hold;
 pub mod user_device;
 pub mod user_echo;
+pub mod user_images;
 
 pub mod artifacts;
 pub mod avatar_choice;

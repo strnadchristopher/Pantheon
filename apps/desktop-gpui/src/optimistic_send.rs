@@ -117,7 +117,9 @@ impl OptimisticSend {
             return false;
         }
         if messages.into_iter().any(|(index, role, text)| {
-            index >= self.message_floor && role == "user" && text == self.text
+            index >= self.message_floor
+                && role == "user"
+                && crate::user_images::same_message(&text, &self.text)
         }) {
             self.acknowledge();
             true
