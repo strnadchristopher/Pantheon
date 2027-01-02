@@ -701,3 +701,42 @@ async def test_a_later_message_never_passes_one_still_waiting_for_the_ended_turn
         await async_wait_until(lambda: not authority.__dict__['steers_awaiting_agent'], what='the waiting one is decided')
         await _finish(authority, turn)
     assert turn.ran[:3] == ['running', 'next', 'earlier'], turn.ran
+
+
+@pytest.mark.asyncio
+async def test_an_ended_turns_late_poll_does_not_keep_a_message_from_the_turn_now_running(tmp_path, monkeypatch):
+    from gateway import session_queued_controls as controls
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    polls = []
+
+    class Held:
+        @staticmethod
+        async def sleep(_):
+            polls.append(asyncio.Event())
+            await polls[-1].wait()
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    with db:
+        turn, generation = await _running(authority, monkeypatch)
+        conn = _connection(authority)
+        authority.adopted.pop('s')
+        monkeypatch.setattr(controls, 'asyncio', Held())
+        await _call(conn, 'prompt.submit', text='earlier', input_id='earlier')
+        await async_wait_until(lambda: len(polls) == 1, what='it waits for the first turn')
+        turn.release.set()
+        turn.release = asyncio.Event()
+        await async_wait_until(lambda: authority.adopted.get('s', (None, None))[0] not in (None, generation), what='its own turn')
+        agent = authority.adopted.pop('s')  # which is building its agent too
+        await _call(conn, 'prompt.submit', text='later', input_id='later')
+        await async_wait_until(lambda: len(polls) == 2, what='the later one waits for this turn')
+        polls[0].set()
+        await async_wait_until(lambda: ('s', generation) not in authority.__dict__['steers_awaiting_agent'], what='the late poll')
+        authority.adopted['s'] = agent
+        polls[1].set()
+        await async_wait_until(lambda: not authority.__dict__['steers_awaiting_agent'], what='the later one is decided')
+        assert turn.agent.steers == ['later']
+        await _finish(authority, turn)
+    assert turn.ran == ['running', 'earlier']

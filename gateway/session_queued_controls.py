@@ -203,10 +203,10 @@ def _miss(authority, session_id, admission_id):
 
 async def _behind_missed(authority, session_id, admission_id, generation):
     """Whether an earlier message no turn took is still queued; this one then waits behind it. One that still waits
-    for the agent of a turn other than *generation* missed it: that turn is over."""
+    for the agent of a turn before *generation* missed it: that turn is over."""
     missed = authority.__dict__.setdefault('missed_turn', {})
     for (waiting_session, other), (ids, _) in authority.__dict__.get('steers_awaiting_agent', {}).items():
-        if waiting_session == session_id and other != generation:
+        if waiting_session == session_id and other < generation:
             for key, by_person in ids:
                 if by_person and key != admission_id:
                     _miss(authority, session_id, key)
