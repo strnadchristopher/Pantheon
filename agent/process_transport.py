@@ -11,6 +11,17 @@ from __future__ import annotations
 
 from typing import Any
 
+#: How long a Claude subscription request may show nothing at all. Its plugin passes on the API's ``message_start``,
+#: which comes before any thinking, so this silence means the request was lost. Any sign of life ends this limit.
+FIRST_SIGN_SECONDS = 120.0
+
+
+def first_sign_timeout(provider: Any) -> float | None:
+    """The seconds *provider* has to show that a request arrived, or None when it gives no such sign."""
+    from hermes_cli.fork_subscriptions import DIRECTSDK
+
+    return FIRST_SIGN_SECONDS if provider == DIRECTSDK else None
+
 
 def is_local_server(base_url: Any, provider: Any) -> bool:
     """A local or LAN HTTP server: one request slot, Ollama/llama.cpp probes, local-server copy."""

@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,3 +120,57 @@ def test_buffered_call_to_a_child_that_stops_reading_times_out(process_agent, mo
         for proc in spawned:
             proc.kill()
         worker.join(5)
+
+
+class _Streams:
+    """A Claude subscription client: per attempt, what its stream yields and how long it stays silent first."""
+
+    def __init__(self, plan):
+        self.plan, self.opened, self.cancelled = list(plan), 0, threading.Event()
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    def create(self, **_):
+        self.opened += 1
+        self.cancelled.clear()
+        return self._stream(*self.plan[self.opened - 1])
+
+    def _stream(self, silent, accepted, thinking):
+        def chunk(finish=None, **delta):
+            return SimpleNamespace(model="m", usage=None, id="x", choices=[SimpleNamespace(
+                index=0, finish_reason=finish, delta=SimpleNamespace(
+                    content=delta.get("content"), tool_calls=None, reasoning_content=None, reasoning=None))])
+        for seconds, sign in ((silent, accepted), (thinking, False)):
+            if self.cancelled.wait(seconds):
+                raise RuntimeError("Claude request cancelled")
+            if sign:
+                yield chunk()
+        yield chunk(content="Done.")
+        yield chunk(finish="stop")
+
+    def close(self):
+        self.cancelled.set()
+
+
+@pytest.mark.parametrize(("plan", "opened"), [
+    pytest.param([(60, True, 0), (0, True, 0)], 2, id="a lost request is sent again"),
+    pytest.param([(0, True, 3)], 1, id="long thinking after the first sign is left alone"),
+    pytest.param([(60, True, 0), (3, True, 0)], 2, id="a second silent attempt gets the full patience"),
+])
+def test_only_a_request_that_shows_no_sign_of_life_is_retried_early(process_agent, monkeypatch, plan, opened):
+    from agent import process_transport
+    from hermes_cli.fork_subscriptions import DIRECTSDK
+
+    assert process_transport.first_sign_timeout(PROVIDER) is None, "another child process may be silent while it thinks"
+    monkeypatch.setattr(process_transport, "FIRST_SIGN_SECONDS", 1.0)
+    monkeypatch.setattr("agent.chat_completion_helpers.waits_like_local", lambda *a: True)
+    client = _Streams(plan)
+    process_agent.provider = DIRECTSDK
+    monkeypatch.setattr(process_agent, "_create_request_openai_client", lambda **_: client)
+    monkeypatch.setattr(process_agent, "_abort_request_openai_client", lambda *a, **k: client.close())
+    monkeypatch.setattr(process_agent, "_close_request_openai_client", lambda *a, **k: client.close())
+    started = time.monotonic()
+    response = process_agent._interruptible_streaming_api_call(
+        {"model": process_agent.model, "messages": [{"role": "user", "content": "x"}]})
+    assert response.choices[0].message.content == "Done."
+    assert client.opened == opened
+    assert time.monotonic() - started < 30

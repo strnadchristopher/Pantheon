@@ -483,11 +483,11 @@ class InterruptControlMixin:
         return True
 
     def yield_foreground_commands(self) -> None:
-        """A person's message, or a coordinator's correction, is waiting: ask each running tool to yield. A local
-        terminal command moves to the background alive and its completion is delivered later; a tool that cannot
-        yield keeps running. Commands the same batch starts afterwards get ``YIELD_GRACE_S`` before they yield too,
-        until a drain hands the message to the turn. Call it after ``steer()``, never for another agent's message or
-        automation's text."""
+        """A person's message, a coordinator's correction or the answer to this agent's ask is waiting: ask each
+        running tool to yield. A local terminal command moves to the background alive and its completion is
+        delivered later; a tool that cannot yield keeps running. Commands the same batch starts afterwards get
+        ``YIELD_GRACE_S`` before they yield too, until a drain hands the message to the turn. Call it after
+        ``steer()``, never for any other message of an agent or automation's text."""
         tracker = getattr(self, "_tool_worker_threads", None)
         tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
         if tracker is None or tracker_lock is None:
