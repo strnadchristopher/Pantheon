@@ -12,7 +12,7 @@ use hermes_desktop_gpui::{
     chat_files,
     conclave::View,
     gateway::{HydratedSnapshot, Reply},
-    praxis, transcript,
+    praxis, saved_pages, transcript,
     wire::{
         LAZY_REASONING_CAPABILITY, Message, ReadThinking, ReadTranscript, Resume,
         TRANSCRIPT_PAGES_CAPABILITY,
@@ -341,8 +341,17 @@ impl Workspace {
             self.read_newest(key, opening.operation, opening.hydrated, cx);
             return;
         }
+        let bytes = match &reply {
+            Reply::Result(page) if opening.view != Some(View::Conclave) => {
+                serde_json::to_vec(page).ok()
+            }
+            _ => None,
+        };
         match reply.decode::<ReadTranscript>() {
             Ok(page) => {
+                if let Some(bytes) = bytes {
+                    self.save_page(&opening.hydrated.snapshot.stored_session_id, bytes, cx);
+                }
                 // The page was read after the attach. A message stored in between is in the page
                 // and also in the held events: read once more rather than show it twice.
                 let sid = &opening.hydrated.snapshot.session_id;
@@ -390,6 +399,57 @@ impl Workspace {
         self.closed_transcripts.truncate(super::CLOSED_TRANSCRIPTS);
     }
 
+    fn pages_directory(&self) -> Option<std::path::PathBuf> {
+        self.state_store
+            .as_ref()
+            .map(|store| store.pages_directory())
+    }
+
+    fn save_page(&self, id: &str, page: Vec<u8>, cx: &mut Context<Self>) {
+        if let Some(directory) = self.pages_directory() {
+            let id = id.to_owned();
+            cx.background_executor()
+                .spawn(async move {
+                    // Without the copy the next opening waits for the gateway, as it always did.
+                    let _ = saved_pages::save(&directory, &id, &page);
+                })
+                .detach();
+        }
+    }
+
+    /// What this computer last read of a chat.
+    fn saved_page(&self, id: &str) -> Option<super::ClosedTranscript> {
+        let page = saved_pages::load(&self.pages_directory()?, id)?;
+        super::ClosedTranscript::of_page(id.into(), page.next_cursor.clone(), page.messages())
+    }
+
+    pub(super) fn forget_page(&self, id: &str) {
+        if let Some(directory) = self.pages_directory() {
+            saved_pages::forget(&directory, id);
+        }
+    }
+
+    /// Oracle's chat as this computer last read it, while its resume runs.
+    pub(super) fn preview_home(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(mut closed) =
+            (self.home.saved.session.as_deref()).and_then(|id| self.saved_page(id))
+        else {
+            return;
+        };
+        let Some(tile) = self.tile_mut(key).filter(|tile| {
+            tile.session.is_none()
+                && tile.messages.is_empty()
+                && tile.transcript_view() != Some(View::Conclave)
+                && !tile.has_pending_submission()
+        }) else {
+            return;
+        };
+        tile.project_home_messages(&mut closed.messages);
+        closed.parsed = closed.messages.iter().map(|_| OnceCell::new()).collect();
+        tile.install_preview(closed);
+        cx.notify();
+    }
+
     /// Reads a chat's last rows unless this window already has some to show.
     pub(super) fn peek(&mut self, id: &str, cx: &mut Context<Self>) {
         let shown = self
@@ -402,6 +462,18 @@ impl Workspace {
             || self.openings.peeks.contains(id)
             || !self.transcript_pages_supported()
         {
+            return;
+        }
+        if let Some(closed) = self.saved_page(id) {
+            let waiting = self
+                .tabs
+                .iter_mut()
+                .find(|tile| tile.stored.as_deref() == Some(id) && !tile.has_pending_submission());
+            match waiting {
+                Some(tile) => tile.install_preview(closed),
+                None => self.keep_closed(closed),
+            }
+            cx.notify();
             return;
         }
         let read = ReadTranscript {
@@ -437,22 +509,10 @@ impl Workspace {
         let Ok(page) = reply.decode::<ReadTranscript>() else {
             return;
         };
-        let older = page.next_cursor.clone();
-        let messages = page.messages();
-        if messages.is_empty() {
+        let Some(closed) =
+            super::ClosedTranscript::of_page(id, page.next_cursor.clone(), page.messages())
+        else {
             return;
-        }
-        let closed = super::ClosedTranscript {
-            stored: id,
-            older,
-            parsed: messages.iter().map(|_| OnceCell::new()).collect(),
-            artifacts: chat_files::collect_artifacts(&messages),
-            messages,
-            transcript_etag: None,
-            prefix_etag: None,
-            stored_message_count: 0,
-            stored_display_count: 0,
-            todo_state: serde_json::Value::Null,
         };
         let Some(tile) = self
             .tabs

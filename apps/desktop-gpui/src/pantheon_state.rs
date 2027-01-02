@@ -1062,6 +1062,7 @@ impl Workspace {
                 }
             }
             RowChange::Delete => {
+                self.forget_page(sid);
                 self.history
                     .rows
                     .retain(|row| super::shell_state::session_id(row) != sid);

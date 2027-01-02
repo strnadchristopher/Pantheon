@@ -144,6 +144,7 @@ impl Workspace {
             return;
         }
         self.configure_home_views(key, cx);
+        self.preview_home(key, cx);
         let paged = self.transcript_pages_supported() || self.conclave_supported();
         self.request_home(key, created, paged, cx);
     }
