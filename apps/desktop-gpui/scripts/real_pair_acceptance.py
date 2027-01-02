@@ -1856,9 +1856,7 @@ def main_chat(j, check):
     real_pair_main_chat.main_chat(j, check, sys.modules[__name__])
 
 
-@step
-def user_bubble(j, check):
-    real_pair_user_bubble.user_bubble(j, check, sys.modules[__name__])
+STEPS["user_bubble"] = lambda j, check: real_pair_user_bubble.user_bubble(j, check, sys.modules[__name__])
 
 
 @step
