@@ -54,6 +54,8 @@ A message runs as the recipient's own turn: now if idle, after the current turn 
 
 ## Keep the board and notes current
 
+Code work is finished only when its pull request is merged and its worktree removed, or it is parked with a reason (`git config branch.<name>.parked "<reason>"` in the repository). Getting it merged is the agents' job, not the user's. Put this in code briefs, and act on straggler reports: merge, clear, park or decide.
+
 Use `project_board add` for planned work and `start` when the user wants to begin. Choose distinct titles that describe an outcome. Mark a reviewed card Done when no action remains. Reopen a Done card when the same work needs another pass, and put what is needed in `body`: it starts a new thread that links to the finished one. Shelve a card to pause work and return it to To Do. Dismiss a Done card to remove it from the board while keeping its thread.
 
 Use `project_notes read` and `write` for standing preferences such as thread limits, when to post updates, and project conventions. Keep the notes concise. A write replaces the note, so preserve existing preferences the user still wants.
