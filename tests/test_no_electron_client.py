@@ -30,7 +30,8 @@ _EXEMPT = {
     "tests/test_no_electron_client.py",
     "tests/hermes_cli/test_upstream_removed_paths.py",
 }
-_EXEMPT_PREFIXES = ("contributors/",)
+# The vendored GPUI links to Microsoft pages whose address has the same words.
+_EXEMPT_PREFIXES = ("contributors/", "apps/desktop-gpui/vendor/")
 
 
 def _tracked_matches() -> list[str]:
