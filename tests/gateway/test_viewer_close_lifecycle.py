@@ -60,8 +60,8 @@ async def _call(conn, method, **params):
     return reply['result']
 
 
-async def _open(db, authority, tmp_path):
-    seed_session(db, 'chat', 'cli', model='fake-model', cwd=str(tmp_path))
+async def _open(db, authority, tmp_path, source='cli'):
+    seed_session(db, 'chat', source, model='fake-model', cwd=str(tmp_path))
     seed_messages(db, 'chat', {'role': 'user', 'content': 'q'}, {'role': 'assistant', 'content': 'a'})
     viewer = _viewer(authority, tmp_path)
     resumed = await _call(viewer, 'session.resume', session_id='chat')
@@ -481,14 +481,14 @@ async def test_a_stale_owner_cannot_delete_a_stored_close(tmp_path, monkeypatch)
     assert db.runtime.viewer_close('chat') is None
 
 
-async def _hard_killed_mid_turn(tmp_path, monkeypatch):
+async def _hard_killed_mid_turn(tmp_path, monkeypatch, source='tool'):
     """Ctrl+D mid-turn, then the owner dies with no shutdown code (SIGKILL): the started admission
-    and the stored close are all that is left; the next owner recovers the admission ``unknown``."""
-
-    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    and the stored close are all that is left; the next owner recovers the admission ``unknown``, or closes
+    it in a person's own chat."""
+    # With a side-effecting call unanswered a lost turn does not resume; a ``tool`` session's then stays unknown.
     monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
-    viewer, subscription = await _open(db, authority, tmp_path)
+    viewer, subscription = await _open(db, authority, tmp_path, source)
     db.admissions.admit(epoch=authority.epoch, principal_id='native', session_id='chat',
                         request_id='r1', payload={'text': 'mid-turn'})
     row = db.admissions.claim(epoch=authority.epoch, session_id='chat')
@@ -496,19 +496,20 @@ async def _hard_killed_mid_turn(tmp_path, monkeypatch):
     await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason='cli_close')
     assert _stored(db)['reason'] == 'cli_close' and session_row(db, 'chat')['ended_at'] is None
     db2, restarted, calls2 = await _restarted_owner(tmp_path, monkeypatch, db)
-    assert db2.admissions.get(admission_id=row.admission_id).status == 'unknown'
+    assert db2.admissions.get(admission_id=row.admission_id).status == ('unknown' if source == 'tool' else 'terminal')
     return db2, restarted, calls2, row
 
 
 @pytest.mark.asyncio
-async def test_a_close_stored_before_a_hard_kill_ends_the_row_past_the_unknown_turn(tmp_path, monkeypatch):
+@pytest.mark.parametrize('source', ['tool', 'cli'])
+async def test_a_close_stored_before_a_hard_kill_ends_the_row_past_the_unknown_turn(tmp_path, monkeypatch, source):
     """#134889 LC-6b, @alt-glitch warning 1 on #140489: after SIGKILL the in-flight turn recovers
     ``unknown``, the drain pauses on ``unknown_execution`` before the idle point, and the stored close
     never applied: the row stayed open forever. Nobody is left to Discard the turn (the viewer closed
     the session), so the owner resolves it as interrupted (never replayed) and the close completes."""
     from gateway.session_local_recovery import recover_local_sessions
 
-    db2, restarted, calls2, row = await _hard_killed_mid_turn(tmp_path, monkeypatch)
+    db2, restarted, calls2, row = await _hard_killed_mid_turn(tmp_path, monkeypatch, source)
     recover_local_sessions(restarted, schedule=True)
     await async_wait_until(lambda: len(calls2) == 2, timeout=10)
     assert session_row(db2, 'chat')['end_reason'] == 'cli_close'

@@ -21,7 +21,7 @@ async def test_local_lineage_transitions_preserve_owner_or_roll_back(tmp_path, m
     from persistence.core.errors import AuthorityRefusal
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
-    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    # With a side-effecting call unanswered a lost turn does not resume; a ``oneshot`` session's then stays unknown.
     monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     def runner():
         store = SessionStore(tmp_path / 'sessions', GatewayConfig())
@@ -30,7 +30,7 @@ async def test_local_lineage_transitions_preserve_owner_or_roll_back(tmp_path, m
     first = runner()
     authority = await initialize_session_authority(first, profile_id='fixture', instance_id='first')
     actor = SessionActor('owner', 'fixture', frozenset({'session:create', 'session:read'}), 'socket')
-    params = dict(request_id='lineage', source='gui', cwd=str(tmp_path), model='frozen', toolsets=[])
+    params = dict(request_id='lineage', source='oneshot', cwd=str(tmp_path), model='frozen', toolsets=[])
     ref = create_local_session(authority, actor, params)
     db = authority.persistence
     live = authority.sessions[ref.session_id]
@@ -39,7 +39,7 @@ async def test_local_lineage_transitions_preserve_owner_or_roll_back(tmp_path, m
                                     session_id=ref.session_id, request_id='pending', payload={'text': 'pending'})
     history = [{'role': 'user', 'content': 'retained'}, {'role': 'assistant', 'content': 'history'}]
     def publish(parent, child):
-        db.lineage.publish_compression_child(parent, CompressionChild(session_id=child, source='gui'),
+        db.lineage.publish_compression_child(parent, CompressionChild(session_id=child, source='oneshot'),
                                              [NewMessage.from_live(m) for m in history],
                                              compression_lock_holder='fixture')
     def compress(parent, child):

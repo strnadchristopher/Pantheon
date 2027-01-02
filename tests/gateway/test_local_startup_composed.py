@@ -58,7 +58,7 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
 
     root, homes = _reserve_homes(tmp_path, monkeypatch, names=('beta',))
     monkeypatch.setattr('gateway.run._load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
-    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    # With a side-effecting call unanswered a lost turn does not resume; a ``tool`` session's then stays unknown.
     monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     process_ownership.reserve([home for _, home in homes])
     runner, saved = _runner(root, homes), {}
@@ -87,7 +87,7 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
         for name, home in homes:
             authority = runner.session_authorities.for_home(home)
             with owner_scope(authority):
-                ids = {kind: _create(authority, kind).session_id
+                ids = {kind: _create(authority, kind, source='tool' if kind == 'unknown' else 'gui').session_id
                        for kind in ('queued', 'unknown', 'close', 'ended', 'compressed')}
                 ids['orphans'] = _empty_cron_receipts(authority, monkeypatch, count=4)
                 for kind in ('queued', 'unknown', 'close'):
