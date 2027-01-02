@@ -232,12 +232,12 @@ The default native state location is the platform application-state directory. `
 
 | Target | Implemented path | Verification |
 | --- | --- | --- |
-| Linux X11 | Native window. Opt-in StatusNotifierItem close-to-tray and activation when a live host acknowledges registration. Ordinary close when no host registers. | Protocol, storage and layout tests on Noah. X11 capture and tray pending on Archie. |
-| Linux Wayland | Native window with ordinary close and in-app notifications. | Graphical validation pending. |
+| Linux X11 | Native window with a tray icon and ordinary close. `--tray-helper` swaps in the X11 sidecar, which closes to the tray once a live host acknowledges registration. | Protocol, storage and layout tests on Noah. X11 capture and tray pending on Archie. |
+| Linux Wayland | Native window with a tray icon, ordinary close and in-app notifications. | Graphical validation pending. |
 | macOS | App hide on close after native tray installation, with Show Hermes and Quit actions. | Build and platform behavior pending. |
 | Windows | Process-owned window hide and restore on successful tray installation, with menu and icon activation. | Build and platform behavior pending. |
 
-Remaining parity includes full fork assets and page contents, cross-profile routes, arbitrary pane sash edits and tiling preferences, Windows and macOS minimize-to-tray, Linux tray context menus, rich transcript blocks, attachment persistence, voice, masked and batch prompts, command execution, model pickers, and desktop plugins. The native editor reports its shaped layout. Native visual equality, font fallback, control accessibility through the OS, and all platform lifecycle paths require a graphical run.
+Remaining parity includes full fork assets and page contents, cross-profile routes, arbitrary pane sash edits and tiling preferences, Windows and macOS minimize-to-tray, rich transcript blocks, attachment persistence, voice, masked and batch prompts, command execution, model pickers, and desktop plugins. The native editor reports its shaped layout. Native visual equality, font fallback, control accessibility through the OS, and all platform lifecycle paths require a graphical run.
 
 ## Intro layout and verification
 
