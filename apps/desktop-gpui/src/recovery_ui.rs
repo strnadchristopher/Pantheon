@@ -217,9 +217,8 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .flex_1()
+                        .flex_grow()
+                        .flex_shrink_0()
                         .text_size(px(13.))
                         .text_color(palette.ink.opacity(0.85))
                         .child(checkpoint.title()),

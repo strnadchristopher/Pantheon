@@ -495,3 +495,5 @@ evals/cron_timeout_fork_race.py -> tests/probes/cron_timeout_fork_race.py
 evals/gateway_failure_ownership/README.md -> tests/probes/gateway_failure_ownership/README.md
 evals/gateway_failure_ownership/foreign_writer.py -> tests/probes/gateway_failure_ownership/foreign_writer.py
 evals/gateway_failure_ownership/probe.py -> tests/probes/gateway_failure_ownership/probe.py
+plugins/hermes-achievements/
+tests/plugins/test_achievements_plugin.py

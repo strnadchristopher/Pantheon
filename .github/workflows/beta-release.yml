@@ -59,7 +59,7 @@ jobs:
           python3 scripts/ci/cargo_mtime_cache.py restore \
             --state apps/desktop-gpui/target/.cargo-source-mtimes.json \
             apps/desktop-gpui/Cargo.toml apps/desktop-gpui/Cargo.lock apps/desktop-gpui/build.rs \
-            apps/desktop-gpui/src apps/desktop-gpui/plugins apps/desktop-gpui/examples \
+            apps/desktop-gpui/src apps/desktop-gpui/vendor apps/desktop-gpui/plugins apps/desktop-gpui/examples \
             apps/desktop-gpui/scripts apps/desktop-gpui/tests apps/desktop-gpui/assets \
             apps/desktop-gpui/packaging
       - name: Check GPUI formatting (advisory)
@@ -90,7 +90,7 @@ jobs:
           python3 scripts/ci/cargo_mtime_cache.py save \
             --state apps/desktop-gpui/target/.cargo-source-mtimes.json \
             apps/desktop-gpui/Cargo.toml apps/desktop-gpui/Cargo.lock apps/desktop-gpui/build.rs \
-            apps/desktop-gpui/src apps/desktop-gpui/plugins apps/desktop-gpui/examples \
+            apps/desktop-gpui/src apps/desktop-gpui/vendor apps/desktop-gpui/plugins apps/desktop-gpui/examples \
             apps/desktop-gpui/scripts apps/desktop-gpui/tests apps/desktop-gpui/assets \
             apps/desktop-gpui/packaging
 
@@ -170,7 +170,7 @@ jobs:
           "$py" scripts/ci/cargo_mtime_cache.py restore \
             --state apps/desktop-gpui/target/.cargo-source-mtimes.json \
             apps/desktop-gpui/Cargo.toml apps/desktop-gpui/Cargo.lock apps/desktop-gpui/build.rs \
-            apps/desktop-gpui/src apps/desktop-gpui/plugins apps/desktop-gpui/examples \
+            apps/desktop-gpui/src apps/desktop-gpui/vendor apps/desktop-gpui/plugins apps/desktop-gpui/examples \
             apps/desktop-gpui/scripts apps/desktop-gpui/tests/fixtures apps/desktop-gpui/assets \
             apps/desktop-gpui/packaging
       - name: Build native Windows junction helper
@@ -198,7 +198,7 @@ jobs:
           "$py" scripts/ci/cargo_mtime_cache.py save \
             --state apps/desktop-gpui/target/.cargo-source-mtimes.json \
             apps/desktop-gpui/Cargo.toml apps/desktop-gpui/Cargo.lock apps/desktop-gpui/build.rs \
-            apps/desktop-gpui/src apps/desktop-gpui/plugins apps/desktop-gpui/examples \
+            apps/desktop-gpui/src apps/desktop-gpui/vendor apps/desktop-gpui/plugins apps/desktop-gpui/examples \
             apps/desktop-gpui/scripts apps/desktop-gpui/tests/fixtures apps/desktop-gpui/assets \
             apps/desktop-gpui/packaging
       - name: Stage native release identity

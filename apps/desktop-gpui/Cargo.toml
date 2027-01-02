@@ -100,3 +100,7 @@ debug = 0
 
 [profile.release]
 strip = "symbols"
+
+# See vendor/gpui/PANTHEON.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

@@ -123,3 +123,6 @@ plugins/hermes-genui/** text eol=lf
 plugins/hermes-genui/desktop/plugin.js linguist-generated=true
 # The pinned upstream file ends with a blank line. Keep its byte-for-byte provenance.
 plugins/hermes-genui/hooks/text_fallback.py whitespace=blank-at-eol,space-before-tab,-blank-at-eof
+
+# A patched copy of a crates.io release (vendor/gpui/PANTHEON.md).
+apps/desktop-gpui/vendor/** linguist-vendored=true
