@@ -323,9 +323,7 @@ impl Workspace {
                                 .children(probe::region(&probe, "composer-card-drop", None))
                         })
                         .when(active, |card| {
-                            card.child(crate::workspace::praxis_ui::activity_edge(
-                                key, palette, &probe,
-                            ))
+                            card.child(crate::workspace::praxis_ui::activity_edge(palette, &probe))
                         })
                         .children(probe::region(&probe, "composer-input-surface", None))
                         .px(px(if !landing && self.tight_composer {

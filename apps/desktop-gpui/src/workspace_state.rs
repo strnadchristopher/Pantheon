@@ -201,7 +201,16 @@ impl Workspace {
         {
             return false;
         }
+        self.persist_workspace_now(cx)
+    }
+
+    /// Saves and waits for the disk: for a step that leaves this workspace behind.
+    pub fn persist_workspace_now(&mut self, cx: &mut Context<Self>) -> bool {
         self.persist_workspace(cx)
+            && self
+                .state_store
+                .as_mut()
+                .is_none_or(|store| store.settle().is_ok())
     }
 
     pub fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {

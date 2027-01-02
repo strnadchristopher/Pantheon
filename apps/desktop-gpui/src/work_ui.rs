@@ -3,7 +3,7 @@
 use crate::{
     activity_ui::activity_color,
     icons, probe,
-    shell_widgets::{reduced_motion, tooltip},
+    shell_widgets::{BREATH, endless, reduced_motion, tooltip},
     theme::{Palette, scaled},
     ui::{
         SESSION_ROW_PILLS, SESSION_ROW_TWO_LINE_HEIGHT, button, column, muted, row, row_title,
@@ -100,7 +100,7 @@ impl Line<'_> {
 }
 
 /// One dot: orange needs the person, breathing is working, solid is finished, faint was seen.
-fn dot(id: String, state: GroupKey, palette: Palette) -> AnyElement {
+fn dot(state: GroupKey, palette: Palette) -> AnyElement {
     let dot = div()
         .flex_none()
         .size(px(DOT))
@@ -109,27 +109,20 @@ fn dot(id: String, state: GroupKey, palette: Palette) -> AnyElement {
     if state != GroupKey::Running || reduced_motion() {
         return dot.into_any_element();
     }
-    dot.with_animation(
-        SharedString::from(format!("work-dot:{id}")),
-        Animation::new(Duration::from_millis(1600))
-            .repeat()
-            .with_easing(pulsating_between(0.5, 1.)),
-        |dot, delta| dot.opacity(delta),
-    )
+    endless(Duration::from_millis(1600), BREATH, |t| {
+        dot.opacity(pulsating_between(0.5, 1.)(t))
+            .into_any_element()
+    })
     .into_any_element()
 }
 
 /// An ask's dots, in the order its threads began.
-pub(crate) fn strand(item: &WorkItem, place: &str, palette: Palette) -> Div {
+pub(crate) fn strand(item: &WorkItem, palette: Palette) -> Div {
     let (dots, more) = item.dots();
     row()
         .flex_none()
         .gap(px(3.))
-        .children(
-            dots.into_iter()
-                .enumerate()
-                .map(|(index, state)| dot(format!("{place}:{}:{index}", item.id), state, palette)),
-        )
+        .children(dots.into_iter().map(|state| dot(state, palette)))
         .when(more > 0, |strand| {
             strand.child(muted(format!("+{more}"), palette).text_size(scaled(11.)))
         })
@@ -271,7 +264,7 @@ impl Workspace {
                             .child(ask.shown.row.quiet_line().to_owned()),
                     ),
             )
-            .child(strand(item, "side", palette))
+            .child(strand(item, palette))
             .when(many, |line| {
                 line.child(icons::icon(
                     if open {
@@ -361,7 +354,7 @@ impl Workspace {
             .gap(px(8.))
             .rounded(px(7.))
             .children(probe::region(&self.probe, id, None))
-            .child(dot(format!("{place}:{key}"), part.key(), palette))
+            .child(dot(part.key(), palette))
             .child(
                 div()
                     .flex_none()
@@ -538,12 +531,10 @@ impl Workspace {
                     None,
                 ))
             }))
-            .when_some(ask, |status, ask| {
-                status.child(strand(ask, "side", palette))
-            })
+            .when_some(ask, |status, ask| status.child(strand(ask, palette)))
             // A thread of a larger ask has the same dot it has on the ask's own line.
             .when(ask.is_none() && serves, |status| {
-                status.child(dot(format!("side:{sid}"), of, palette))
+                status.child(dot(of, palette))
             })
             // Idle is the norm; only a chat doing something gets a dot.
             .when(

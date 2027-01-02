@@ -1101,6 +1101,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn frame(&mut self, frame: Incoming, cx: &mut Context<Self>) {
+        hermes_desktop_gpui::freeze_log::doing(match &frame {
+            Incoming::Event(event, _) => format!("reading the event {}", event.kind).into(),
+            Incoming::Reply { .. } => std::borrow::Cow::Borrowed("reading an answer of the server"),
+            _ => std::borrow::Cow::Borrowed("reading a message of the server"),
+        });
         match frame {
             Incoming::Connected(identity) => {
                 if self

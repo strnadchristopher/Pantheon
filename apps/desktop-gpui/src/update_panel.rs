@@ -4,6 +4,7 @@
 //! names any work it would interrupt and waits for it instead of cutting over.
 use super::{Operation, Workspace};
 use crate::{
+    shell_widgets::{FLOW, endless},
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -1699,25 +1700,24 @@ fn stage_bar(
         } else if active && still {
             track.child(fill().w_full().bg(ink.opacity(0.4)))
         } else if active {
-            track.bg(ink.opacity(0.16)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .h_full()
-                    .w(relative(0.4))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(ink.opacity(0.), 0.),
-                        linear_color_stop(ink.opacity(0.9), 1.),
-                    ))
-                    .with_animation(
-                        SharedString::from(format!("{id}-glint-{ix}")),
-                        Animation::new(Duration::from_millis(1300))
-                            .repeat()
-                            .with_easing(ease_in_out),
-                        |el, t| el.left(relative(-0.4 + 1.4 * t)),
-                    ),
-            )
+            track.bg(ink.opacity(0.16)).child(endless(
+                Duration::from_millis(1300),
+                FLOW,
+                move |t| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .w(relative(0.4))
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(ink.opacity(0.), 0.),
+                            linear_color_stop(ink.opacity(0.9), 1.),
+                        ))
+                        .left(relative(-0.4 + 1.4 * ease_in_out(t)))
+                        .into_any_element()
+                },
+            ))
         } else {
             track
         };

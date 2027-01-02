@@ -209,13 +209,9 @@ impl Book {
     pub fn store(&self, directory: Option<&Path>) {
         let Some(directory) = directory else { return };
         let path = directory.join(FILE);
-        let next = path.with_extension("json.next");
-        let written = serde_json::to_vec(&self.seen)
-            .map_err(std::io::Error::from)
-            .and_then(|bytes| std::fs::write(&next, bytes))
-            .and_then(|()| std::fs::rename(&next, &path));
-        if let Err(error) = written {
-            eprintln!("Could not remember shown notifications: {error}");
+        match serde_json::to_vec(&self.seen) {
+            Ok(bytes) => crate::saves::later(path, bytes),
+            Err(error) => eprintln!("Could not remember shown notifications: {error}"),
         }
     }
 
@@ -342,6 +338,7 @@ mod tests {
                 .is_empty()
         );
         book.store(Some(&dir));
+        crate::saves::settle(&dir.join(FILE), std::time::Duration::from_secs(20)).unwrap();
 
         let mut restarted = Book::load(Some(&dir));
         let after = restarted.listed(vec![note("a", "s", 100.)], 102.);
