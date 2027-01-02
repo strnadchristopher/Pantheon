@@ -1,7 +1,6 @@
-"""steer-attachments-v1 on the canonical owner. A steer reaches the running agent as text only
-(``AIAgent.steer``), so a steer with attachments delivers its text now and admits the same text with
-its attachments as the next queued prompt; ``prompt.steer_queued`` on a queued row with attachments
-steers its text and leaves the row queued. No attachment is ever dropped, unknown keys are refused."""
+"""steer-attachments-v1 on the canonical owner. A steer hands its text and pictures to the running turn
+together, once; ``prompt.steer_queued`` does the same for a queued row. No attachment is ever dropped,
+unknown keys are refused."""
 import asyncio
 from dataclasses import asdict
 
@@ -39,7 +38,7 @@ async def _running(authority, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_steer_with_attachments_steers_the_text_and_queues_it_with_the_images(tmp_path, monkeypatch):
+async def test_a_steer_with_pictures_joins_the_turn_with_them(tmp_path, monkeypatch):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
     with db:
@@ -50,20 +49,18 @@ async def test_steer_with_attachments_steers_the_text_and_queues_it_with_the_ima
                             attachments=[image], submission_id='steer-att-1')
         assert 'error' not in reply, reply
         result = reply['result']
-        assert (result['status'], result['attachments_queued']) == ('queued', True), result
-        assert turn.agent.steers == ['look at this']
+        assert result['disposition'] == 'steered' and 'attachments_queued' not in result, result
+        assert turn.agent.steers == ['look at this'] and len(turn.agent.images) == 1
         queued = _row(authority, 'steer-att-1')
         assert result['admission_id'] == queued['admission_id']
-        assert (queued['status'], queued['payload']['text']) == ('queued', 'look at this')
         assert queued['payload']['attachments_v1']['media_types'] == ['image/png']
         assert len(queued['payload']['attachments_v1']['media']) == 1
 
         turn.release.set()
         await asyncio.wait_for(authority.sessions['s'].task, 30)
-    # The attachments reached the model as the next turn's prompt, with the steering text.
-    assert turn.ran == ['running', 'look at this']
+    assert turn.ran == ['running']
     assert _ledger(authority.persistence) == [('running', 'terminal', 'completed'),
-                                             ('steer-att-1', 'terminal', 'completed')]
+                                             ('steer-att-1', 'terminal', 'steered')]
 
 
 @pytest.mark.asyncio
@@ -113,7 +110,7 @@ async def test_a_plain_steer_is_unchanged(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_steer_queued_with_attachments_steers_the_text_and_keeps_the_row_queued(tmp_path, monkeypatch):
+async def test_steer_queued_hands_over_the_pictures_once(tmp_path, monkeypatch):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
     with db:
@@ -125,14 +122,13 @@ async def test_steer_queued_with_attachments_steers_the_text_and_keeps_the_row_q
         conn = _connection(authority)
         reply = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
         assert 'error' not in reply, reply
-        assert (reply['result']['status'], reply['result']['attachments_queued']) == ('queued', True), reply
-        assert turn.agent.steers == ['see image']
+        assert turn.agent.steers == ['see image'] and len(turn.agent.images) == 1
         # A retry steers nothing twice.
         again = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
-        assert again['result'] == reply['result'] and turn.agent.steers == ['see image'], again
+        assert again['result'] == reply['result'] and turn.agent.steers == ['see image'] and len(turn.agent.images) == 1, again
 
         turn.release.set()
         await asyncio.wait_for(authority.sessions['s'].task, 30)
-    assert turn.ran == ['running', 'see image']
+    assert turn.ran == ['running']
     assert _ledger(authority.persistence) == [('running', 'terminal', 'completed'),
-                                             ('with-image', 'terminal', 'completed')]
+                                             ('with-image', 'terminal', 'steered')]

@@ -19,7 +19,8 @@ side-effecting tool call is left unanswered there (the turn died mid-stream, bet
 read-only tool) the last safe state is unambiguous, so the row resolves ``interrupted`` and resumes like
 a graceful restart. A turn killed before its own input row was saved left nothing to continue from, so the
 person's message is admitted again as they sent it, visible and under its own ``submission_id``. When a
-side-effecting call (a command, a push, a message) has no recorded result, its outcome is unknowable: the row stays ``unknown`` and the FIFO pauses for a person to review. A
+side-effecting call (a command, a push, a message) has no recorded result, its outcome is unknowable: a local chat's row closes with a notice quoting the message
+(``session_unattended_unknown.settle_lost_local``) and an API run's stays ``unknown`` for its caller. A
 messaging chat's row is the exception: it settles ``interrupted`` once its adapter connects, and the
 chat is told and keeps going (``session_unattended_unknown``, #164405).
 

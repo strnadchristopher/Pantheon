@@ -42,7 +42,7 @@ async def test_an_identified_steer_is_saved_and_a_retry_steers_nothing_twice(tmp
 
 
 @pytest.mark.asyncio
-async def test_a_stale_generation_makes_an_identified_steer_the_next_turn(tmp_path, monkeypatch):
+async def test_a_stale_generation_still_joins_the_running_turn(tmp_path, monkeypatch):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
     with db:
@@ -50,10 +50,10 @@ async def test_a_stale_generation_makes_an_identified_steer_the_next_turn(tmp_pa
         reply = await _call(_connection(authority), 'session.steer', execution_generation=generation + 5,
                             text='late', submission_id='steer-late')
         assert 'error' not in reply, reply
-        assert reply['result']['disposition'] == 'next_turn', reply
-        assert turn.agent.steers == []
+        assert reply['result']['disposition'] == 'steered', reply
+        assert turn.agent.steers == ['late']
         await _finish(authority, turn)
-    assert turn.ran == ['running', 'late']
+    assert turn.ran == ['running']
 
 
 @pytest.mark.asyncio
@@ -87,7 +87,7 @@ async def test_one_id_never_names_two_steers(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_retried_steer_with_an_image_steers_its_text_once(tmp_path, monkeypatch):
+async def test_a_retried_steer_with_an_image_joins_once(tmp_path, monkeypatch):
     from tests.gateway.test_steer_attachments import _staged
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
@@ -97,8 +97,8 @@ async def test_a_retried_steer_with_an_image_steers_its_text_once(tmp_path, monk
                  'attachments': [_staged()]}
         first = await _call(_connection(authority), 'session.steer', **steer)
         again = await _call(_connection(authority), 'session.steer', **steer)
-        assert first['result']['attachments_queued'] is True, first
+        assert first['result']['disposition'] == 'steered', first
         assert again['result']['admission_id'] == first['result']['admission_id'], again
-        assert turn.agent.steers == ['see this']
+        assert turn.agent.steers == ['see this'] and len(turn.agent.images) == 1
         await _finish(authority, turn)
-    assert turn.ran == ['running', 'see this']
+    assert turn.ran == ['running']

@@ -13,6 +13,7 @@ write ever waits under that lock, which loop-side receipts, attaches and publica
 """
 import asyncio
 import contextlib
+import re
 from dataclasses import asdict, dataclass
 from functools import partial
 
@@ -22,15 +23,16 @@ from persistence.authority.admissions import QueuedReplacement, steer_replayed
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
-# A steer carries plain text and its presentation only. Attachments, finite runs, classic-CLI turns,
-# native envelopes and automation rows are whole turns: neither verb may drop what they carry.
+# A steer carries plain text, its presentation and its pictures. Other attachments, finite runs, classic-CLI
+# turns, native envelopes and automation rows are whole turns: neither verb may drop what they carry.
 _TEXT_ONLY = frozenset({'text', 'surface_v1', 'display_v1', 'local_operator_v1', 'audience_v1'})
 # Sessions launched from an interactive local surface (classic CLI, TUI, Desktop, ACP editor): their
 # plain-text rows are prompt.submit input, whose observers settle a ``steered``/``cancelled`` row.
+# Their rows are stored as ``local`` from the first turn on (``session_policy.STORED_AS_LOCAL``: no other label is).
 # ``desktop`` is the label a Desktop chat migrated from main keeps (hermes_state_local_migration).
 # cron, kanban, a2a and hosted-room (bot_room) producers read a saved result for every outcome they
 # do not name, so a transfer or replacement would strand them: never offered, refused by name.
-_INTERACTIVE_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp'})
+INTERACTIVE_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp', 'local'})
 _UNREAD = object()
 
 
@@ -53,7 +55,12 @@ def _interactive(authority, session_id):
         if found is None:
             return False
         source = sources[session_id] = found.source
-    return source in _INTERACTIVE_SOURCES
+    return source in INTERACTIVE_SOURCES
+
+
+def _pictures_only(payload):
+    """A row's attachments can join a running turn: a model reads a picture there, not audio or video."""
+    return all(mime.startswith('image/') for mime in (payload.get('attachments_v1') or {}).get('media_types', ()))
 
 
 def queued_controls(authority, row):
@@ -63,10 +70,9 @@ def queued_controls(authority, row):
     text = payload.get('text')
     extra = set(payload) - _TEXT_ONLY
     if (row.get('status') != 'queued' or extra - {'attachments_v1'} or not isinstance(text, str) or not text.strip()
-            or (payload.get('display_v1') or {}).get('kind') == 'hidden'
+            or (payload.get('display_v1') or {}).get('kind') == 'hidden' or not _pictures_only(payload)
             or not _interactive(authority, row['target_session_id'])):
         return []
-    # steer-attachments-v1: a row with attachments steers its text only and stays queued (_steer_text_only).
     return ['steer'] if extra else ['steer', 'replace']
 
 
@@ -149,9 +155,24 @@ def _voice(row):
     return (((row.get('payload') or {}).get('surface_v1') or {}).get('voice_aside') or {}).get('mode')
 
 
-def _deliver(authority, session_id, generation, agent, admission_id, text, voice=None):
-    """Hand the committed text to the claim's agent; the caller holds the stream lock. False once the
-    claim stopped executing (its settlement then decides the row) or its agent refused the text."""
+async def _pictures(row):
+    """The row's committed pictures as verified local paths. One that no longer verifies refuses the steer, so
+    the row stays queued and its own turn reports it."""
+    media = (row['payload'].get('attachments_v1') or {}).get('media')
+    if not media:
+        return ()
+    from gateway.session_ingress_media import restore_native_media
+    try:
+        return tuple(await asyncio.to_thread(restore_native_media, media))
+    except (OSError, ValueError) as exc:
+        raise AuthorityRefusal('steer_unavailable', field='admission_id', detail='a picture could not be read') from exc
+
+
+def _deliver(authority, session_id, generation, agent, row, images, person):
+    """Hand the committed text and pictures to the claim's agent; the caller holds the stream lock. False once
+    the claim stopped executing (its settlement then decides the row) or its agent refused them. A *person*'s
+    message also moves the turn's foreground terminal command to the background, so it is read now."""
+    admission_id, text, voice = row['admission_id'], row['payload']['text'], _voice(row)
     entry = authority.steer_transfers.get(session_id)
     if (entry is None or entry[0] != generation or admission_id not in entry[1]
             or _receiving_agent(authority, session_id, generation) is not agent):
@@ -159,42 +180,27 @@ def _deliver(authority, session_id, generation, agent, admission_id, text, voice
     if not entry[1][admission_id]:
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
-        spoken = {'voice': voice} if voice else {}
-        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id, **spoken) if ticketed
-                                      else agent.steer(text, **spoken))
+        extra = {**({'voice': voice} if voice else {}), **({'images': images} if images else {})}
+        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id, **extra) if ticketed
+                                      else agent.steer(text, **extra))
+        if person and entry[1][admission_id]:
+            yield_foreground(agent)
     return entry[1][admission_id]
 
 
-def _steer_text_only(authority, ref, row, receipt, generation, live):
-    """``steer-attachments-v1``: a steer reaches the agent as text only (``AIAgent.steer``), so a queued
-    admission with attachments is not transferred: its text joins the running turn now and the row
-    itself, text and attachments, stays queued in its place and runs as its own turn. A retry for the
-    same claim steers nothing more."""
-    from gateway.session_busy_controls import person_input_joined
-    steered = authority.__dict__.setdefault('text_steered_queued', {})
-    with live.event_stream.lock:
-        agent = _receiving_agent(authority, ref.session_id, generation)
-        if agent is None:
-            raise AuthorityRefusal('steer_unavailable', field='admission_id',
-                                   detail='the running turn has no agent to take a steer yet')
-        if steered.get(row['admission_id']) != generation:
-            if not agent.steer(row['payload']['text']):
-                raise AuthorityRefusal('steer_unavailable', field='admission_id',
-                                       detail='the running turn did not take the steer')
-            steered[row['admission_id']] = generation
-            while len(steered) > 256:
-                steered.pop(next(iter(steered)))
-    person_input_joined(authority, ref)
-    return {**asdict(receipt), 'attachments_queued': True}
+def yield_foreground(agent):
+    """A person's message reached *agent*'s turn: a terminal command it waits on continues in the background."""
+    if callable(release := getattr(agent, 'yield_foreground_commands', None)):
+        release()
 
 
-def steer_own(connection, ref, admission_id):
-    """Hand over the row a ``session.steer`` just admitted. Its sender asked for exactly this, so the
-    launch-source rule for other producers' rows does not apply."""
-    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True)
+def steer_own(connection, ref, admission_id, *, person):
+    """Hand over the row a send just admitted. Its sender asked for exactly this, so the launch-source rule
+    for other producers' rows does not apply."""
+    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True, person=person)
 
 
-def steer_when_adopted(connection, ref, admission_id, generation):
+def steer_when_adopted(connection, ref, admission_id, generation, *, person):
     """A steer sent before the running claim built its agent stays queued and joins that turn once the
     agent exists, in the order sent. When the claim ends first, the queue runs it as the next turn."""
     authority, session_id = connection.authority, ref.session_id
@@ -207,8 +213,8 @@ def steer_when_adopted(connection, ref, admission_id, generation):
 
     if (session_id, generation) in waiting:
         ids = waiting[session_id, generation][0]
-        if admission_id not in ids:
-            ids.append(admission_id)
+        if (admission_id, person) not in ids:
+            ids.append((admission_id, person))
         return
     if not building():
         return
@@ -220,24 +226,44 @@ def steer_when_adopted(connection, ref, admission_id, generation):
             while ids:
                 with contextlib.suppress(AuthorityRefusal):
                     if authority._handle(ref).execution_generation == generation:
-                        await steer_own(connection, ref, ids[0])
+                        await steer_own(connection, ref, ids[0][0], person=ids[0][1])
                 ids.pop(0)
         finally:
             waiting.pop((session_id, generation), None)
 
-    ids = [admission_id]
+    ids = [(admission_id, person)]
     waiting[session_id, generation] = (ids, asyncio.create_task(deliver(ids)))
 
 
-async def join_running(connection, ref, admission_id, status, generation):
-    """Hand a row just admitted to the running turn *generation*; whether that turn has it. One the turn cannot take
-    stays queued and runs next."""
+# A prompt with any of these is a whole turn of its own: a launched or finite run, a live voice exchange, a
+# hidden or Conclave input, a turn with its own model or sender.
+_OWN_TURN = ('queued', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn',
+             'audience', 'turn_author', 'api_text', 'model_override', 'clarify_batch')
+_COMMAND = re.compile(r'\s*/[\w-]+(\s|$)')
+
+
+def joins_running(params):
+    """Whether a ``prompt.submit`` is a message the running turn can read, not one that asked to wait
+    (``queued``) or needs its own turn."""
+    text = params.get('text')
+    return (isinstance(text, str) and not any(params.get(key) for key in _OWN_TURN)
+            and params.get('display_kind') != 'hidden' and _COMMAND.match(text) is None)
+
+
+async def join_running(connection, ref, admission_id, status, generation=None, *, person):
+    """Hand a row just admitted to the running turn (only *generation*, when named); whether that turn has it.
+    One the turn cannot take stays queued and runs next."""
     authority = connection.authority
-    if status == 'queued' and authority._handle(ref).execution_generation == generation:
-        try:
-            await steer_own(connection, ref, admission_id)
-        except AuthorityRefusal:
-            steer_when_adopted(connection, ref, admission_id, generation)
+    handle = authority._handle(ref) if status == 'queued' else None
+    if handle is not None and handle.execution_state == 'running' and generation in (None, handle.execution_generation):
+        running = handle.execution_generation
+        if (ref.session_id, running) in authority.__dict__.get('steers_awaiting_agent', {}):
+            steer_when_adopted(connection, ref, admission_id, running, person=person)  # behind the ones sent before it
+        else:
+            try:
+                await steer_own(connection, ref, admission_id, person=person)
+            except AuthorityRefusal:
+                steer_when_adopted(connection, ref, admission_id, running, person=person)
     row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=admission_id)
     return row is not None and steer_replayed(row)
 
@@ -256,7 +282,8 @@ async def send_or_steer(authority, actor, request, generation):
     receipt = await authority.submit(actor, request, resumes_hold=True)
     if generation is None:
         return receipt.status
-    steered = await join_running(_Coordinator(authority, actor), request.ref, receipt.admission_id, receipt.status, generation)
+    steered = await join_running(_Coordinator(authority, actor), request.ref, receipt.admission_id, receipt.status, generation,
+                                 person=False)
     return 'queued' if steered else receipt.status
 
 
@@ -265,29 +292,28 @@ def sent_status(row):
     return 'queued' if steer_replayed(row) else row.status
 
 
-async def steer_queued(connection, ref, params, *, own=False):
+async def steer_queued(connection, ref, params, *, own=False, person=True):
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
     if steer_replayed(row):
         if row['outcome'] == STEERING:
             # A transfer committed under an uncertain failure is still fenced to its claim: deliver it.
+            images = await _pictures(row)
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver(authority, ref.session_id, row['generation'], agent, admission_id,
-                             row['payload']['text'], _voice(row))
+                    _deliver(authority, ref.session_id, row['generation'], agent, row, images, person)
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
-    if not own and 'steer' not in queued_controls(authority, row):
+    if not _pictures_only(row['payload']) or not own and 'steer' not in queued_controls(authority, row):
         raise AuthorityRefusal('unsupported_control')
     handle = authority._handle(ref)
     if handle.execution_state != 'running':
         raise AuthorityRefusal('session_idle')
-    generation, text, live = handle.execution_generation, row['payload']['text'], authority.sessions[ref.session_id]
-    if 'attachments_v1' in row['payload']:
-        return _steer_text_only(authority, ref, row, receipt, generation, live)
+    generation, live = handle.execution_generation, authority.sessions[ref.session_id]
+    images = await _pictures(row)
     session_id = ref.session_id
     with live.event_stream.lock:
         agent = _receiving_agent(authority, session_id, generation)
@@ -311,7 +337,7 @@ async def steer_queued(connection, ref, params, *, own=False):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver(authority, session_id, generation, agent, admission_id, text, _voice(row))
+            delivered = _deliver(authority, session_id, generation, agent, row, images, person)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,

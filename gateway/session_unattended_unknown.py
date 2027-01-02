@@ -12,8 +12,11 @@ A person's own chat message (a native messaging envelope: Telegram, Discord, Sla
 settles the same way, and that chat is told in place that the turn was stopped and not re-run. A
 paused FIFO there only looked dead: every later message was saved and never answered until the
 person wrote again (#164405, #166028). The person keeps the decision the fence protected: nothing
-re-runs, and they can send the request again. Desktop, TUI and API turns keep the pause, where
-Retry / Discard live beside the lost turn.
+re-runs, and they can send the request again.
+
+A Desktop, TUI or CLI message lost in a restart settles at boot (``settle_lost_local``), after the turns that
+can safely resume were taken out: its transcript says which message was lost. API turns keep the pause, and so
+does a local turn fenced while this owner runs.
 
 Such a row settles through the same fenced resolution a person's Discard uses
 (``admissions.resolve_unknown``): terminal ``interrupted``, never requeued or replayed, with a
@@ -98,6 +101,39 @@ def settle_recovered_unattended(store, epoch) -> int:
         release_admission_media(store, row['admission_id'])
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
+                    row['admission_id'], row['target_session_id'])
+    return settled
+
+
+def settle_lost_local(store, epoch) -> int:
+    """Boot recovery, after ``recover_lost_at_boot`` kept the turns whose actions may have run ``unknown``: close
+    each one a person sent from a local surface, quoting their message, so what they queued behind it runs.
+    Nothing re-runs. Synchronous; runs off the owner loop."""
+    from agent.turn_failure_copy import lost_message_notice
+    from gateway.session_authority import admission_row
+    from gateway.session_ingress_media import release_admission_media
+    from gateway.session_queued_controls import INTERACTIVE_SOURCES
+    from gateway.session_restart_resume import PAYLOAD_KEY
+    from persistence.core.errors import AuthorityRefusal
+    settled = 0
+    for row in map(admission_row, store.admissions.list_unknown()):
+        if _settles_itself(row) or str(row.get('request_id') or '').startswith('hosted:'):
+            continue
+        session, payload = store.sessions.get(row['target_session_id']), row['payload']
+        if session is None or session.source not in INTERACTIVE_SOURCES:
+            continue
+        # A continuation's own text is a hidden note: quote the message it continued.
+        hidden = (payload.get('display_v1') or {}).get('kind') == 'hidden'
+        text = (payload.get(PAYLOAD_KEY) or {}).get('text') or ('' if hidden else payload.get('text'))
+        try:
+            store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
+                                             generation=row['generation'], notice=lost_message_notice(text))
+        except AuthorityRefusal as exc:
+            logger.warning('Lost local turn %s left unknown: %s', row['admission_id'], exc.reason)
+            continue
+        release_admission_media(store, row['admission_id'])
+        settled += 1
+        logger.info('Lost local turn %s on session %s settled interrupted (not replayed)',
                     row['admission_id'], row['target_session_id'])
     return settled
 

@@ -149,3 +149,42 @@ def test_compaction_generations_of_a_steer_show_it_once(db, overwritten):
     assert _typed_rows(db, "gens", PROMPT, STEER) == {
         **{name: [STEER] for name in _ACTIVE_READS}, **{name: [PROMPT, STEER] for name in _DISPLAY_READS},
         "timeline": [PROMPT] if overwritten else [PROMPT, STEER]}
+
+
+@pytest.mark.parametrize("mode", ["native", "text"])
+def test_a_steered_picture_reaches_the_model_and_shows_as_the_persons_own_words(db, tmp_path, monkeypatch, mode):
+    import base64
+    import threading
+
+    from agent.interrupt_control import InterruptControlMixin
+    from agent.voice_turn_route import spoken_steer_row
+    from tui_gateway import server
+
+    class Agent(InterruptControlMixin):
+        provider, model = "anthropic", "claude-test"
+
+        def __init__(self):
+            self._pending_steer, self._pending_steer_lock = None, threading.Lock()
+
+    monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args, **kwargs: mode)
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    agent = Agent()
+    assert agent.steer("what is this", ticket="a1", images=[str(picture)])
+    row = spoken_steer_row(agent, agent._drain_pending_steer())
+
+    content = row["content"]
+    if mode == "native":
+        assert [part["type"] for part in content] == ["text", "image_url"]
+        content = content[0]["text"]
+    assert "what is this" in content and str(picture) in content
+
+    seed_session(db, "pic", "desktop", model="test-model")
+    seed_messages(db, "pic", {"role": "user", "content": PROMPT}, {"role": "assistant", "content": "on it"},
+                  {key: row[key] for key in ("role", "content", "display_kind")})
+    shown = [server._history_to_messages(conversation(db, "pic"))[-1]["text"],
+             _project_for_display(transcript_rows(db, "pic"))[-1]["display_content"]]
+    # A model that took no picture leaves nothing to verify the file against: its path stays as text.
+    line = f"@image:{picture}" if mode == "native" else f"[Image attached at: {picture}]"
+    assert shown == [f"what is this\n\n{line}"] * 2

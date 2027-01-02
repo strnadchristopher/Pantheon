@@ -227,7 +227,7 @@ def test_a_command_with_no_known_result_continues_only_under_a_forced_update(hos
         note = next(r['text'] for r in host.peer.requests if FORCED_NOTE in r['text'])
         assert 'Its last action was: terminal' in note and 'time.sleep(120)' in note
     else:
-        assert row['status'] == 'unknown' and not host.continuations(killed['admission_id'])
+        assert row['outcome'] == 'interrupted' and not host.continuations(killed['admission_id'])
 
 
 def test_an_expired_or_foreign_mark_changes_nothing(tmp_path):

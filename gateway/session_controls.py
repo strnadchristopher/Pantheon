@@ -1204,8 +1204,12 @@ class AuthorityConnection:
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
-    async def submit(self, ref, params, *, _retry_rewrite=None):
+    async def submit(self, ref, params, *, steer=False, _retry_rewrite=None):
+        """Admit a person's prompt. While a turn runs it joins that turn (``joins_running``; *steer*: its sender
+        asked for exactly that), and otherwise it is the next turn, so no client has to name a turn."""
+        from gateway.session_queued_controls import join_running, joins_running
         original_text = params.get('text')
+        joins = _retry_rewrite is None and (steer or joins_running(params))
         if _retry_rewrite is None and (
                 self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params)):
             self._record_voice_stop(ref, params)
@@ -1238,10 +1242,14 @@ class AuthorityConnection:
         # An attached person's send during a restart's after-turn wait is queued for the next owner (an
         # operator socket's always was): a phone or remote desktop sending then lost the message.
         queue = self._operator is True or ref.session_id in self.subscriptions
-        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=queue,
-                                              resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
-                                              resume_interrupted=not params.get('outbox_replay', False),
-                                              home_dispatch=True, _retry_rewrite=_retry_rewrite)
+        async with self.authority.sessions[ref.session_id].join_lock:  # messages reach the turn in the order sent
+            receipt = await self.authority.submit(
+                self.actor, submission, queue_while_restarting=queue, resumes_hold=True,
+                typed_style=self._operator is True and params.get("typed_style") is True,
+                resume_interrupted=not params.get('outbox_replay', False),
+                home_dispatch=True, _retry_rewrite=_retry_rewrite)
+            if joins and await join_running(self, ref, receipt.admission_id, receipt.status, person=True):
+                receipt = await self.authority.receipt(self.actor, ref, receipt.admission_id)
         from gateway.project_board_archive import reopen
         await reopen(self.authority, ref.session_id)
         from gateway.one_off_archive import reopen as reopen_one_off

@@ -131,10 +131,12 @@ def _ic_slot(agent, lock_attr: str, slot: str):
 
 class SteerPart(NamedTuple):
     """One buffered steer. ``ticket`` names one submission (a gateway transfer); ``voice`` is the mode the
-    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed."""
+    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed;
+    ``images`` are the local paths of the pictures sent with it."""
     ticket: Any
     text: str
     voice: Optional[str] = None
+    images: tuple = ()
 
 
 def _steer_parts(agent) -> list:
@@ -165,6 +167,12 @@ def last_drained_steer_tickets(agent, steer_text: str) -> list:
     """The tickets (saved admission ids) in the text the last ``_drain_pending_steer`` returned."""
     drained, parts = vars(agent).get("_steer_last_drain", (None, None))
     return [part.ticket for part in parts or () if part.ticket is not None] if drained == steer_text else []
+
+
+def last_drained_steer_images(agent, steer_text: str) -> list:
+    """The pictures sent with the text the last ``_drain_pending_steer`` returned, in order."""
+    drained, parts = vars(agent).get("_steer_last_drain", (None, None))
+    return [path for part in parts or () for path in part.images] if drained == steer_text else []
 
 
 def _steer_fates(agent) -> dict:
@@ -372,16 +380,20 @@ class InterruptControlMixin:
                 _set_steer_parts(self, [])
         return True
 
-    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None, images=()) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
-        ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
-        if not text or not text.strip():
+        ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES).
+        ``images``: local picture paths delivered in the same row; a picture needs no words."""
+        cleaned = (text or "").strip()
+        if not cleaned and images:
+            from agent.image_routing import DEFAULT_IMAGE_CAPTION
+            cleaned = DEFAULT_IMAGE_CAPTION
+        if not cleaned:
             return False
-        cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, tuple(images))])
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
@@ -416,13 +428,7 @@ class InterruptControlMixin:
         if getattr(self, "_executing_tools", False):
             accepted = self.steer(cleaned, voice=voice)
             if accepted:
-                tracker = getattr(self, "_tool_worker_threads", None)
-                tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
-                if tracker is not None and tracker_lock is not None:
-                    with tracker_lock:
-                        worker_tids = list(tracker)
-                    for tid in worker_tids:
-                        _request_yield(tid)
+                self.yield_foreground_commands()
             return accepted
 
         _model_active = getattr(self, "_model_request_active", None)
@@ -452,6 +458,21 @@ class InterruptControlMixin:
         _ic_abort_active_request(self, "redirect_abort", "Failed to abort request for redirect")
         return True
 
+    def yield_foreground_commands(self) -> None:
+        """A PERSON's message is waiting: ask each running tool to yield. A local terminal command moves to
+        the background alive and its completion is delivered later; a tool that cannot yield keeps running.
+        Commands the same batch starts afterwards get ``YIELD_GRACE_S`` before they yield too, until a drain
+        hands the message to the turn. Call it after ``steer()``, never for an agent's or automation's text."""
+        tracker = getattr(self, "_tool_worker_threads", None)
+        tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
+        if tracker is None or tracker_lock is None:
+            return
+        with tracker_lock:
+            self._person_steer_waiting = True
+            worker_tids = list(tracker)
+        for tid in worker_tids:
+            _request_yield(tid)
+
     def _has_pending_redirect(self) -> bool:
         """Return whether an active-turn redirect is waiting to be applied."""
         with _ic_lock(self, "_pending_redirect_lock"):
@@ -476,6 +497,7 @@ class InterruptControlMixin:
                 if part.ticket is not None:
                     _steer_fates(self)[part.ticket] = True
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
+        self._person_steer_waiting = False
         return text
 
     def _drain_leftover_steer(self) -> Optional[str]:

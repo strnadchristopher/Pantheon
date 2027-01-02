@@ -101,3 +101,37 @@ def test_yield_request_without_steer_leaves_foreground_wait_alone():
     finally:
         interrupt_mod.consume_yield(threading.current_thread().ident)
         env.cleanup()
+
+
+def test_a_command_started_while_a_message_waits_yields_after_its_grace(tmp_path, monkeypatch):
+    """The rest of the batch cannot hold the message either: a quick command still answers with its own
+    result, a slow one moves to the background alive."""
+    from agent import tool_executor
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(tool_executor, "YIELD_GRACE_S", 1.0)
+    terminal_tool("true", task_id="yield-grace", timeout=30)  # the shell's first start is not the command's time
+    agent = _Agent()
+    assert agent.steer("are you there?")
+    agent.yield_foreground_commands()
+    res = {}
+
+    def worker(name, command):
+        with tool_executor._registered_tool_worker(agent):
+            res[name] = json.loads(terminal_tool(command, task_id="yield-grace", timeout=30))
+
+    for name, command in (("quick", "echo quick"), ("slow", "echo begun; python3 -c 'import time; time.sleep(4)'; echo over")):
+        t = threading.Thread(target=worker, args=(name, command), daemon=True)
+        t.start()
+        t.join(timeout=20)
+        assert not t.is_alive()
+    assert (res["quick"]["exit_code"], res["quick"]["output"].strip()) == (0, "quick")
+    assert res["slow"]["status"] == "yielded_to_background" and res["slow"]["exit_code"] is None
+    # It ran once, to its own end, and that result is delivered.
+    evt = process_registry.completion_queue.get(timeout=15)
+    assert (evt["session_id"], evt["exit_code"]) == (res["slow"]["session_id"], 0)
+    assert evt["output"].count("begun") == 1 and "over" in evt["output"]
+
+    agent._drain_pending_steer()  # the turn has the message: later commands are not hurried
+    with tool_executor._registered_tool_worker(agent) as tid:
+        assert tid not in interrupt_mod._yield_threads

@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+from persistence.authority.vocabulary import STEERING
 from persistence.sqlite._state.keys import prefix_range
 from session_rules.media import hosted_document_references
 
@@ -29,17 +30,17 @@ def _held_media_paths(conn, media_root):
     # json_extract decodes to bytes that are not UTF-8, so a TEXT column would fail the whole read.
     rows = conn.execute("""SELECT status, request_id, json_extract(payload_json,
             '$.attachments_v1.media', '$.native_text_v1.media', '$.api_turn_v1.media'),
-            CASE WHEN status!='terminal' AND request_id LIKE 'hosted:%'
+            outcome, CASE WHEN status!='terminal' AND request_id LIKE 'hosted:%'
                  THEN CAST(json_extract(payload_json, '$.text') AS BLOB) END
-            FROM session_admissions WHERE status!='terminal'
+            FROM session_admissions WHERE status!='terminal' OR outcome='steering'
             OR json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL""").fetchall()
     held = set()
-    for status, request_id, encoded, prompt in rows:
+    for status, request_id, encoded, outcome, prompt in rows:
         attachments, native, api = json.loads(encoded)
         text = None if prompt is None else bytes(prompt).decode('utf-8', 'surrogatepass')
         # API images remain canonical history context after the turn completes.
         references = list(api or ())
-        if status != 'terminal':
+        if status != 'terminal' or outcome == STEERING:  # a running turn is still to read a steered picture
             references.extend(attachments or ())
             references.extend(native or ())
             references.extend(hosted_document_references(request_id, {'text': text}, media_root))

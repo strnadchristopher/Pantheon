@@ -13436,7 +13436,7 @@
       },
       "CanonicalSteerParams": {
         "additionalProperties": false,
-        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.\n\n``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries\n``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md).",
+        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. It is\nsaved under ``submission_id`` (generated when omitted) and its pictures join the running turn with the\ntext, once. When the turn cannot take them, or they are not pictures, the whole message is the next\nturn: the ack then carries ``attachments_queued: true``.\n\n``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries\n``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md).",
         "properties": {
           "profile": {
             "anyOf": [
@@ -13542,7 +13542,7 @@
       },
       "CanonicalSteerQueuedResult": {
         "additionalProperties": false,
-        "description": "``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.\nOnly its text was steered into the running turn; the admission itself (text and attachments) stays\n``queued`` in its place and runs as its own turn.",
+        "description": "``steer-attachments-v1``: an admission's pictures join the running turn with its text.\n``attachments_queued`` is set only by an older gateway, which steered the text alone.",
         "properties": {
           "admission_id": {
             "title": "Admission Id",
@@ -60233,7 +60233,7 @@
     },
     {
       "name": "prompt.steer_queued",
-      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
+      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Pictures join with the text; an admission with other attachments is refused and stays queued. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
         {
           "name": "params",

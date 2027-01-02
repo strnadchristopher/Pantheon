@@ -85,7 +85,11 @@ _interrupted_threads: set[int] = set()
 _interrupt_reasons: dict[int, str] = {}
 # Threads asked to YIELD: hand a long-running foreground command to the background
 # instead of killing it, so a mid-turn user message is not parked behind it.
-_yield_threads: set[int] = set()
+# Each maps to the monotonic time its request takes effect.
+_yield_threads: dict[int, float] = {}
+#: How long a command started while a person's message already waits may run before it yields: a quick
+#: command still returns its own result, a slow one does not hold the message.
+YIELD_GRACE_S = 2.0
 _lock = threading.Lock()
 # Tool-worker tid a deadline worker acts for. ``run_bounded_sync`` runs its worker under
 # ``contextvars.copy_context()``, so a guard chain moved onto that worker still honours
@@ -108,7 +112,7 @@ def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | N
         else:
             _interrupt_reasons.pop(tid, None)
         if not active:
-            _yield_threads.discard(tid)
+            _yield_threads.pop(tid, None)
         _snapshot = set(_interrupted_threads) if _DEBUG_INTERRUPT else None
     if _DEBUG_INTERRUPT:
         _interrupt_trace.info(
@@ -134,24 +138,26 @@ def is_thread_interrupted(thread_id: int | None) -> bool:
         return thread_id in _interrupted_threads
 
 
-def request_yield(thread_id: int) -> None:
+def request_yield(thread_id: int, *, after: float = 0.0) -> None:
     """Ask the tool running on *thread_id* to yield: a foreground terminal command hands
     its live process to the background registry and returns at once, so a user's mid-turn
     message (``redirect()`` during tool execution) is delivered instead of parked behind it.
-    The command itself is never killed; that is what ``set_interrupt`` is for."""
+    The command itself is never killed; that is what ``set_interrupt`` is for. ``after`` delays it by
+    that many seconds; an earlier pending request stands."""
+    due = time.monotonic() + after
     with _lock:
-        _yield_threads.add(thread_id)
+        _yield_threads[thread_id] = min(due, _yield_threads.get(thread_id, due))
 
 
 def consume_yield(thread_id: int | None) -> bool:
-    """Atomically take the pending yield for *thread_id*; True if one was pending."""
+    """Atomically take the due yield for *thread_id*; True if one was due."""
     if thread_id is None:
         return False
     with _lock:
-        if thread_id in _yield_threads:
-            _yield_threads.discard(thread_id)
-            return True
-        return False
+        if _yield_threads.get(thread_id, float("inf")) > time.monotonic():
+            return False
+        del _yield_threads[thread_id]
+        return True
 
 
 def run_if_not_interrupted(callback: Callable[[], None]) -> bool:

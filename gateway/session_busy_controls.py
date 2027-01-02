@@ -1,5 +1,6 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+import uuid
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -205,30 +206,9 @@ def _attachments_valid(value):
     return all(path.is_absolute() and path.resolve().parent == staging and path.is_file() for path in paths)
 
 
-async def steer_with_attachments(connection, ref, params):
-    """``steer-attachments-v1``. A steer reaches the running agent as text only (``AIAgent.steer`` joins
-    it into the next tool result; Codex ``turn/steer`` is text too), so non-text content cannot join
-    the turn. The text is steered now and the same text with its attachments is admitted as a queued
-    prompt (the next turn), exactly as ``prompt.submit`` would admit it: ``attachments_queued: true``
-    and that admission's ``admission_id`` say so. A steer the turn did not take (``rejected``, a voice
-    stop) queues nothing: the attachments stay with the client, as the text does."""
-    if not _attachments_valid(params['attachments']):
-        raise AuthorityRefusal('invalid_params', field='attachments')
-    import uuid
-    queued = {'session_id': ref.session_id, 'text': params['text'], 'attachments': params['attachments'],
-              'submission_id': params.get('submission_id') or f'steer-{uuid.uuid4()}', 'queued': True}
-    connection.submission(ref, queued)  # a stranger / malformed request is refused before any text is steered
-    steer = {key: value for key, value in params.items() if key not in ('attachments', 'submission_id')}
-    steered = await correct(connection, ref, steer, verb='steer')
-    if steered.get('status') != 'queued':
-        return steered
-    receipt = await connection.submit(ref, queued)
-    return {**steered, 'attachments_queued': True, 'admission_id': receipt['admission_id']}
-
-
 async def correct(connection, ref, params, *, verb):
     # steer-attachments-v1: a steer may carry prompt.submit's ``attachments`` (and the ``submission_id``
-    # their queued admission is admitted under); a redirect never does.
+    # it is admitted under); a redirect never does.
     extra = {'attachments', 'submission_id'} if verb == 'steer' else set()
     if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside'} - extra
             or not isinstance(params.get('text'), str) or not params['text'].strip()
@@ -243,7 +223,8 @@ async def correct(connection, ref, params, *, verb):
         raise AuthorityRefusal('invalid_params') from None
     authorize(connection, ref, params, 'session:control')
     if params.get('attachments') is not None and params.get('submission_id') is None:
-        return await steer_with_attachments(connection, ref, params)
+        # Pictures are admitted before they join, so a turn that cannot take them leaves them queued.
+        params = {**params, 'submission_id': f'steer-{uuid.uuid4()}'}
     # TUI-26: text typed during a running turn in Ink's interrupt/steer busy modes arrives here, not
     # at prompt.submit. A bare stop phrase in a LOCAL voice chat ends the chat and reaches no agent,
     # whatever generation is running.
@@ -259,25 +240,29 @@ async def correct(connection, ref, params, *, verb):
 async def durable_steer(connection, ref, params):
     """``durable-steer-v1`` (docs/delivery-contract.md): the steer is admitted under the client's
     ``submission_id`` before anything else, then handed to the running turn as ``prompt.steer_queued``
-    hands over a queued row. A turn that cannot take it leaves it queued, so it runs next: once saved, a
-    steer is never refused. An exact retry answers the same admission and steers nothing twice."""
-    from gateway.session_queued_controls import join_running
-    authority, generation = connection.authority, params['execution_generation']
+    hands over a queued row. The turn running now takes it, whichever turn the client named: a message sent
+    as a turn ends joins the next one. A turn that cannot take it leaves it queued, so it runs next: once
+    saved, a steer is never refused. An exact retry answers the same admission and steers nothing twice."""
+    from gateway.session_persistence import authority_persistence
+    from persistence.authority.admissions import steer_replayed
+    authority = connection.authority
     queued = {key: params[key] for key in ('text', 'submission_id', 'voice_aside', 'attachments')
               if params.get(key) is not None}
     if 'attachments' in queued and not _attachments_valid(queued['attachments']):
         raise AuthorityRefusal('invalid_params', field='attachments')
-    receipt = await connection.submit(ref, {'session_id': ref.session_id, **queued, 'queued': True})
-    admission_id = receipt['admission_id']
-    steered = await join_running(connection, ref, admission_id, receipt['status'], generation)
-    return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
-            'authority_epoch': authority.epoch, 'admission_id': admission_id,
+    receipt = await connection.submit(ref, {'session_id': ref.session_id, **queued, 'queued': True}, steer=True)
+    row = await asyncio.to_thread(authority_persistence(authority).admissions.get, admission_id=receipt['admission_id'])
+    steered = row is not None and steer_replayed(row)
+    return {'status': 'queued', 'text': params['text'],
+            'execution_generation': row.generation if steered else params['execution_generation'],
+            'authority_epoch': authority.epoch, 'admission_id': receipt['admission_id'],
             'disposition': 'steered' if steered else 'next_turn',
-            **({'attachments_queued': True} if 'attachments' in queued else {})}
+            **({'attachments_queued': True} if 'attachments' in queued and not steered else {})}
 
 
 async def correct_running(authority, ref, generation, text, *, verb='steer', voice=None):
     """Apply an authorized correction to the specified running generation."""
+    from gateway.session_queued_controls import yield_foreground
     spoken = {'voice': voice} if voice else {}
 
     def apply():
@@ -307,6 +292,8 @@ async def correct_running(authority, ref, generation, text, *, verb='steer', voi
         accepted = method(text, **spoken)
         if accepted:
             person_input_joined(authority, ref)
+            if verb == 'steer':  # a redirect already did
+                yield_foreground(agent)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': text, 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
